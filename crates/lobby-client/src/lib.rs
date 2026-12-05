@@ -7,6 +7,7 @@
 
 mod api;
 mod atomic;
+pub mod banner;
 mod client;
 pub mod compose;
 mod connection;

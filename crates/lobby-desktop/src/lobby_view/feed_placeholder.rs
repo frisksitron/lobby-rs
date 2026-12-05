@@ -111,9 +111,7 @@ pub(super) fn unreached_lobby(
 
 /// The rows' own geometry, so the Messages land where the skeleton was.
 pub(super) fn loading_rows(cx: &App) -> AnyElement {
-    use crate::components::feed::{
-        AVATAR_GAP, BUBBLE_PAD_X, BUBBLE_PAD_Y, GROUP_GAP, MESSAGE_AVATAR, PAGE_FOOT_ROOM,
-    };
+    use crate::components::feed::{BUBBLE_PAD_X, BUBBLE_PAD_Y, GROUP_GAP, PAGE_FOOT_ROOM};
     div()
         .id("feed-loading")
         .size_full()
@@ -134,35 +132,23 @@ pub(super) fn loading_rows(cx: &App) -> AnyElement {
                 .w_full()
                 .pt(u(GROUP_GAP))
                 .child(
-                    div()
-                        .items_end()
+                    words
+                        .min_w_0()
                         .flex()
-                        .gap(u(AVATAR_GAP))
+                        .flex_col()
                         .child(
-                            Skeleton::new()
-                                .flex_shrink_0()
-                                .size(u(MESSAGE_AVATAR.px()))
-                                .rounded_full(),
+                            div()
+                                .h(u(14. * 1.25))
+                                .flex()
+                                .items_center()
+                                .child(Skeleton::new().h(u(10.)).w(u(96.))),
                         )
                         .child(
-                            words
-                                .min_w_0()
+                            div()
+                                .h(u(BODY_LINE_HEIGHT))
                                 .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .h(u(14. * 1.25))
-                                        .flex()
-                                        .items_center()
-                                        .child(Skeleton::new().h(u(10.)).w(u(96.))),
-                                )
-                                .child(
-                                    div()
-                                        .h(u(BODY_LINE_HEIGHT))
-                                        .flex()
-                                        .items_center()
-                                        .child(Skeleton::new().h(u(12.)).w(relative(1.))),
-                                ),
+                                .items_center()
+                                .child(Skeleton::new().h(u(12.)).w(relative(1.))),
                         ),
                 )
                 .test_support()

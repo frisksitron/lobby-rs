@@ -23,8 +23,8 @@ const WEBP_EXTRA_THIRDS: u64 = 4;
 
 pub const PREVIEW_MAX_EDGE: u32 = 480;
 pub const PREVIEW_JPEG_QUALITY: u8 = 80;
-pub const SQUARE_MAX_EDGE: u32 = 256;
-pub const SQUARE_JPEG_QUALITY: u8 = 82;
+pub const BANNER_MAX_EDGE: u32 = 512;
+pub const BANNER_JPEG_QUALITY: u8 = 85;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PreviewError {
@@ -113,24 +113,14 @@ fn jpeg_extra_thirds(
     })
 }
 
-/// The middle square, at most [`SQUARE_MAX_EDGE`] wide: scaled first, then cropped, so the
-/// full-size picture is never copied.
-fn middle_square(img: &DynamicImage) -> DynamicImage {
-    let (width, height) = (u64::from(img.width()), u64::from(img.height()));
-    let side = width.min(height);
-    let edge = side.min(u64::from(SQUARE_MAX_EDGE));
-    let (w, h) = ((width * edge / side) as u32, (height * edge / side) as u32);
-    let edge = edge as u32;
-    img.thumbnail_exact(w, h)
-        .crop_imm((w - edge) / 2, (h - edge) / 2, edge, edge)
-}
-
-/// An avatar or icon: the middle square of the picture, at most [`SQUARE_MAX_EDGE`] wide, upright.
-/// JPEG when nothing in it is see-through, PNG otherwise.
-pub fn square(input: impl BufRead + Seek) -> Result<(Vec<u8>, Sniffed), PreviewError> {
-    let (decoded, orientation) = decode(input)?;
-    let mut img = middle_square(&decoded);
-    drop(decoded);
+/// A Member or Lobby banner: upright, keeping its aspect ratio and bounded to [`BANNER_MAX_EDGE`]
+/// on its longest side. JPEG when opaque, PNG when transparent.
+pub fn banner(input: impl BufRead + Seek) -> Result<(Vec<u8>, Sniffed), PreviewError> {
+    let (mut img, orientation) = decode(input)?;
+    let (w, h) = fit(img.width(), img.height(), BANNER_MAX_EDGE);
+    if (w, h) != (img.width(), img.height()) {
+        img = img.thumbnail_exact(w, h);
+    }
     img.apply_orientation(orientation);
     let mut out = Vec::new();
     let rgba = img.to_rgba8();
@@ -145,7 +135,7 @@ pub fn square(input: impl BufRead + Seek) -> Result<(Vec<u8>, Sniffed), PreviewE
         Ok((out, Sniffed::PNG))
     } else {
         let rgb = img.to_rgb8();
-        JpegEncoder::new_with_quality(&mut out, SQUARE_JPEG_QUALITY).encode(
+        JpegEncoder::new_with_quality(&mut out, BANNER_JPEG_QUALITY).encode(
             rgb.as_raw(),
             rgb.width(),
             rgb.height(),
@@ -318,8 +308,8 @@ mod tests {
     }
 
     #[test]
-    fn a_square_is_the_middle_of_the_picture_the_way_up_it_is_meant_to_be_seen() {
-        // Red on the left, blue on the right: 40 x 20, whose middle square is 10 px of each.
+    fn a_banner_keeps_its_aspect_ratio_and_turns_upright() {
+        // Red on the left, blue on the right: 40 x 20 keeps its 2:1 proportions.
         let wide = DynamicImage::ImageRgb8(RgbImage::from_fn(40, 20, |x, _| {
             if x < 20 {
                 Rgb([255, 0, 0])
@@ -327,29 +317,29 @@ mod tests {
                 Rgb([0, 0, 255])
             }
         }));
-        let (upright, mime) = square(Cursor::new(encode(&wide, ImageFormat::Jpeg))).unwrap();
+        let (upright, mime) = banner(Cursor::new(encode(&wide, ImageFormat::Jpeg))).unwrap();
         assert_eq!(mime, Sniffed::JPEG);
         let upright = ::image::load_from_memory(&upright).unwrap().to_rgb8();
-        assert_eq!(upright.dimensions(), (20, 20));
-        assert!(upright.get_pixel(2, 10)[0] > 200 && upright.get_pixel(17, 10)[2] > 200);
+        assert_eq!(upright.dimensions(), (40, 20));
+        assert!(upright.get_pixel(4, 10)[0] > 200 && upright.get_pixel(35, 10)[2] > 200);
 
-        // Orientation 6 turns the picture a quarter clockwise: red ends up on top.
-        let (turned, _) = square(Cursor::new(jpeg_with_orientation(&wide, 6))).unwrap();
+        // Orientation 6 turns the picture a quarter clockwise: 20 x 40 with red on top.
+        let (turned, _) = banner(Cursor::new(jpeg_with_orientation(&wide, 6))).unwrap();
         let turned = ::image::load_from_memory(&turned).unwrap().to_rgb8();
-        assert_eq!(turned.dimensions(), (20, 20));
-        assert!(turned.get_pixel(10, 2)[0] > 200 && turned.get_pixel(10, 17)[2] > 200);
+        assert_eq!(turned.dimensions(), (20, 40));
+        assert!(turned.get_pixel(10, 4)[0] > 200 && turned.get_pixel(10, 35)[2] > 200);
 
-        // A picture wider than the avatar edge is scaled down from its middle.
-        let big = DynamicImage::ImageRgb8(RgbImage::from_fn(900, 600, |x, _| {
-            if x < 450 {
+        // A picture wider than the banner edge scales down while preserving its aspect ratio.
+        let big = DynamicImage::ImageRgb8(RgbImage::from_fn(1024, 256, |x, _| {
+            if x < 512 {
                 Rgb([255, 0, 0])
             } else {
                 Rgb([0, 0, 255])
             }
         }));
-        let (scaled, _) = square(Cursor::new(encode(&big, ImageFormat::Png))).unwrap();
+        let (scaled, _) = banner(Cursor::new(encode(&big, ImageFormat::Png))).unwrap();
         let scaled = ::image::load_from_memory(&scaled).unwrap().to_rgb8();
-        assert_eq!(scaled.dimensions(), (SQUARE_MAX_EDGE, SQUARE_MAX_EDGE));
-        assert!(scaled.get_pixel(10, 128)[0] > 200 && scaled.get_pixel(245, 128)[2] > 200);
+        assert_eq!(scaled.dimensions(), (BANNER_MAX_EDGE, BANNER_MAX_EDGE / 4));
+        assert!(scaled.get_pixel(10, 64)[0] > 200 && scaled.get_pixel(500, 64)[2] > 200);
     }
 }

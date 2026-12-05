@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 use lobby_client::{MediaPath, VideoStats, VoiceStats};
 
+use super::controls::{DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header};
 use crate::kit::ActiveTheme as _;
 use crate::scale::u;
 use crate::session_entity::SessionEntity;
@@ -178,6 +179,15 @@ impl Render for VoiceStatsDialog {
             .read(cx)
             .state()
             .and_then(|s| s.voice.stats.clone());
-        VoiceStatsList::new(stats)
+        div()
+            .flex()
+            .flex_col()
+            .child(dialog_header("Voice stats", "voice-stats-close", cx))
+            .child(
+                div()
+                    .px(u(DIALOG_PAD_X))
+                    .py(u(DIALOG_PAD_Y))
+                    .child(VoiceStatsList::new(stats)),
+            )
     }
 }

@@ -10,7 +10,6 @@ mod member_list;
 mod members;
 mod notifications;
 mod overlay;
-mod own_card;
 pub mod place;
 mod search;
 mod share;

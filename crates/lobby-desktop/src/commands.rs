@@ -3,10 +3,7 @@
 
 pub(crate) mod keys;
 
-use std::borrow::Cow;
-
-use lobby_client::{Volume, compose::Format};
-use serde_json::{Value, json};
+use lobby_client::compose::Format;
 
 pub(crate) fn dispatch(id: Id, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     if let Some(shell) = window
@@ -20,48 +17,16 @@ pub(crate) fn dispatch(id: Id, window: &mut gpui_kit::Window, cx: &mut gpui_kit:
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Arguments {
-    None,
-    Member,
-    MemberVolume,
-    Lobby,
-    Place,
-}
-
-impl Arguments {
-    pub(crate) fn description(self) -> Cow<'static, str> {
-        match self {
-            Self::None => "none".into(),
-            Self::Member => "member: name".into(),
-            Self::MemberVolume => {
-                format!("member: name, percent: 0 to {}", Volume::MAX_PERCENT).into()
-            }
-            Self::Lobby => "place: positive integer OR address: saved Lobby address".into(),
-            Self::Place => "place: positive integer".into(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Args {
     None,
+    #[allow(dead_code)]
     Member(String),
+    #[allow(dead_code)]
     MemberVolume(String, u16),
     Place(usize),
+    #[allow(dead_code)]
     Address(String),
-}
-
-impl Args {
-    pub(crate) fn value(&self) -> Value {
-        match self {
-            Self::None => json!({}),
-            Self::Member(member) => json!({"member": member}),
-            Self::MemberVolume(member, percent) => json!({"member": member, "percent": percent}),
-            Self::Place(place) => json!({"place": place}),
-            Self::Address(address) => json!({"address": address}),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,35 +35,8 @@ pub(crate) enum Scope {
     Composer,
 }
 
-/// What a command reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reach {
-    /// Only this person's view or device.
-    Window,
-    /// This person's own state and what others see or hear of it: Voice, presence, their
-    /// own Screen Share. Nothing is lost for good and nothing is sent to others as content.
-    Me,
-    /// Another Member, shared access or the session. Also what lands on others at once and
-    /// cannot be taken back: a Message delivered, this person's picture removed.
-    Others,
-}
-
-impl Reach {
-    pub(crate) fn words(self) -> &'static str {
-        match self {
-            Self::Window => "the window",
-            Self::Me => "me",
-            Self::Others => "others",
-        }
-    }
-}
-
 pub(crate) struct Command {
     pub(crate) id: Id,
-    pub(crate) name: &'static str,
-    pub(crate) arguments: Arguments,
-    pub(crate) line: &'static str,
-    pub(crate) reach: Reach,
     pub(crate) repeats: bool,
     pub(crate) keys: &'static [&'static str],
     pub(crate) scope: Scope,
@@ -108,11 +46,11 @@ macro_rules! table {
     ($( $id:ident, $name:literal, $arguments:ident, $line:literal, $reach:ident,
         $scope:ident, [$($key:literal),*] $(, $repeats:literal)?; )*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[allow(dead_code)]
         pub(crate) enum Id { $($id),* }
 
         pub(crate) static COMMANDS: &[Command] = &[$(Command {
-            id: Id::$id, name: $name, arguments: Arguments::$arguments, line: $line,
-            reach: Reach::$reach, repeats: false $(|| $repeats)?,
+            id: Id::$id, repeats: false $(|| $repeats)?,
             keys: &[$($key),*], scope: Scope::$scope,
         }),*];
     };
@@ -182,11 +120,11 @@ table! {
         Window, [];
     UndoDecline, "request.undo", Member, "Undo a pending Decline by the requested name.", Others,
         Window, [];
-    Rename, "account.rename", None, "Open your Member Card's name field.", Me, Window, [];
-    PictureChange, "account.picture-change", None, "Choose a picture for your Member Card.", Me,
+    Rename, "account.rename", None, "Edit your name in Settings.", Me, Window, [];
+    PictureChange, "account.picture-change", None, "Choose a banner picture in Settings.", Me,
         Window, [];
-    PictureRemove, "account.picture-remove", None, "Remove your Member Card's picture.", Others,
-        Window, [];
+    PictureRemove, "account.picture-remove", None, "Remove your banner picture in Settings.",
+        Others, Window, [];
     SignOut, "account.sign-out", None, "Sign out of the current Lobby on this device.", Others,
         Window, [];
     ComposerFocus, "composer.focus", None, "Focus the message composer.", Window, Window, [];
@@ -223,7 +161,6 @@ table! {
     NotificationsClear, "notifications.clear", None, "Clear the Notification Center's Issues.",
         Window, Window, [];
     ConnectionRetry, "connection.retry", None, "Try connecting to the Lobby now.", Me, Window, [];
-    CustomOpen, "custom.open", None, "Open this device's custom folder.", Window, Window, [];
     StateReveal, "state.reveal", None, "Show the saved state file that was moved aside.", Window,
         Window, [];
     UpdatesCheck, "updates.check", None, "Check for a Lobby update now.", Window, Window, [];
@@ -266,105 +203,9 @@ pub(crate) struct Call {
     pub(crate) args: Args,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum CallError {
-    #[error("Unknown command \"{name}\".{hint}")]
-    Unknown { name: String, hint: String },
-    #[error("\"{name}\" takes {expected}.")]
-    Arguments {
-        name: String,
-        expected: Cow<'static, str>,
-    },
-}
-
 impl Call {
     pub(crate) fn new(id: Id, args: Args) -> Self {
         Self { id, args }
-    }
-
-    pub(crate) fn parse(name: &str, args: &Value) -> Result<Self, CallError> {
-        let command = COMMANDS.iter().find(|c| c.name == name).ok_or_else(|| {
-            let nearest = COMMANDS.iter().max_by_key(|c| {
-                c.name
-                    .chars()
-                    .zip(name.chars())
-                    .take_while(|(a, b)| a == b)
-                    .count()
-            });
-            let hint = nearest
-                .filter(|c| c.name.split('.').next() == name.split('.').next())
-                .map(|c| format!(" Perhaps \"{}\"?", c.name))
-                .unwrap_or_default();
-            CallError::Unknown {
-                name: name.into(),
-                hint,
-            }
-        })?;
-        let wrong = || CallError::Arguments {
-            name: name.into(),
-            expected: command.arguments.description(),
-        };
-        let object = args.as_object().ok_or_else(wrong)?;
-        let text = |key| {
-            object
-                .get(key)
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-        };
-        let member = || {
-            text("member")
-                .filter(|name| lobby_protocol::Username::parse(name).is_ok())
-                .ok_or_else(wrong)
-        };
-        let args = match command.arguments {
-            Arguments::None if object.is_empty() => Args::None,
-            Arguments::Member if object.len() == 1 => Args::Member(member()?),
-            Arguments::MemberVolume if object.len() == 2 => {
-                let percent = object
-                    .get("percent")
-                    .and_then(Value::as_u64)
-                    .filter(|n| *n <= u64::from(Volume::MAX_PERCENT))
-                    .ok_or_else(wrong)? as u16;
-                Args::MemberVolume(member()?, percent)
-            }
-            Arguments::Lobby if object.len() == 1 => {
-                if let Some(place) = object
-                    .get("place")
-                    .and_then(Value::as_u64)
-                    .filter(|n| *n > 0)
-                    .and_then(|n| usize::try_from(n).ok())
-                {
-                    Args::Place(place)
-                } else {
-                    let address = text("address").ok_or_else(wrong)?;
-                    let origin = lobby_client::LobbyOrigin::parse(
-                        &address,
-                        lobby_client::HttpPolicy::Anywhere,
-                    )
-                    .map_err(|_| wrong())?;
-                    Args::Address(origin.to_string())
-                }
-            }
-            Arguments::Place if object.len() == 1 => {
-                let place = object
-                    .get("place")
-                    .and_then(Value::as_u64)
-                    .filter(|n| *n > 0)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or_else(wrong)?;
-                Args::Place(place)
-            }
-            _ => return Err(wrong()),
-        };
-        Ok(Self {
-            id: command.id,
-            args,
-        })
-    }
-
-    pub(crate) fn value(&self) -> Value {
-        json!({"command": self.id.command().name, "args": self.args.value()})
     }
 }
 

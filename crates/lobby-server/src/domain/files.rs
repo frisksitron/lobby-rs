@@ -36,7 +36,7 @@ pub struct Staged {
 
 impl Staged {
     /// Streams `body` into the store as `kind`. A chat attachment gets its preview, if it is an
-    /// image; an avatar or icon becomes its square, and the upload itself goes.
+    /// image; a Member or Lobby picture becomes its bounded banner, and the upload itself goes.
     pub async fn upload<S, E>(
         blobs: &BlobStore,
         cpu: &Arc<Semaphore>,
@@ -50,7 +50,7 @@ impl Staged {
     {
         let mut upload = Staged::new(blobs, blobs.save(kind, name, body).await?);
         if kind != BlobKind::ChatAttachment {
-            return Ok(Staged::new(blobs, blobs.square(cpu, &upload.blob).await?));
+            return Ok(Staged::new(blobs, blobs.banner(cpu, &upload.blob).await?));
         }
         upload.preview = blobs.make_preview(cpu, &upload.blob).await;
         Ok(upload)

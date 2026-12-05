@@ -3,6 +3,8 @@ pub mod attachment_card;
 pub mod attachment_dialog;
 pub mod auth;
 pub mod avatar;
+pub mod banner;
+pub mod banner_dialog;
 pub mod bar_button;
 pub mod code_input;
 pub mod composer;
@@ -61,6 +63,8 @@ pub use auth::{
     feedback_line, inline_row, primary_button, quiet_link, status_mark, tag, waiting_mark,
 };
 pub use avatar::{Avatar, initials};
+pub use banner::{banner_rim, right_fade_banner};
+pub use banner_dialog::{BannerDialog, BannerTarget, open_banner_dialog};
 pub use bar_button::BarButton;
 pub use code_input::{CodeInput, CodeTyped, CodeTyping};
 pub use composer::FormatBar;
@@ -68,6 +72,7 @@ pub(crate) use composer::{COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, composer_key}
 pub use connection_notice::{
     ConnectionAction, ConnectionNotice, ConnectionTone, connection_notice, tone_color,
 };
+pub(crate) use controls::{DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header};
 pub use controls::{confirm_alert, page_select, step_input};
 pub use draft_strip::{DRAFT_STRIP_H, draft_strip};
 pub use feed::{
@@ -81,8 +86,7 @@ pub use lobby_switcher::{
 pub use media_images::{MediaImages, PictureOf, Slot, picture, pictures};
 pub use member_avatar::{AvatarState, MemberAvatar};
 pub use member_panel::{
-    MEMBER_CARD_PAD, MemberPanel, MemberPanelModel, OwnerAction, PanelActions, PanelStep, Rename,
-    Said, WatchLine,
+    MEMBER_CARD_PAD, MemberPanel, MemberPanelModel, OwnerAction, PanelActions, PanelStep, WatchLine,
 };
 pub use member_row::{MemberRow, MemberRowActions, MemberRowModel, voice_box};
 pub use mention_menu::mention_menu;

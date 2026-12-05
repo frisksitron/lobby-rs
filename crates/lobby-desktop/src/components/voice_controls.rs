@@ -1,18 +1,21 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, ClickEvent, ElementId, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, Window,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, ElementId, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _,
+    Window,
     assets::IconName,
     base::{Transition, transition},
     div,
     prelude::FluentBuilder as _,
+    relative,
 };
 
 use super::member_row::{
-    COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD, VOICE_SWAP_SHIFT, VOICE_TRANSITION, join_voice_row,
+    COMPACT_ROW_GAP, COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD, VOICE_SWAP_SHIFT, VOICE_TRANSITION,
+    join_label_progress, join_ring_opacity, join_voice_row,
 };
-use super::tokens::AvatarSize;
+use super::tokens::{AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE};
 use super::voice_bar::{VoiceCall, VoiceFace, share_start_enabled};
 use super::{ShareControl, VoiceBarActions, Waits, auth::ClickHandler};
 use crate::kit::ActiveTheme as _;
@@ -20,9 +23,80 @@ use crate::scale::u;
 use crate::ui::{self, Spinner};
 
 const CONTROLS_GAP: f32 = 2.;
+const LEAVE_PILL_W: f32 = 78.;
+const LEAVE_ICON_PAD_X: f32 = (ui::BAR_CONTROL_H - ui::ICON_SM) / 2.;
+const LEAVE_LABEL_GAP: f32 = 6.;
+const LEAVE_LABEL_SLIDE: f32 = 8.;
 const NUDGE_RING_INSET: f32 = 2.;
 const NUDGE_DURATION: Duration = Duration::from_millis(2400);
 const NUDGE_BREATHS: f32 = 3.;
+
+fn leave_pill_width(active: f32) -> f32 {
+    ui::BAR_CONTROL_H + (LEAVE_PILL_W - ui::BAR_CONTROL_H) * active
+}
+
+fn leave_label_progress(active: f32) -> f32 {
+    ((active - 0.28) / 0.72).clamp(0., 1.)
+}
+
+/// Crossfades Phone -> PhoneOff inside a fixed slot so the call icon never moves during Join/Leave.
+fn call_icon_crossfade(active: f32, show_phone: bool) -> impl IntoElement {
+    let phone_opacity = (1. - active).clamp(0., 1.);
+    div()
+        .relative()
+        .size(u(ui::ICON_SM))
+        .flex_shrink_0()
+        .when(show_phone && phone_opacity > 0.01, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(phone_opacity)
+                    .child(key_icon(IconName::Phone)),
+            )
+        })
+        .when(active > 0.01, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(active < 0.99, |d| d.opacity(active))
+                    .child(key_icon(IconName::PhoneOff)),
+            )
+        })
+}
+
+/// Left-anchored interior of the Leave pill: `min_w_0` stops flex centering from shifting the icon.
+fn leave_pill_content(active: f32, show_phone: bool) -> impl IntoElement {
+    let label_t = leave_label_progress(active);
+    div()
+        .w_full()
+        .min_w_0()
+        .h_full()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .pl(u(LEAVE_ICON_PAD_X))
+        .gap(u(LEAVE_LABEL_GAP))
+        .child(call_icon_crossfade(active, show_phone))
+        .child(
+            div()
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .when(label_t < 1., |d| {
+                    d.relative()
+                        .left(u(-LEAVE_LABEL_SLIDE * (1. - label_t)))
+                        .opacity(label_t)
+                })
+                .child("Leave"),
+        )
+}
 
 /// The top row of the Voice box in the member list: Join Voice while idle, or Leave Voice in the
 /// call icon's spot balanced by a grouped Mute, Deafen and Share Screen pill while connecting or
@@ -45,10 +119,79 @@ pub(crate) fn voice_list_row(
         cx,
     )
     .clamp(0., 1.);
+    // Center Leave Voice on the same column as Join Voice's phone ring and mirror that inset on
+    // the right for the Mute / Deafen / Share Screen pill.
+    let ring_size = AvatarSize::CompactRow.px();
+    let half = (ui::BAR_CONTROL_H - ring_size) / 2.;
+    let edge_pad = COMPACT_ROW_PAD - half;
+    let well = ui::voice_control_well();
+    let pill_w = leave_pill_width(active);
+    let well_bg = well.alpha(well.a * (active * 1.5).clamp(0., 1.));
     let ([mute, deafen, share], nudges) = match face {
         VoiceFace::Join(join) => {
-            return join_voice_row(join, radius, 1. - active, cx)
-                .on_click(single_clicks_only(&actions.join))
+            let row = join_voice_row(join, radius, active, cx)
+                .on_click(single_clicks_only(&actions.join));
+            if active <= 0.01 {
+                return row.into_any_element();
+            }
+            // Mirror the Join animation in reverse: collapse the Leave pill into the stationary
+            // phone icon and fade the controls out in place while Join Voice rises back in.
+            let ghost_leave = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(u(edge_pad))
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w(u(pill_w))
+                        .h(u(ui::BAR_CONTROL_H))
+                        .rounded_full()
+                        .bg(well_bg)
+                        .overflow_hidden()
+                        .text_sm()
+                        .line_height(relative(1.25))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().secondary_foreground)
+                        .child(leave_pill_content(active, false)),
+                );
+            let ghost_controls = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(u(edge_pad))
+                .flex()
+                .items_center()
+                .opacity(active)
+                .child(
+                    div()
+                        .h(u(ui::BAR_CONTROL_H))
+                        .rounded_full()
+                        .bg(well)
+                        .flex()
+                        .items_center()
+                        .gap(u(CONTROLS_GAP))
+                        .children(
+                            [IconName::Mic, IconName::Headphones, IconName::ScreenShare].map(
+                                |icon| {
+                                    div()
+                                        .size(u(ui::BAR_CONTROL_H))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(cx.theme().foreground)
+                                        .child(key_icon(icon))
+                                },
+                            ),
+                        ),
+                );
+            return div()
+                .relative()
+                .w_full()
+                .child(row)
+                .child(ghost_leave)
+                .child(ghost_controls)
                 .into_any_element();
         }
         VoiceFace::Connecting => (connecting_keys(), 0),
@@ -60,16 +203,47 @@ pub(crate) fn voice_list_row(
             )
         }
     };
-    // Center Leave Voice on the same column as Join Voice's phone ring and the avatars below,
-    // and mirror that inset on the right for the Mute / Deafen / Share Screen pill.
-    let half = (ui::BAR_CONTROL_H - AvatarSize::CompactRow.px()) / 2.;
-    let edge_pad = COMPACT_ROW_PAD - half;
-    let well = ui::voice_control_well();
+    let ring_opacity = join_ring_opacity(active);
+    let ghost_ring = (ring_opacity > 0.01).then(|| {
+        div()
+            .absolute()
+            .left(u(COMPACT_ROW_PAD))
+            .top(u((COMPACT_ROW_HEIGHT - ring_size) / 2.))
+            .size(u(ring_size))
+            .rounded_full()
+            .border_1()
+            .border_dashed()
+            .border_color(ui::voice_join_ring(cx))
+            .opacity(ring_opacity)
+    });
+    let join_label_t = join_label_progress(active);
+    let ghost_join_label = (join_label_t > 0.01).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(u(COMPACT_ROW_PAD + ring_size + COMPACT_ROW_GAP))
+            .flex()
+            .items_center()
+            .text_size(u(BODY_TEXT_SIZE))
+            .line_height(u(BODY_LINE_HEIGHT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cx.theme().foreground)
+            .child(
+                div()
+                    .relative()
+                    .top(u(VOICE_SWAP_SHIFT * (1. - join_label_t)))
+                    .opacity(join_label_t)
+                    .child("Join Voice"),
+            )
+    });
     let leave = div()
+        .w(u(pill_w))
+        .h(u(ui::BAR_CONTROL_H))
         .rounded_full()
-        .bg(well)
+        .bg(well_bg)
         .flex_shrink_0()
-        .child(leave_key(actions, cx));
+        .child(leave_key(actions, active, cx));
     let controls = div()
         .h(u(ui::BAR_CONTROL_H))
         .rounded_full()
@@ -77,11 +251,7 @@ pub(crate) fn voice_list_row(
         .flex()
         .items_center()
         .gap(u(CONTROLS_GAP))
-        .when(active < 1., |d| {
-            d.relative()
-                .top(u(VOICE_SWAP_SHIFT * (1. - active)))
-                .opacity(0.2 + 0.8 * active)
-        })
+        .when(active < 1., |d| d.opacity(active))
         .child(mute_slot(mute, nudges, cx))
         .child(deafen)
         .child(share);
@@ -95,6 +265,8 @@ pub(crate) fn voice_list_row(
         .flex()
         .items_center()
         .justify_between()
+        .children(ghost_ring)
+        .children(ghost_join_label)
         .child(leave)
         .child(controls)
         .test_support()
@@ -114,16 +286,23 @@ fn key(id: &'static str) -> ui::Button {
         .active_bg(ui::voice_control_active())
 }
 
-fn leave_key(actions: &VoiceBarActions, cx: &App) -> ui::Button {
+fn leave_key(actions: &VoiceBarActions, active: f32, cx: &App) -> ui::Button {
     let theme = cx.theme();
-    key("voice-leave")
-        .icon(key_icon(IconName::PhoneOff))
+    ui::Button::new("voice-leave")
+        .debug_selector(|| "voice-leave".into())
+        .variant(ui::Variant::Quiet)
+        .size(ui::Size::Bar)
+        .p_0()
+        .w_full()
+        .h(u(ui::BAR_CONTROL_H))
+        .rounded_full()
         .accessibility_label("Leave Voice")
         .tooltip("Leave Voice")
         .hover_bg(theme.button_danger)
         .hover_fg(theme.button_danger_foreground)
         .active_bg(theme.button_danger_active)
         .on_click(single_clicks_only(&actions.leave))
+        .child(leave_pill_content(active, true))
 }
 
 fn key_icon(icon: IconName) -> ui::Icon {

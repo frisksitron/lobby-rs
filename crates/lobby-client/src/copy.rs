@@ -229,10 +229,6 @@ pub const SIGN_IN_NEEDED: &str = "Sign in needed";
 pub const ADD_LOBBY: &str = "Add Lobby…";
 pub const ADD_LOBBY_TITLE: &str = "Add Lobby";
 
-pub fn add_lobby_hint(current: &str) -> String {
-    format!("You'll stay in {current} until it answers.")
-}
-
 pub fn already_in(lobby: &str) -> String {
     format!("You're already in {lobby}.")
 }
@@ -640,7 +636,6 @@ pub fn issue_title(kind: IssueKind) -> &'static str {
         IssueKind::StateCorrupt | IssueKind::StateReadFailed | IssueKind::StateWriteFailed => {
             "Your Lobbies"
         }
-        IssueKind::KeysInvalid => "Keys not applied",
         IssueKind::PayloadTooLarge | IssueKind::AttachRefused => "Not attached",
         IssueKind::UploadFailed => "Upload failed",
         IssueKind::SaveFailed => "Couldn't save",

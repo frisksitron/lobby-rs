@@ -15,7 +15,9 @@ use gpui_kit::{
 use lobby_protocol::{BlobId, Presence, UserId, VoiceState};
 
 use super::{
-    AvatarState, Callback, MemberAvatar, Sharer, Tile, TilePress, WatchTile,
+    Callback, Sharer, Tile, TilePress, WatchTile,
+    banner::{banner_rim, right_fade_banner},
+    member_avatar::presence_badge_on,
     tokens::{AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, ICON_MD},
     truncated_text,
     voice_bar::Join,
@@ -27,6 +29,10 @@ use crate::ui::{self, Icon, Surface};
 /// Matches the 8 px horizontal avatar inset (26 px avatar + 2 × 8 px = 42 px) so avatars, VAD
 /// speaking rings, and 28 px Voice controls keep identical horizontal and vertical margins.
 pub(crate) const COMPACT_ROW_HEIGHT: f32 = 42.;
+/// Breathing room between stacked Member cards and the Voice box so banner rims never touch.
+pub(crate) const MEMBER_ROW_GAP: f32 = 4.;
+/// Vertical stride of one row plus its trailing gap, used by virtualization and layout checks.
+pub(crate) const MEMBER_ROW_STRIDE: f32 = COMPACT_ROW_HEIGHT + MEMBER_ROW_GAP;
 pub(crate) const MEMBER_INSET: f32 = ui::PAGE_INSET;
 /// The page's border reads as chrome, so it counts toward the trailing gap.
 pub(crate) const MEMBER_TRAILING_INSET: f32 = ui::PAGE_INSET - BORDER;
@@ -34,10 +40,22 @@ pub(crate) const COMPACT_ROW_PAD: f32 = MEMBER_INSET - ui::SURFACE_PAD;
 pub(crate) const COMPACT_ROW_GAP: f32 = 11.;
 
 const MARK_GAP: f32 = 4.;
+const DOT_SIZE: f32 = 8.;
+const BANNER_ROW_GAP: f32 = 8.;
 /// Tight ease-out for the Voice box resizing and swapping between Join Voice and controls.
-pub(crate) const VOICE_TRANSITION: Duration = Duration::from_millis(130);
-/// Subtle vertical travel as the Voice box's top row swaps in.
-pub(crate) const VOICE_SWAP_SHIFT: f32 = 3.;
+pub(crate) const VOICE_TRANSITION: Duration = Duration::from_millis(220);
+/// Subtle vertical travel as Join Voice clears out on join and rises back in on leave.
+pub(crate) const VOICE_SWAP_SHIFT: f32 = 5.;
+
+/// Dashed ring opacity during the Join <-> Leave morph (`active = 0` idle, `1` in Voice).
+pub(crate) fn join_ring_opacity(active: f32) -> f32 {
+    (1. - active * 1.6).clamp(0., 1.)
+}
+
+/// Progress of the "Join Voice" label (`1` visible at rest, `0` cleared before "Leave" arrives).
+pub(crate) fn join_label_progress(active: f32) -> f32 {
+    ((0.42 - active) / 0.42).clamp(0., 1.)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberRowModel {
@@ -65,7 +83,11 @@ pub fn voice_box(
     cx: &mut App,
 ) -> AnyElement {
     let radius = u(radius);
-    let target_h = rows.len() as f32 * COMPACT_ROW_HEIGHT;
+    let target_h = if rows.is_empty() {
+        0.
+    } else {
+        rows.len() as f32 * COMPACT_ROW_HEIGHT + (rows.len() - 1) as f32 * MEMBER_ROW_GAP
+    };
     let anim_h = transition(
         (motion_key.into(), "height"),
         target_h,
@@ -95,6 +117,7 @@ pub fn voice_box(
         .flex_shrink_0()
         .flex()
         .flex_col()
+        .gap(u(MEMBER_ROW_GAP))
         .relative()
         .rounded(radius)
         .child(backdrop)
@@ -121,8 +144,11 @@ fn row_button(id: impl Into<ElementId>, radius: f32) -> ui::Button {
         .justify_start()
 }
 
-pub(crate) fn join_voice_row(join: Join, radius: f32, enter: f32, cx: &App) -> ui::Button {
+pub(crate) fn join_voice_row(join: Join, radius: f32, active: f32, cx: &App) -> ui::Button {
     let avatar = AvatarSize::CompactRow.px();
+    let ring_opacity = join_ring_opacity(active);
+    let phone_opacity = (1. - active).clamp(0., 1.);
+    let label_t = join_label_progress(active);
     let ink = if join == Join::Ready {
         cx.theme().foreground
     } else {
@@ -147,25 +173,43 @@ pub(crate) fn join_voice_row(join: Join, radius: f32, enter: f32, cx: &App) -> u
                 .text_color(ink)
                 .child(
                     div()
+                        .relative()
                         .size(u(avatar))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_dashed()
-                        .border_color(ui::voice_join_ring(cx))
-                        .child(Icon::new(IconName::Phone).size(u(ui::ICON_SM))),
+                        .when(ring_opacity > 0.01, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(ui::voice_join_ring(cx))
+                                    .when(ring_opacity < 0.99, |r| r.opacity(ring_opacity)),
+                            )
+                        })
+                        .when(phone_opacity > 0.01, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(phone_opacity < 0.99, |p| p.opacity(phone_opacity))
+                                    .child(Icon::new(IconName::Phone).size(u(ui::ICON_SM))),
+                            )
+                        }),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .when(enter < 1., |d| {
+                        .when(label_t < 1., |d| {
                             d.relative()
-                                .top(u(-VOICE_SWAP_SHIFT * (1. - enter)))
-                                .opacity(0.2 + 0.8 * enter)
+                                .top(u(VOICE_SWAP_SHIFT * (1. - label_t)))
+                                .opacity(label_t)
                         })
                         .child(truncated_text("join-voice-label", "Join Voice".into())),
                 ),
@@ -201,7 +245,7 @@ impl MemberRow {
         }
     }
 
-    /// The avatar's picture, once it is decoded; the initials stand in until then.
+    /// The Member's banner picture, once it is decoded.
     pub fn image(mut self, image: Option<ImageSource>) -> Self {
         self.image = image;
         self
@@ -253,12 +297,34 @@ impl RenderOnce for MemberRow {
         let dimmed = row.presence == Presence::Offline;
         let voice_shown = in_voice_group || row.is_me;
         let voice = row.voice.filter(|_| voice_shown);
-        let state = AvatarState {
-            presence: (!in_voice_group).then_some(row.presence),
-            known: self.known,
-            voice,
+        let speaking = self.known && voice.is_some_and(|v| v.speaking && !v.muted && !v.joining);
+        let joining = voice.is_some_and(|v| v.joining);
+        let has_banner = self.image.is_some();
+        let dot = if in_voice_group {
+            div()
+                .size(u(DOT_SIZE))
+                .flex_shrink_0()
+                .rounded_full()
+                .when(joining, |d| d.opacity(0.45))
+                .bg(if speaking {
+                    theme.success
+                } else {
+                    gpui_kit::white().opacity(0.30)
+                })
+                .into_any_element()
+        } else {
+            presence_badge_on(row.presence, self.known, DOT_SIZE, surface, cx)
+                .unwrap_or_else(|| div().size(u(DOT_SIZE)).flex_shrink_0().into_any_element())
         };
-        let mic = voice.filter(|v| v.muted).map(|_| {
+        let rim = if speaking {
+            Some(theme.success.opacity(0.90))
+        } else if has_banner {
+            Some(gpui_kit::white().opacity(0.08))
+        } else {
+            None
+        };
+        let show_voice_marks = !row.is_me;
+        let mic = voice.filter(|v| show_voice_marks && v.muted).map(|_| {
             div()
                 .id(SharedString::from(format!("muted-{}", row.id)))
                 .flex()
@@ -273,7 +339,7 @@ impl RenderOnce for MemberRow {
                 })
                 .tooltip(|_, cx| ui::tooltip("Muted", cx))
         });
-        let deafened = voice.filter(|v| v.deafened).map(|_| {
+        let deafened = voice.filter(|v| show_voice_marks && v.deafened).map(|_| {
             div()
                 .id(SharedString::from(format!("deafened-{}", row.id)))
                 .flex()
@@ -306,11 +372,12 @@ impl RenderOnce for MemberRow {
         let status_width = (usize::from(deafened.is_some()) + usize::from(mic.is_some())) as f32
             * (ICON_MD + MARK_GAP);
         let content = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
-            .px(u(COMPACT_ROW_PAD))
+            .px(u(COMPACT_ROW_PAD + 2.))
             .when(self.beside_page || has_tile, |d| {
                 d.pr(u(MEMBER_TRAILING_INSET - ui::SURFACE_PAD))
             })
@@ -321,15 +388,7 @@ impl RenderOnce for MemberRow {
                         let name = row.name.clone();
                         move || format!("member-avatar-{name}")
                     })
-                    .child(
-                        MemberAvatar::new(
-                            SharedString::from(format!("avatar-{key}")),
-                            row.name.clone(),
-                            state,
-                        )
-                        .image(self.image)
-                        .surface(surface),
-                    ),
+                    .child(dot),
             )
             .child(
                 div()
@@ -337,10 +396,14 @@ impl RenderOnce for MemberRow {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .ml(u(COMPACT_ROW_GAP))
+                    .ml(u(BANNER_ROW_GAP))
                     .text_size(u(BODY_TEXT_SIZE))
                     .line_height(u(BODY_LINE_HEIGHT))
-                    .font_weight(FontWeight::NORMAL)
+                    .font_weight(if has_banner {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .text_color(if dimmed || !self.known { muted } else { fg })
                     .child(truncated_text(name_id, row.name.clone()).debug_selector({
                         let name = row.name.clone();
@@ -375,10 +438,12 @@ impl RenderOnce for MemberRow {
         let name = row.name.clone();
         let id = row.id.clone();
         let drawn = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let banner_surface = Surface::Sheet.ink(cx);
         let trigger = row_button(
             SharedString::from(format!("member-row-btn-{key}")),
             self.radius,
         )
+        .relative()
         .accessibility_label(if row.is_me {
             format!("{name} (you)")
         } else {
@@ -400,7 +465,16 @@ impl RenderOnce for MemberRow {
                 open((id.clone(), at), window, cx);
             })
         })
-        .child(content);
+        .when_some(self.image, |b, img| {
+            b.child(right_fade_banner(
+                img,
+                banner_surface,
+                self.radius,
+                dimmed || !self.known,
+            ))
+        })
+        .child(content)
+        .when_some(rim, |b, color| b.child(banner_rim(self.radius, color)));
         let prepaint_bounds = drawn.clone();
         div()
             .id(SharedString::from(format!("member-{name}")))

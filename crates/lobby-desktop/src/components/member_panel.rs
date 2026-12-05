@@ -2,23 +2,17 @@
 //! strip) opens, text only. On anyone else's it is their name, since when they have been a Member,
 //! Watch while they share, how loud they play for this person (a slider and a reset), and for the
 //! owner Make owner and Remove, each asked once more first. On the signed-in Member's own it is
-//! what is theirs to change: the name (renamed in place), the email their Magic Codes go to, the
-//! picture, Do Not Disturb, Show Voice stats while In Voice, and Sign out.
+//! their name, the email their Magic Codes go to, Do Not Disturb, Show Voice stats while In Voice,
+//! and Sign out.
 
 use gpui_kit::{
     AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{input::InputState, slider::SliderState},
-    div,
-    prelude::FluentBuilder as _,
+    assets::IconName, base::slider::SliderState, div, prelude::FluentBuilder as _,
 };
 use lobby_client::{Volume, copy};
 
-use super::{
-    Callback, INLINE_H, LINE_H, MemberRowModel, PERCENT_W, READOUT_GAP, Tile,
-    auth::{Tone, tone_text},
-};
+use super::{Callback, INLINE_H, LINE_H, MemberRowModel, PERCENT_W, READOUT_GAP, Tile};
 use crate::kit::ActiveTheme as _;
 use crate::scale::{CONTROL_RADIUS, u};
 use crate::ui;
@@ -68,26 +62,6 @@ impl WatchLine {
     }
 }
 
-/// What the line under the name says while the name is being edited, in place of the email.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Said {
-    pub text: SharedString,
-    /// The Lobby refused the name, as opposed to a rule the typed text breaks.
-    pub refusal: bool,
-}
-
-/// The name on the Member's own card: a line of text with a pencil, or the field with Save.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Rename {
-    #[default]
-    Idle,
-    Editing {
-        can_save: bool,
-        saving: bool,
-        said: Option<Said>,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberPanelModel {
     pub name: SharedString,
@@ -103,10 +77,6 @@ pub struct MemberPanelModel {
     pub since: SharedString,
     /// The Member's own email, as the Lobby said it.
     pub email: Option<SharedString>,
-    pub has_picture: bool,
-    /// A picture is being picked, sent or removed.
-    pub picture_busy: bool,
-    pub rename: Rename,
 }
 
 #[derive(Clone)]
@@ -119,10 +89,6 @@ pub struct PanelActions {
     pub sign_out: Callback<()>,
     pub ask: Callback<Option<OwnerAction>>,
     pub confirm: Callback<OwnerAction>,
-    pub start_rename: Callback<()>,
-    pub save_rename: Callback<()>,
-    pub change_picture: Callback<()>,
-    pub remove_picture: Callback<()>,
 }
 
 #[derive(IntoElement, Clone)]
@@ -131,8 +97,6 @@ pub struct MemberPanel {
     actions: Option<PanelActions>,
     /// The sidebar's slider, pointed at this Member while their card is open.
     volume: Option<Entity<SliderState>>,
-    /// The name field, while the signed-in Member renames themselves.
-    name_field: Option<Entity<InputState>>,
     /// Info-only card opened from a chat mention: name, owner badge and member-since date.
     compact: bool,
 }
@@ -143,7 +107,6 @@ impl MemberPanel {
             model,
             actions: None,
             volume: None,
-            name_field: None,
             compact: false,
         }
     }
@@ -160,11 +123,6 @@ impl MemberPanel {
 
     pub fn volume(mut self, slider: Entity<SliderState>) -> Self {
         self.volume = Some(slider);
-        self
-    }
-
-    pub fn name_field(mut self, field: Entity<InputState>) -> Self {
-        self.name_field = Some(field);
         self
     }
 }
@@ -284,7 +242,7 @@ impl RenderOnce for MemberPanel {
                         .h(u(INLINE_H))
                         .flex()
                         .items_center()
-                        .child(name_and_pill(&model, None, cx)),
+                        .child(name_and_pill(&model, cx)),
                 )
                 .child(caption(
                     "member-since",
@@ -297,8 +255,7 @@ impl RenderOnce for MemberPanel {
         } else if model.is_me {
             (
                 OWN_W,
-                own_lines(&model, actions.as_ref(), self.name_field.as_ref(), cx)
-                    .into_any_element(),
+                own_lines(&model, actions.as_ref(), cx).into_any_element(),
             )
         } else {
             (
@@ -316,11 +273,7 @@ impl RenderOnce for MemberPanel {
     }
 }
 
-fn name_and_pill(
-    model: &MemberPanelModel,
-    rename: Option<ui::Button>,
-    cx: &App,
-) -> impl IntoElement {
+fn name_and_pill(model: &MemberPanelModel, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .min_w_0()
@@ -338,7 +291,6 @@ fn name_and_pill(
                 .child(model.name.clone())
                 .test_support(),
         )
-        .children(rename)
         .when(model.owner, |d| {
             d.child(
                 div()
@@ -372,110 +324,24 @@ fn caption(
         .test_support()
 }
 
-/// The card's top. Another Member's is their name and since when. The signed-in Member's has the
-/// pencil, and their email under the name; the pencil turns the name's own line into a field with
-/// Save, and a refusal takes the email's line.
-fn head(
-    model: &MemberPanelModel,
-    actions: Option<&PanelActions>,
-    field: Option<&Entity<InputState>>,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let editing = match &model.rename {
-        Rename::Editing {
-            can_save,
-            saving,
-            said,
-        } if model.is_me => Some((*can_save, *saving, said.clone())),
-        _ => None,
-    };
-    let (title, line): (AnyElement, AnyElement) = match editing {
-        Some((can_save, saving, said)) => {
-            let save = pressing(actions.map(|a| &a.save_rename), || ());
-            let title = div()
-                .h(u(INLINE_H))
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(div().flex_1().min_w_0().when_some(field, |d, field| {
-                    d.child(
-                        ui::Field::new(field)
-                            .id("rename-field")
-                            .size(ui::Size::Bar)
-                            .focus_ring(false)
-                            .border_color(theme.ring),
-                    )
-                }))
-                .child(
-                    ui::Button::new("rename-save")
-                        .debug_selector(|| "rename-save".into())
-                        .accessibility_label("Save name")
-                        .variant(ui::Variant::Main)
-                        .h(u(INLINE_H))
-                        .px_2p5()
-                        .text_xs()
-                        .label(copy::SAVE)
-                        .loading(saving)
-                        .disabled(!can_save)
-                        .when_some(save, |b, save| {
-                            b.on_click(move |_, window, cx| save(window, cx))
-                        }),
-                )
-                .into_any_element();
-            let line = match said {
-                Some(said) => caption(
-                    "rename-said",
-                    said.text,
-                    if said.refusal {
-                        tone_text(Tone::Danger, cx)
-                    } else {
-                        muted
-                    },
-                    None,
-                )
-                .into_any_element(),
-                None => email_line(model, muted).into_any_element(),
-            };
-            (title, line)
-        }
-        None => {
-            let start = pressing(actions.map(|a| &a.start_rename), || ());
-            let rename = model.is_me.then(|| {
-                ui::Button::new("rename-open")
-                    .debug_selector(|| "rename-open".into())
-                    .accessibility_label(copy::RENAME)
-                    .w(u(INLINE_H))
-                    .h(u(INLINE_H))
-                    .flex_shrink_0()
-                    .text_color(muted)
-                    .size(ui::Size::Bar)
-                    .icon(IconName::Pencil)
-                    .tooltip(copy::RENAME)
-                    .when_some(start, |b, start| {
-                        b.on_click(move |_, window, cx| start(window, cx))
-                    })
-            });
-            let title = div()
-                .h(u(INLINE_H))
-                .flex()
-                .items_center()
-                .child(name_and_pill(model, rename, cx))
-                .into_any_element();
-            let line = if model.is_me {
-                email_line(model, muted).into_any_element()
-            } else {
-                caption(
-                    "member-since",
-                    copy::member_since(&model.since),
-                    muted,
-                    None,
-                )
-                .into_any_element()
-            };
-            (title, line)
-        }
+/// The card's top: name, owner pill, and either the Member's own email or since when they joined.
+fn head(model: &MemberPanelModel, cx: &App) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    let title = div()
+        .h(u(INLINE_H))
+        .flex()
+        .items_center()
+        .child(name_and_pill(model, cx));
+    let line = if model.is_me {
+        email_line(model, muted).into_any_element()
+    } else {
+        caption(
+            "member-since",
+            copy::member_since(&model.since),
+            muted,
+            None,
+        )
+        .into_any_element()
     };
     div()
         .px_2()
@@ -602,31 +468,6 @@ fn volume_block(slider: &Entity<SliderState>, reset: Option<Press>, cx: &App) ->
         )
 }
 
-/// Change picture… with, while there is a picture, Remove at the line's end.
-fn picture_line(model: &MemberPanelModel, actions: Option<&PanelActions>, cx: &App) -> AnyElement {
-    let change =
-        pressing(actions.map(|a| &a.change_picture), || ()).filter(|_| !model.picture_busy);
-    let remove = pressing(actions.map(|a| &a.remove_picture), || ());
-    let line = card_line("picture-change", copy::CHANGE_PICTURE, false, cx)
-        .loading(model.picture_busy)
-        .when_some(change, |b, change| {
-            b.on_click(move |_, window, cx| change(window, cx))
-        });
-    let end = model.has_picture.then(|| {
-        ui::Button::new("picture-remove")
-            .debug_selector(|| "picture-remove".into())
-            .accessibility_label("Remove picture")
-            .size(ui::Size::Bar)
-            .variant(ui::Variant::Destructive)
-            .label(copy::REMOVE)
-            .disabled(model.picture_busy)
-            .when_some(remove, |b, remove| {
-                b.on_click(move |_, window, cx| remove(window, cx))
-            })
-    });
-    line_with_end(line, end, cx)
-}
-
 /// Do Not Disturb as a line whose end is the switch; the line is what takes the press.
 fn dnd_line(dnd: bool, press: Option<Press>, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
@@ -657,16 +498,13 @@ fn dnd_line(dnd: bool, press: Option<Press>, cx: &App) -> impl IntoElement {
 fn own_lines(
     model: &MemberPanelModel,
     actions: Option<&PanelActions>,
-    field: Option<&Entity<InputState>>,
     cx: &App,
 ) -> impl IntoElement {
     let dnd = model.dnd;
     div()
         .flex()
         .flex_col()
-        .child(head(model, actions, field, cx))
-        .child(separator(cx))
-        .child(picture_line(model, actions, cx))
+        .child(head(model, cx))
         .child(separator(cx))
         .child(dnd_line(
             dnd,
@@ -709,7 +547,7 @@ fn others_lines(
         return div()
             .flex()
             .flex_col()
-            .child(head(model, actions, None, cx))
+            .child(head(model, cx))
             .children(watch_block(model.watch, actions, name))
             .children(volume.map(|slider| {
                 volume_block(

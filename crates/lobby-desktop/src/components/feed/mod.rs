@@ -1,5 +1,5 @@
-//! The Chat feed: group-chat rows (the avatar column, then the author's header and the Message's
-//! Markdown), day dividers, "Load Older Messages" at the top, and the typing line, "Jump to
+//! The Chat feed: group-chat rows (author banner pills and Message bubbles with Markdown), day
+//! dividers, "Load Older Messages" at the top, and the typing line, "Jump to latest" and "New
 //! latest" and "New Messages" pill floating over the foot, so nothing moves when they come and
 //! go. Each text Message stands on its own surface; attachments stand beside it on the same side.
 //!
@@ -41,8 +41,9 @@ use rows::{
 pub use rows::{FeedRow, GROUP_WITHIN_MS, MessageRow, Pending, feed_rows, with_new_divider};
 
 use super::{
-    Avatar, AvatarSize, BORDER, ICON_SM, ICON_XS, PULSE_FPS, SURFACE_PAD,
+    BORDER, ICON_SM, ICON_XS, PULSE_FPS, SURFACE_PAD,
     attachment_card::{Cards, attachment_cards_with_radius},
+    banner::{banner_rim, right_fade_banner},
     context_menu::{menu_frame, menu_item},
     mention_chip::MentionChip,
     meta_room::MetaRoom,
@@ -58,8 +59,10 @@ use crate::{
     ui::{self, Icon, Spinner, Surface, motion},
 };
 
-/// The avatar beside a Message.
-pub const MESSAGE_AVATAR: AvatarSize = AvatarSize::CompactRow;
+/// Compact banner pill above the first Message of a run by another Member who has a banner.
+const AUTHOR_PILL_H: f32 = 24.;
+const AUTHOR_PILL_MIN_W: f32 = 124.;
+const AUTHOR_PILL_PAD_X: f32 = 9.;
 /// Above the first Message of a run by one author.
 pub const GROUP_GAP: f32 = 14.;
 const GROUP_GAP_AFTER_DIVIDER: f32 = 4.;
@@ -989,7 +992,6 @@ fn message_row(
     cx: &mut App,
 ) -> AnyElement {
     let (pad_x, pad_y) = (BUBBLE_PAD_X, BUBBLE_PAD_Y);
-    let avatar_size = MESSAGE_AVATAR;
     let (muted, fg, accent_color, secondary_color, border_color, popover_color) = {
         let theme = cx.theme();
         (
@@ -1006,31 +1008,47 @@ fn message_row(
     } else {
         Surface::Message
     };
-    let avatar_w = avatar_size.px();
-    let gutter = div()
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .self_end()
-        .w(u(avatar_w))
-        .overflow_hidden();
-    let avatar = if last {
-        // Start-aligned, so the picture's own edge stands on the column's visible edge.
-        gutter.h(u(avatar_w)).justify_start().child(
-            div().when(m.deactivated, |d| d.opacity(0.6)).child(
-                Avatar::member(m.author.clone())
-                    .size(avatar_size)
-                    .selector(format!("message-avatar-{}", m.key))
-                    .image((cards.avatars)(m.avatar.as_ref(), cx)),
-            ),
-        )
-    } else {
-        gutter
-    };
+    let author_banner = (m.first && !m.mine)
+        .then(|| (cards.avatars)(m.avatar.as_ref(), cx))
+        .flatten();
+    let author_pill = author_banner.map(|banner| {
+        let pill_radius = crate::scale::CONTROL_RADIUS;
+        div()
+            .id(SharedString::from(format!("message-author-{}", m.key)))
+            .debug_selector({
+                let key = m.key.clone();
+                move || format!("message-author-{key}")
+            })
+            .relative()
+            .h(u(AUTHOR_PILL_H))
+            .min_w(u(AUTHOR_PILL_MIN_W))
+            .max_w(u(column.bubble_max_w()))
+            .px(u(AUTHOR_PILL_PAD_X))
+            .rounded(u(pill_radius))
+            .overflow_hidden()
+            .bg(Surface::Message.ink(cx))
+            .flex()
+            .items_center()
+            .child(right_fade_banner(
+                banner,
+                Surface::Page.ink(cx),
+                pill_radius,
+                m.deactivated,
+            ))
+            .child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if m.deactivated { muted } else { fg })
+                    .child(m.author.clone()),
+            )
+            .child(banner_rim(pill_radius, gpui_kit::white().opacity(0.10)))
+    });
     let has_text = !m.markdown.trim().is_empty();
-    let header = (m.first && !m.mine).then(|| {
+    let header = (m.first && !m.mine && author_pill.is_none()).then(|| {
         div()
             .max_w_full()
             .min_w_0()
@@ -1391,8 +1409,6 @@ fn message_row(
         .items_end()
         .w_full()
         .min_w_0()
-        .gap(u(AVATAR_GAP))
-        .when(!m.mine, |d| d.child(avatar))
         .child(
             v_flex()
                 .map(|d| {
@@ -1405,6 +1421,7 @@ fn message_row(
                 .flex_1()
                 .min_w_0()
                 .gap(u(4.))
+                .children(author_pill)
                 .child(bubble_and_actions)
                 .children(reactions_row),
         )

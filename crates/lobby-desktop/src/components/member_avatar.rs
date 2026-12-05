@@ -22,7 +22,7 @@ const PRESENCE_RING: f32 = 2.;
 const BADGE_SIZE: f32 = 8.;
 const BADGE_REACH: f32 = 3.;
 
-fn presence_badge_on(
+pub(crate) fn presence_badge_on(
     presence: Presence,
     known: bool,
     size: f32,

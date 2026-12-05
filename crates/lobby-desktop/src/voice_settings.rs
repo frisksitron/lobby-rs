@@ -812,6 +812,8 @@ impl VoiceSection {
             .variant(ui::Variant::Other)
             .selected(on);
         div()
+            .pt(u(4.))
+            .pb(u(6.))
             .flex()
             .flex_col()
             .gap(u(LISTEN_HINT_GAP))
@@ -825,7 +827,7 @@ impl VoiceSection {
                         move |_, window, cx| on_change(VoiceChange::Monitor(!on), window, cx),
                     )),
             )
-            .child(mic_hint(&self.meter, on, cx))
+            .children(mic_hint(&self.meter, cx))
             .into_any_element()
     }
 

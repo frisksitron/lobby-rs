@@ -7,8 +7,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     components::{
-        FeedRow, Feedback, Rename, ShareControl, Tile, VoiceBarModel, Whose, card_id,
-        notification_rows, picture_box, stats_lines, voice_bar_model,
+        FeedRow, Feedback, ShareControl, Tile, VoiceBarModel, Whose, card_id, notification_rows,
+        picture_box, stats_lines, voice_bar_model,
     },
     files::FilePrompt,
     lobby_view::{LobbyView, MembersAt},
@@ -168,7 +168,6 @@ fn model(shell: &Shell, window: &Window, cx: &App) -> Value {
         "add_lobby_open": shell.add_lobby.is_some(),
         "add_lobby_url": shell.add_lobby.as_ref().map(|v| v.read(cx).url.read(cx).value().to_string()),
         "settings": settings(shell, cx),
-        "keys": shell.keys_report(),
         "switch_asks": shell.pending_switch.is_some(),
         "errand": shell.errand_on().map(ToString::to_string),
         "issues":shell.issues.read(cx).issues().iter().map(|i| i.kind.key()).collect::<Vec<_>>(),
@@ -326,17 +325,6 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
             "own": m.is_me.then(|| json!({
                 "email": m.email.as_deref(),
                 "dnd": m.dnd,
-                "picture": {"set": m.has_picture, "busy": m.picture_busy},
-                "name": match &m.rename {
-                    Rename::Idle => json!({"editing": false}),
-                    Rename::Editing { can_save, saving, said } => json!({
-                        "editing": true,
-                        "typed": v.members.read(cx).open_panel_typed(cx),
-                        "can_save": can_save,
-                        "saving": saving,
-                        "said": said.as_ref().map(|s| s.text.as_ref()),
-                    }),
-                },
             })),
         })),
         "voice_count": groups.in_voice.len(),

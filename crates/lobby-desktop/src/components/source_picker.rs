@@ -20,7 +20,7 @@ use gpui_kit::{
     RenderImage, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, TestSupportExt as _, Window,
     assets::IconName,
-    base::{Scrollbar, ScrollbarAxis, actions::Cancel},
+    base::{Scrollbar, ScrollbarAxis},
     div, img,
     prelude::FluentBuilder as _,
 };
@@ -28,7 +28,11 @@ use image::{Frame as ImageFrame, RgbaImage};
 use lobby_client::{ScreenSource, SourceId, SourceKind, Thumbnail, copy};
 use lobby_protocol::{Quality, encoder::QUALITIES};
 
-use super::{IconDisc, page_select, section_label, truncated_text};
+use super::{
+    IconDisc,
+    controls::{DIALOG_HEADER_H, DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header},
+    page_select, section_label, truncated_text,
+};
 use crate::kit::{
     ActiveTheme as _,
     searchable_list::{SearchableListItem, SearchableVec},
@@ -459,9 +463,9 @@ fn section(label: &'static str, body: impl IntoElement, cx: &App) -> AnyElement 
 
 /// What the dialog keeps around its list besides the header and footer.
 const DIALOG_MARGIN: f32 = 16.;
-const BODY_PAD_X: f32 = 16.;
-const BODY_PAD_Y: f32 = 14.;
-const HEADER_H: f32 = 44.;
+const BODY_PAD_X: f32 = DIALOG_PAD_X;
+const BODY_PAD_Y: f32 = DIALOG_PAD_Y;
+const HEADER_H: f32 = DIALOG_HEADER_H;
 const FOOTER_H: f32 = 48.;
 const SCROLL_LANE: f32 = 8.;
 
@@ -492,9 +496,8 @@ impl Render for PickerView {
             }
         });
         let theme = cx.theme();
-        let (muted, fg, danger, border, footer_bg) = (
+        let (muted, danger, border, footer_bg) = (
             theme.muted_foreground,
-            theme.foreground,
             theme.danger,
             theme.border,
             theme.secondary.opacity(0.25),
@@ -566,36 +569,7 @@ impl Render for PickerView {
             .id("source-picker")
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(u(HEADER_H))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .px(u(BODY_PAD_X))
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child("Share your screen"),
-                    )
-                    .child(
-                        ui::Button::new("picker-close")
-                            .debug_selector(|| "picker-close".into())
-                            .size(ui::Size::Bar)
-                            .icon(IconName::Close)
-                            .accessibility_label("Close")
-                            .tooltip("Close")
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
-                    ),
-            )
+            .child(dialog_header("Share your screen", "picker-close", cx))
             .child(
                 div()
                     .relative()

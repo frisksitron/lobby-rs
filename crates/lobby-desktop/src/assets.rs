@@ -34,6 +34,7 @@ mod extra {
             HeadphoneOff,
             Headphones,
             Hourglass,
+            Image,
             ImageOff,
             Italic,
             KeyRound,
@@ -74,6 +75,7 @@ mod extra {
             TriangleAlert,
             Type,
             Unplug,
+            User,
             UserCheck,
             UserMinus,
             UserPen,
@@ -174,6 +176,8 @@ mod tests {
             "icons/volume-x.svg",
             "icons/reply.svg",
             "icons/search.svg",
+            "icons/image.svg",
+            "icons/user.svg",
         ] {
             let svg = LobbyAssets.load(path).unwrap().expect(path);
             // Some SVGs start with an XML prolog.

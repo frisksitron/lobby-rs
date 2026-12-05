@@ -1,6 +1,5 @@
 //! Where the client keeps its files: logs under `<data_dir>/logs`, the
-//! Lobbies in `<data_dir>/state.json`, the media cache under `<data_dir>/cache`, the person's
-//! files under `<data_dir>/custom`.
+//! Lobbies in `<data_dir>/state.json`, and the media cache under `<data_dir>/cache`.
 
 use std::path::{Path, PathBuf};
 
@@ -51,21 +50,31 @@ impl Paths {
         self.data_dir.join("state.json")
     }
 
-    /// The person's own folder: how Lobby looks, in files they or their agent edit.
-    pub fn custom_dir(&self) -> PathBuf {
-        self.data_dir.join("custom")
-    }
-
     /// One Lobby's blobs, content-addressed:
     /// `<data_dir>/cache/media/<origin-hash>/<blob_id>[.preview]`. The origin is hashed so a
     /// host name never has to be a directory name.
     pub fn media_cache_dir(&self, origin: &LobbyOrigin) -> PathBuf {
-        let digest = Sha256::digest(origin.as_str().as_bytes());
-        let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-        self.data_dir.join("cache").join("media").join(hash)
+        self.data_dir
+            .join("cache")
+            .join("media")
+            .join(origin_hash(origin))
+    }
+
+    /// Saved uncropped Member banner source and framing for one Lobby, so Settings can adjust the
+    /// crop without re-uploading a fresh picture: `<data_dir>/cache/banner/<origin-hash>`.
+    pub fn banner_dir(&self, origin: &LobbyOrigin) -> PathBuf {
+        self.data_dir
+            .join("cache")
+            .join("banner")
+            .join(origin_hash(origin))
     }
 
     pub fn open_dir(&self) -> PathBuf {
         self.data_dir.join("cache").join("open")
     }
+}
+
+fn origin_hash(origin: &LobbyOrigin) -> String {
+    let digest = Sha256::digest(origin.as_str().as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }

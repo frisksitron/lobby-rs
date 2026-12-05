@@ -1,6 +1,6 @@
 //! Moving between Lobbies: the ask before leaving Voice and the Add Lobby dialog.
 
-use gpui_kit::{App, AppContext as _, Context, Entity, ParentElement as _, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, ParentElement as _, Styled as _, Window};
 use lobby_client::{LobbyOrigin, StoredSession, TokenStoreError, VoicePhase, copy};
 use lobby_protocol::LobbyInfo;
 use tracing::info;
@@ -334,9 +334,9 @@ impl Shell {
             let shell = shell.clone();
             let enter = body.clone();
             dialog
-                .title(copy::ADD_LOBBY_TITLE)
-                .w(device(ADD_LOBBY_WIDTH, window))
                 .close_button(false)
+                .p_0()
+                .w(device(ADD_LOBBY_WIDTH, window))
                 .child(body.clone())
                 // Enter is the dialog's Confirm: it connects, and the dialog stays until the
                 // Lobby answered (or said why not).

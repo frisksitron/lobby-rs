@@ -37,8 +37,13 @@ impl Shell {
             .flatten();
         let lobbies = self.lobbies.clone();
         let tray = self.tray_hides();
-        let (devices, session) = (self.devices, self.session().cloned());
-        let page = cx.new(|cx| SettingsView::new(lobbies, tray, devices, session, cx));
+        let (devices, paths, session) = (self.devices, self.paths.clone(), self.session().cloned());
+        let media = match &self.route {
+            Route::Lobby(lobby) => Some(lobby.view.read(cx).images.read(cx).media().clone()),
+            _ => None,
+        };
+        let page =
+            cx.new(|cx| SettingsView::new(lobbies, tray, devices, paths, session, media, cx));
         self.settings_events = Some(cx.subscribe_in(
             &page,
             window,
@@ -46,14 +51,6 @@ impl Shell {
                 SettingsEvent::Close => shell.command(
                     crate::commands::Call::new(
                         crate::commands::Id::SettingsClose,
-                        crate::commands::Args::None,
-                    ),
-                    window,
-                    cx,
-                ),
-                SettingsEvent::OpenCustom => shell.command(
-                    crate::commands::Call::new(
-                        crate::commands::Id::CustomOpen,
                         crate::commands::Args::None,
                     ),
                     window,
@@ -68,13 +65,17 @@ impl Shell {
         cx.notify();
     }
 
-    /// The route changed under an open Settings page: its Voice meter follows the route.
+    /// The route changed under an open Settings page: Profile and the Voice meter follow it.
     pub(super) fn follow_route(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.settings.clone() else {
             return;
         };
         let session = self.session().cloned();
-        page.update(cx, |p, cx| p.set_session(session, cx));
+        let media = match &self.route {
+            Route::Lobby(lobby) => Some(lobby.view.read(cx).images.read(cx).media().clone()),
+            _ => None,
+        };
+        page.update(cx, |p, cx| p.set_session(session, media, cx));
     }
 
     /// The Lobby let the Member leave: the Session is shut down and its tokens forgotten before

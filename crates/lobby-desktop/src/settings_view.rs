@@ -2,25 +2,28 @@
 //! it fits the small window. Everything here is for this computer. A change is written through
 //! `Lobbies` at once and the Shell applies it.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window,
     assets::IconName,
     base::{ElementExt as _, Scrollbar, ScrollbarAxis},
-    div, point,
+    canvas, div, point,
     prelude::FluentBuilder as _,
     px,
 };
 use lobby_client::{
-    UI_SCALE_MAX, UI_SCALE_MIN, copy,
+    MediaCache, Paths, UI_SCALE_MAX, UI_SCALE_MIN, copy,
     update::{Check, UpdateStatus},
 };
 
-use crate::scale::{design_viewport, u};
+use crate::scale::{design_viewport, device_in, u};
 use crate::{
     components::{
         BODY_LINE_HEIGHT, BODY_TEXT_SIZE, PAGE_CONTROL_H, PERCENT_W, READOUT_GAP, section_label,
@@ -29,6 +32,7 @@ use crate::{
     kit::ActiveTheme as _,
     lobbies::Lobbies,
     lobby_view::VoiceDevices,
+    profile_settings::ProfileSettingsView,
     session_entity::SessionEntity,
     ui,
     updates::AppUpdates,
@@ -51,19 +55,22 @@ const SECTION_TITLE_LINE: f32 = 22.;
 const CLOSE_TO_TRAY: &str = "Keep Lobby running in the tray when the window closes";
 /// Sections stand well apart, and each heading sits close to what it names.
 pub(crate) const SECTION_GAP: f32 = 56.;
-pub(crate) const HEADING_GAP: f32 = 14.;
+pub(crate) const HEADING_GAP: f32 = 18.;
 /// Groups inside a section stand apart by less, rows inside a group by less still.
-pub(crate) const GROUP_GAP: f32 = 24.;
-pub(crate) const LABEL_GAP: f32 = 8.;
-pub(crate) const ROW_GAP: f32 = 8.;
+pub(crate) const GROUP_GAP: f32 = 28.;
+pub(crate) const LABEL_GAP: f32 = 10.;
+pub(crate) const ROW_GAP: f32 = 12.;
 /// A row is as tall as its tallest control, so a control that comes and goes moves nothing.
 const ROW_H: f32 = PAGE_CONTROL_H;
 /// What sits beside a row's label, and under it when they do not fit on one line.
 const ROW_SIDE_GAP: f32 = 12.;
 const ROW_WRAP_GAP: f32 = 6.;
+/// How close to the top of the scroll area a section heading comes before the rail highlights it.
+const SCROLL_SPY_THRESHOLD: f32 = 80.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsSection {
+    Profile,
     Voice,
     Window,
     Keys,
@@ -71,19 +78,27 @@ enum SettingsSection {
 }
 
 impl SettingsSection {
-    const ALL: [Self; 4] = [Self::Voice, Self::Window, Self::Keys, Self::Updates];
+    const ALL: [Self; 5] = [
+        Self::Profile,
+        Self::Voice,
+        Self::Window,
+        Self::Keys,
+        Self::Updates,
+    ];
 
     fn index(self) -> usize {
         match self {
-            Self::Voice => 0,
-            Self::Window => 1,
-            Self::Keys => 2,
-            Self::Updates => 3,
+            Self::Profile => 0,
+            Self::Voice => 1,
+            Self::Window => 2,
+            Self::Keys => 3,
+            Self::Updates => 4,
         }
     }
 
     fn id(self) -> &'static str {
         match self {
+            Self::Profile => "settings-tab-profile",
             Self::Voice => "settings-tab-voice",
             Self::Window => "settings-tab-window",
             Self::Keys => "settings-tab-keys",
@@ -93,6 +108,7 @@ impl SettingsSection {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Profile => "Profile",
             Self::Voice => "Voice",
             Self::Window => "Window",
             Self::Keys => "Keys",
@@ -102,9 +118,10 @@ impl SettingsSection {
 
     fn icon(self) -> IconName {
         match self {
+            Self::Profile => IconName::User,
             Self::Voice => IconName::Mic,
             Self::Window => IconName::AppWindow,
-            Self::Keys => IconName::FolderOpen,
+            Self::Keys => IconName::KeyRound,
             Self::Updates => IconName::RefreshCw,
         }
     }
@@ -113,7 +130,6 @@ impl SettingsSection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsEvent {
     Close,
-    OpenCustom,
 }
 
 pub struct SettingsView {
@@ -123,7 +139,11 @@ pub struct SettingsView {
     tray: bool,
     /// Which devices Voice has here, and the Session whose call the Voice meter follows.
     devices: VoiceDevices,
+    paths: Paths,
     session: Option<Entity<SessionEntity>>,
+    media: Option<MediaCache>,
+    /// Made on the first draw when signed into a Lobby: owns the name field and banner adjuster.
+    profile: Option<Entity<ProfileSettingsView>>,
     /// Made on the first draw and dropped with the page: it listens to the microphone and watches
     /// the device lists.
     voice: Option<Entity<VoiceSettingsView>>,
@@ -135,7 +155,10 @@ pub struct SettingsView {
     /// Section highlighted in the side navigation and jumped to on click.
     active: SettingsSection,
     /// Painted vertical positions of each section wrapper, used to scroll directly to a tab.
-    section_tops: Rc<RefCell<[Pixels; 4]>>,
+    section_tops: Rc<RefCell<[Pixels; 5]>>,
+    /// Last scroll Y seen by scroll-spy, and whether the current scroll came from a tab click.
+    last_scroll_y: Rc<Cell<f32>>,
+    just_jumped: Rc<Cell<bool>>,
     /// Global Voice hotkey currently waiting for a key or mouse button press.
     recording: Option<HotkeyAction>,
     focus: FocusHandle,
@@ -148,40 +171,97 @@ impl SettingsView {
         lobbies: Entity<Lobbies>,
         tray: bool,
         devices: VoiceDevices,
+        paths: Paths,
         session: Option<Entity<SessionEntity>>,
+        media: Option<MediaCache>,
         cx: &mut Context<Self>,
     ) -> Self {
         let updates = AppUpdates::entity(cx);
         let _updates_seen = updates
             .as_ref()
             .map(|updates| cx.observe(updates, |_, _, cx| cx.notify()));
+        let active = if session.is_some() {
+            SettingsSection::Profile
+        } else {
+            SettingsSection::Voice
+        };
         Self {
             lobbies,
             tray,
             devices,
+            paths,
             session,
+            media,
+            profile: None,
             voice: None,
             updates,
             _updates_seen,
             scroll: ScrollHandle::new(),
-            active: SettingsSection::Voice,
-            section_tops: Rc::new(RefCell::new([Pixels::ZERO; 4])),
+            active,
+            section_tops: Rc::new(RefCell::new([Pixels::ZERO; 5])),
+            last_scroll_y: Rc::new(Cell::new(0.)),
+            just_jumped: Rc::new(Cell::new(false)),
             recording: None,
             focus: cx.focus_handle(),
         }
     }
 
-    /// The Voice meter follows the call of the route's Session.
-    pub fn set_session(&mut self, session: Option<Entity<SessionEntity>>, cx: &mut Context<Self>) {
+    /// The Profile section and Voice meter follow the route's Session.
+    pub fn set_session(
+        &mut self,
+        session: Option<Entity<SessionEntity>>,
+        media: Option<MediaCache>,
+        cx: &mut Context<Self>,
+    ) {
         if self.session != session {
             self.session = session;
+            self.media = media;
+            self.profile = None;
             self.voice = None;
+            if self.session.is_none() && self.active == SettingsSection::Profile {
+                self.active = SettingsSection::Voice;
+            }
         }
         cx.notify();
     }
 
     pub fn voice(&self) -> Option<&Entity<VoiceSettingsView>> {
         self.voice.as_ref()
+    }
+
+    fn ensure_profile(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ProfileSettingsView>> {
+        if let Some(profile) = &self.profile {
+            return Some(profile.clone());
+        }
+        let session = self.session.clone()?;
+        let paths = self.paths.clone();
+        let media = self.media.clone();
+        let profile = cx.new(|cx| ProfileSettingsView::new(session, paths, media, window, cx));
+        self.profile = Some(profile.clone());
+        Some(profile)
+    }
+
+    pub(crate) fn command_profile(
+        &mut self,
+        id: crate::commands::Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::shell::Refused> {
+        let profile = self
+            .ensure_profile(window, cx)
+            .ok_or(crate::shell::Refused::Lobby)?;
+        self.jump_to(SettingsSection::Profile, cx);
+        profile.update(cx, |p, cx| match id {
+            crate::commands::Id::Rename => p.focus_name(window, cx),
+            crate::commands::Id::PictureChange => p.choose_picture(window, cx),
+            crate::commands::Id::PictureRemove => p.remove_picture(cx),
+            _ => {}
+        });
+        Ok(())
     }
 
     /// Esc closes the page, so the keyboard needs to be here.
@@ -240,8 +320,14 @@ impl SettingsView {
 
     fn jump_to(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.active = section;
+        self.just_jumped.set(true);
+        let first = if self.session.is_some() {
+            SettingsSection::Profile
+        } else {
+            SettingsSection::Voice
+        };
         let tops = self.section_tops.borrow();
-        let offset = (tops[section.index()] - tops[0]).max(Pixels::ZERO);
+        let offset = (tops[section.index()] - tops[first.index()]).max(Pixels::ZERO);
         self.scroll.set_offset(point(px(0.), -offset)); // px: zero horizontal scroll offset
         cx.notify();
     }
@@ -374,67 +460,29 @@ impl SettingsView {
         .into_any_element()
     }
 
-    fn custom_section(&self, cx: &Context<Self>) -> impl IntoElement {
-        let hotkeys = self.lobbies.read(cx).settings().global_hotkeys.clone();
-        let mut groups: Vec<gpui_kit::AnyElement> = Vec::new();
-        if cfg!(windows) {
-            groups.push(
-                group(
-                    "Global Voice hotkeys",
-                    [
-                        self.hotkey_row(
-                            "hotkey-mute",
-                            "Mute",
-                            HotkeyAction::Mute,
-                            hotkeys.mute,
-                            cx,
-                        ),
-                        self.hotkey_row(
-                            "hotkey-deafen",
-                            "Deafen",
-                            HotkeyAction::Deafen,
-                            hotkeys.deafen,
-                            cx,
-                        ),
-                        self.hotkey_row(
-                            "hotkey-ptt",
-                            "Push to talk",
-                            HotkeyAction::Ptt,
-                            hotkeys.ptt,
-                            cx,
-                        ),
-                    ],
-                    cx,
-                )
-                .into_any_element(),
-            );
+    fn keys_section(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if !cfg!(windows) {
+            return None;
         }
-        groups.push(
-            group(
-                "Custom shortcuts",
-                [div()
-                    .flex()
-                    .child(
-                        ui::Button::new("open-custom-folder")
-                            .debug_selector(|| "open-custom-folder".into())
-                            .variant(ui::Variant::Other)
-                            .size(ui::Size::Page)
-                            .icon(IconName::FolderOpen)
-                            .label("Open folder")
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenCustom)),
-                            ),
-                    )
-                    .into_any_element()],
+        let hotkeys = self.lobbies.read(cx).settings().global_hotkeys.clone();
+        let rows = [
+            self.hotkey_row("hotkey-mute", "Mute", HotkeyAction::Mute, hotkeys.mute, cx),
+            self.hotkey_row(
+                "hotkey-deafen",
+                "Deafen",
+                HotkeyAction::Deafen,
+                hotkeys.deafen,
                 cx,
-            )
-            .into_any_element(),
-        );
-        section(
-            "Keys",
-            div().flex().flex_col().gap(u(GROUP_GAP)).children(groups),
-            cx,
-        )
+            ),
+            self.hotkey_row(
+                "hotkey-ptt",
+                "Push to talk",
+                HotkeyAction::Ptt,
+                hotkeys.ptt,
+                cx,
+            ),
+        ];
+        Some(section("Keys", group("Global Voice hotkeys", rows, cx), cx).into_any_element())
     }
 
     /// Size, and Close to tray where the window has a tray to keep running in.
@@ -601,18 +649,24 @@ pub(crate) fn row(
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let profile_block = self
+            .ensure_profile(window, cx)
+            .map(IntoElement::into_any_element);
         if self.voice.is_none() {
             let (lobbies, devices, session) =
                 (self.lobbies.clone(), self.devices, self.session.clone());
             self.voice =
                 Some(cx.new(|cx| VoiceSettingsView::new(lobbies, devices, session, window, cx)));
         }
-        let viewport_w = design_viewport(window).0;
+        let has_profile = profile_block.is_some();
+        let (viewport_w, viewport_h) = design_viewport(window);
         let wide = viewport_w >= SIDE_NAV_FROM;
+        let bottom_pad = (viewport_h - 160.).max(SECTION_GAP);
         let theme = cx.theme();
         let (border, fg, muted) = (theme.border, theme.foreground, theme.muted_foreground);
         let window_section = self.window_section(cx);
-        let custom_section = self.custom_section(cx);
+        let keys_section = self.keys_section(cx);
+        let has_keys = keys_section.is_some();
         let updates_section = self.updates_section(cx);
         let nav_button = |id: &'static str, icon: IconName, label: &'static str| {
             let inner = div()
@@ -633,13 +687,25 @@ impl Render for SettingsView {
         let back = nav_button("settings-back", IconName::ArrowLeft, "Back")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)));
         let active = self.active;
-        let nav_items = SettingsSection::ALL.into_iter().map(|section| {
-            let selected = active == section;
-            nav_button(section.id(), section.icon(), section.label())
-                .selected(selected)
-                .text_color(if selected { fg } else { muted })
-                .on_click(cx.listener(move |this, _, _, cx| this.jump_to(section, cx)))
-        });
+        let visible_sections: Vec<SettingsSection> = SettingsSection::ALL
+            .into_iter()
+            .filter(|section| match section {
+                SettingsSection::Profile => has_profile,
+                SettingsSection::Keys => has_keys,
+                _ => true,
+            })
+            .collect();
+        let nav_items: Vec<_> = visible_sections
+            .iter()
+            .copied()
+            .map(|section| {
+                let selected = active == section;
+                nav_button(section.id(), section.icon(), section.label())
+                    .selected(selected)
+                    .text_color(if selected { fg } else { muted })
+                    .on_click(cx.listener(move |this, _, _, cx| this.jump_to(section, cx)))
+            })
+            .collect();
         let section_box = |section: SettingsSection, content: gpui_kit::AnyElement| {
             let tops = self.section_tops.clone();
             let ix = section.index();
@@ -680,19 +746,21 @@ impl Render for SettingsView {
                         div().w_full().pr(u(right_balance)).child(
                             column()
                                 .pt(u(if wide { 20. } else { 14. }))
-                                .pb(u(SECTION_GAP))
+                                .pb(u(bottom_pad))
                                 .flex()
                                 .flex_col()
                                 .gap(u(SECTION_GAP))
+                                .when_some(profile_block, |d, block| {
+                                    d.child(section_box(SettingsSection::Profile, block))
+                                })
                                 .child(section_box(SettingsSection::Voice, voice_block))
                                 .child(section_box(
                                     SettingsSection::Window,
                                     window_section.into_any_element(),
                                 ))
-                                .child(section_box(
-                                    SettingsSection::Keys,
-                                    custom_section.into_any_element(),
-                                ))
+                                .when_some(keys_section, |d, content| {
+                                    d.child(section_box(SettingsSection::Keys, content))
+                                })
                                 .child(section_box(
                                     SettingsSection::Updates,
                                     updates_section.into_any_element(),
@@ -707,7 +775,52 @@ impl Render for SettingsView {
                     .inset_0()
                     .right(u(2.))
                     .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
-            );
+            )
+            .child({
+                let scroll = self.scroll.clone();
+                let tops = self.section_tops.clone();
+                let last_scroll_y = self.last_scroll_y.clone();
+                let just_jumped = self.just_jumped.clone();
+                let weak = cx.weak_entity();
+                let notify_scheduled = Rc::new(Cell::new(false));
+                canvas(
+                    |_, _, _| (),
+                    move |bounds: Bounds<Pixels>, (), _, cx| {
+                        let cur_y = f32::from(scroll.offset().y);
+                        if just_jumped.replace(false) {
+                            last_scroll_y.set(cur_y);
+                            return;
+                        }
+                        if (cur_y - last_scroll_y.get()).abs() <= 0.5 {
+                            return;
+                        }
+                        last_scroll_y.set(cur_y);
+                        let cutoff = f32::from(bounds.origin.y)
+                            + f32::from(device_in(SCROLL_SPY_THRESHOLD, cx));
+                        let tops = tops.borrow();
+                        let mut next = *visible_sections.first().unwrap_or(&active);
+                        for &section in &visible_sections {
+                            if f32::from(tops[section.index()]) <= cutoff {
+                                next = section;
+                            }
+                        }
+                        if next != active && !notify_scheduled.get() {
+                            notify_scheduled.set(true);
+                            let weak = weak.clone();
+                            cx.defer(move |cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.active != next {
+                                        this.active = next;
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+            });
         let layout: gpui_kit::AnyElement = if wide {
             div()
                 .flex_1()

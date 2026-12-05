@@ -8,7 +8,7 @@
 //! The Lobby refuses the owner's Leave, so the owner's is two calls: Make owner, then Leave. Leave
 //! runs (as an account op) from the first call, so the owner is leaving until either refuses.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use lobby_protocol::{LobbyInfo, User, UserId};
 use tracing::{info, warn};
@@ -81,6 +81,11 @@ impl Session {
         self.account_op(AccountOp::Avatar, Op::SetAvatar { path, max });
     }
 
+    pub(super) fn set_avatar_bytes(&mut self, bytes: Arc<[u8]>) {
+        let max = self.upload_max();
+        self.account_op(AccountOp::Avatar, Op::SetAvatarBytes { bytes, max });
+    }
+
     pub(super) fn remove_avatar(&mut self) {
         self.account_op(AccountOp::Avatar, Op::RemoveAvatar);
     }
@@ -89,6 +94,11 @@ impl Session {
     pub(super) fn set_icon(&mut self, path: PathBuf) {
         let max = self.upload_max();
         self.account_op(AccountOp::Icon, Op::SetIcon { path, max });
+    }
+
+    pub(super) fn set_icon_bytes(&mut self, bytes: Arc<[u8]>) {
+        let max = self.upload_max();
+        self.account_op(AccountOp::Icon, Op::SetIconBytes { bytes, max });
     }
 
     pub(super) fn remove_icon(&mut self) {

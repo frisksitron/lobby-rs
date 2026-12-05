@@ -196,9 +196,9 @@ fn joining_voice_keeps_controls_in_the_box_and_shifts_nothing_below(cx: &mut Tes
         let box_before = one(cx, &w.o, "voice-section");
         let before = bounds(cx, &w.o, &ROWS);
         let join_key = one(cx, &w.o, "voice-join");
-        let row_h = before[0].size.height;
+        let row_stride = before[2].top() - before[0].top();
         let mut box_joined = box_before;
-        box_joined.size.height += row_h;
+        box_joined.size.height += row_stride;
         let joined = vec![before[1], before[0], before[2], before[3]];
         let assert_joined = |cx: &mut TestAppContext, o: &Opened, phase: &str| {
             assert_eq!(bounds(cx, o, &areas), body, "{phase} at {width}");
@@ -424,17 +424,17 @@ fn every_auth_screen_fits_the_small_window_on_one_left_edge(cx: &mut TestAppCont
     check(cx, "Email", "email");
 }
 
-/// The feed's avatar and own bubble stand on the composer's edges.
+/// The feed's bubbles stand on the composer's edges.
 fn assert_page_insets(cx: &mut TestAppContext, o: &Opened, at: &str) {
-    let [composer, avatar, own] =
-        bounds(cx, o, &["composer", "message-avatar-m1", "message-text-m2"])[..]
+    let [composer, other, own] =
+        bounds(cx, o, &["composer", "message-text-m1", "message-text-m2"])[..]
     else {
         unreachable!()
     };
     assert_eq!(
-        avatar.left(),
+        other.left(),
         composer.left(),
-        "{at}: the avatar's left edge"
+        "{at}: the other bubble's left edge"
     );
     assert_eq!(
         own.right(),
@@ -477,16 +477,14 @@ fn join_voice_stays_inside_the_member_list_across_sidebar_and_sheet(cx: &mut Tes
     assert_eq!(page.right() - composer.right(), px(17.));
     assert_eq!(bottom(page) - bottom(composer), px(17.));
     assert_eq!(composer.size.height, px(40.));
-    let avatar = one(cx, &w.o, "member-avatar-alice");
-    assert_eq!(avatar.left() - sidebar.left(), px(16.));
+    let dot = one(cx, &w.o, "member-avatar-alice");
+    assert_eq!(dot.left() - sidebar.left(), px(18.));
     #[cfg(target_os = "windows")]
     {
-        let mark = one(cx, &w.o, "lobby-switcher-mark");
-        assert_eq!(mark.size, size(px(20.), px(20.)));
-        assert_eq!(mark.center().x, avatar.center().x);
         assert_eq!(
             one(cx, &w.o, "lobby-switcher-name").left(),
-            one(cx, &w.o, "member-name-alice").left()
+            dot.left(),
+            "the Lobby title aligns with the member list's leading edge"
         );
     }
     let list = one(cx, &w.o, "member-list");
@@ -565,13 +563,15 @@ fn bottom(b: Bounds<Pixels>) -> Pixels {
 fn the_voice_box_grows_one_row_when_a_peer_joins(cx: &mut TestAppContext) {
     let w = in_layout_lobby(cx);
     let rows = bounds(cx, &w.o, &ROWS);
+    let gap = px(4.);
+    let stride = px(42.) + gap;
     for pair in rows.windows(2) {
         assert_eq!(pair[0].size.height, px(42.));
-        assert_eq!(pair[1].top() - pair[0].top(), px(42.));
+        assert_eq!(pair[1].top() - pair[0].top(), stride);
     }
     let box_one = one(cx, &w.o, "voice-section");
     assert_eq!(box_one, one(cx, &w.o, "voice-join"));
-    assert_eq!(bottom(box_one), rows[0].top());
+    assert_eq!(bottom(box_one) + gap, rows[0].top());
 
     bob_is_in_voice(cx, &w);
     let box_two = one(cx, &w.o, "voice-section");
@@ -580,8 +580,12 @@ fn the_voice_box_grows_one_row_when_a_peer_joins(cx: &mut TestAppContext) {
         [rows[1], rows[0], rows[2], rows[3]]
     );
     assert!(inside(box_one, box_two) && inside(rows[0], box_two));
-    assert_eq!(box_two.size.height - box_one.size.height, px(42.));
-    assert_eq!(bottom(box_two), rows[1].top(), "it stops at alice's row");
+    assert_eq!(box_two.size.height - box_one.size.height, stride);
+    assert_eq!(
+        bottom(box_two) + gap,
+        rows[1].top(),
+        "it stops at alice's row"
+    );
 }
 
 #[gpui_kit::test]
@@ -1342,7 +1346,7 @@ fn keyboard_tabbing_reaches_every_control_and_clears_focus_rings(cx: &mut TestAp
         drawn(cx, o, "settings"),
         "Enter on settings-toggle opens Settings"
     );
-    let settings_stops = tab_walk(cx, o, 28);
+    let settings_stops = tab_walk(cx, o, 36);
     let settings_ids: Vec<&str> = settings_stops
         .iter()
         .flatten()
@@ -1350,14 +1354,18 @@ fn keyboard_tabbing_reaches_every_control_and_clears_focus_rings(cx: &mut TestAp
         .collect();
     for expected in [
         "settings-back",
+        "settings-tab-profile",
         "settings-tab-voice",
         "settings-tab-window",
+        #[cfg(windows)]
         "settings-tab-keys",
         "settings-tab-updates",
+        "picture-change",
         "monitor",
         "size-smaller",
         "size-larger",
-        "open-custom-folder",
+        #[cfg(windows)]
+        "hotkey-mute",
     ] {
         assert!(
             settings_ids.contains(&expected),

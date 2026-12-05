@@ -163,10 +163,6 @@ impl LobbyView {
                 }
                 self.command_decide(row.id.clone(), call.id, window, cx);
             }
-            Rename | PictureChange | PictureRemove => {
-                self.members
-                    .update(cx, |m, cx| m.command_own(call.id, window, cx))?;
-            }
             ComposerFocus => self.focus_composer(window, cx),
             ComposerAttach => self.composer.update(cx, |v, cx| v.pick_files(window, cx)),
             ComposerResend => {

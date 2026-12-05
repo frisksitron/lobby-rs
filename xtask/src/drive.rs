@@ -54,8 +54,6 @@ pub struct Options {
     pub instances: Option<Vec<String>>,
     pub build: bool,
     pub visible: bool,
-    /// A folder copied into each client's `custom/` before it first opens.
-    pub custom: Option<PathBuf>,
     /// Where this drive keeps its scratch profiles and evidence, instead of `target/drive`.
     pub output: Option<PathBuf>,
 }
@@ -74,10 +72,6 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
             }
             "--no-build" => opts.build = false,
             "--visible" => opts.visible = true,
-            "--custom" => {
-                let folder = args.next().ok_or("--custom needs a folder")?;
-                opts.custom = Some(PathBuf::from(folder));
-            }
             "--output" => {
                 opts.output = Some(PathBuf::from(args.next().ok_or("--output needs a folder")?));
             }
@@ -699,20 +693,6 @@ fn process_alive(pid: u32) -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
 }
 
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
-}
-
 fn build() -> Result<(), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let server = &["build", "-p", "lobby-server", "--bin", "lobby-server"][..];
@@ -866,10 +846,6 @@ pub fn run(opts: &Options) -> Result<String, String> {
         .collect();
     let started = Instant::now();
     for c in clients.values_mut() {
-        if let Some(custom) = &opts.custom {
-            copy_dir(custom, &c.dir.join("custom"))
-                .map_err(|e| format!("--custom {}: {e}", custom.display()))?;
-        }
         c.open(&client_bin, opts)?;
     }
     println!(

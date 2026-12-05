@@ -40,15 +40,13 @@ commands:
   dpdfnet-weights <model.onnx>
       Write the DPDFNet weights the client embeds (crates/lobby-client/src/media/dpdfnet/) from
       Ceva's dpdfnet2_48khz_hr.onnx, and print the blob's SHA-256 and whether it changed.
-  drive <scenario> [--instances a,b] [--no-build] [--visible] [--custom <folder>] [--output <folder>]
+  drive <scenario> [--instances a,b] [--no-build] [--visible] [--output <folder>]
       Run via `cargo drive` (xtask's `drive` feature). Runs a scenario of
       crates/lobby-desktop/tests/scenarios/ (a name or a path) against the real binaries: a
       lobby-server on free ports and one `lobby` per client, driven through its automation pipe
       without focus, mouse or Windows toasts. Output in target/drive/<scenario>/out/. On Linux
       the windows open in a headless sway (needs the packages sway and grim) and `shot` is a
       grim picture; --visible uses the real desktop.
-      --custom copies a folder holding keys.json into each client's custom
-      folder before it opens.
       --output puts scratch profiles and evidence in that folder instead of target/drive.
   gates
       Run fmt, three clippy runs, nextest, doctests and the repository checks in order.

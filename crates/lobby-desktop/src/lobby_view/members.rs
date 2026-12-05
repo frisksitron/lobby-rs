@@ -24,7 +24,6 @@ use lobby_client::{Issue, LobbyState, Phase, UiEffect, VoicePhase, Volume};
 use lobby_protocol::{Member, UserId};
 
 use super::member_list::{MemberGroups, OpenPanel, member_groups};
-use super::own_card::OwnCard;
 use super::place::FOLDED_SHEET_W;
 use crate::appearance;
 use crate::components::VoiceBarActions;
@@ -196,11 +195,6 @@ pub struct MemberList {
     pub(super) card_focus: FocusHandle,
     /// Where keyboard focus lived before the Member Card opened (e.g. the row button).
     pub(super) card_return_focus: Option<FocusHandle>,
-    /// The signed-in Member's name field and picture picker, made the first time their own card
-    /// opens and kept, so a picker outlives the card.
-    pub(super) own_card: Option<Entity<OwnCard>>,
-    /// The name field went away with a Save, so the next frame puts the focus on the card.
-    pub(super) refocus_card: bool,
     /// The one slider of the open Member Card, pointed at that Member when it opens.
     pub(super) volume: Entity<SliderState>,
     pub(super) rows_now: HashSet<SharedString>,
@@ -311,8 +305,6 @@ impl MemberList {
             card_drawn: None,
             card_focus: cx.focus_handle(),
             card_return_focus: None,
-            own_card: None,
-            refocus_card: false,
             volume,
             rows_now: HashSet::new(),
             rows_shown: HashSet::new(),
@@ -386,25 +378,11 @@ impl MemberList {
         cx.notify();
     }
 
-    /// Escape cancels a rename in the open card first, then closes the card, then (in the unfolded
-    /// sheet) the sheet. The keyboard goes back to where the card took it from.
+    /// Escape closes the open card, then (in the unfolded sheet) the sheet. The keyboard goes back
+    /// to where the card took it from.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.member_panel.is_none() {
             self.set_open(false, window, cx);
-            return;
-        }
-        let mine = self
-            .session
-            .read(cx)
-            .state()
-            .is_some_and(|s| s.me.as_ref() == self.member_panel.as_ref().map(|p| &p.user));
-        if let Some(own) = self
-            .own_card
-            .clone()
-            .filter(|o| mine && o.read(cx).is_editing())
-        {
-            own.update(cx, |o, cx| o.cancel_rename(window, cx));
-            window.focus(&self.card_focus, cx);
             return;
         }
         self.member_panel = None;
@@ -436,7 +414,7 @@ impl MemberList {
         let top_pad = if chrome { RING_PAD } else { SURFACE_PAD };
         let top_pad_px = f32::from(device_in(top_pad, cx));
         let row_h_px = f32::from(device_in(
-            crate::components::member_row::COMPACT_ROW_HEIGHT,
+            crate::components::member_row::MEMBER_ROW_STRIDE,
             cx,
         ))
         .max(1.);
@@ -488,6 +466,7 @@ impl MemberList {
                     .pb(u(RING_PAD))
                     .flex()
                     .flex_col()
+                    .gap(u(crate::components::member_row::MEMBER_ROW_GAP))
                     .children(members)
                     .when(chrome, |list| {
                         list.child(ui::ChromeDrag::new(

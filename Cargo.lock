@@ -5085,7 +5085,6 @@ dependencies = [
  "lobby-desktop",
  "lobby-protocol",
  "lobby-server",
- "notify",
  "raw-window-handle",
  "rustix",
  "serde",

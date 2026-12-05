@@ -13,11 +13,13 @@
 use std::time::Duration;
 
 use gpui_kit::{AppContext as _, Context, Entity, ParentElement as _, Subscription, Task, Window};
-use lobby_client::{AccountOp, Intent, Issue, IssueKind, LobbyOrigin, Phase, UiEffect, copy};
+use lobby_client::{
+    AccountOp, Intent, Issue, IssueKind, LobbyOrigin, Phase, UiEffect, banner::BannerSource, copy,
+};
 use tracing::info;
 
 use super::{LobbyRoute, QuitState, Route, Shell};
-use crate::components::{LobbyAction, confirm_alert};
+use crate::components::{BannerTarget, LobbyAction, confirm_alert, open_banner_dialog};
 use crate::hand_over::HandOverView;
 use crate::in_window;
 use crate::kit::{WindowExt as _, dialog};
@@ -90,7 +92,7 @@ impl Shell {
         }
     }
 
-    /// The OS file picker, then the Lobby makes a square of the picture.
+    /// The OS file picker, then the framing dialog, then the cropped banner goes to the Lobby.
     fn pick_icon(&mut self, origin: LobbyOrigin, cx: &mut Context<Self>) {
         if self.icon_pick.is_some() {
             return;
@@ -98,18 +100,53 @@ impl Shell {
         let picked = crate::files::pick_one(cx);
         self.icon_pick = Some(cx.spawn(async move |this, cx| {
             let picked = picked.await;
-            in_window::update(&this, cx, |shell, window, cx| {
-                shell.icon_pick = None;
-                match picked {
-                    Ok(Some(path)) => {
-                        shell.act_on(origin, Intent::SetIcon(path), AccountOp::Icon, window, cx)
-                    }
-                    Ok(None) => {}
-                    Err(_) => {
+            let loaded = match picked {
+                Ok(Some(path)) => Some(
+                    cx.background_executor()
+                        .spawn(async move { BannerSource::from_path(&path) })
+                        .await,
+                ),
+                Ok(None) => None,
+                Err(_) => {
+                    in_window::update(&this, cx, |shell, window, cx| {
+                        shell.icon_pick = None;
                         let issue =
                             Issue::new(IssueKind::PictureFailed, copy::PICTURE_CHOOSER_FAILED);
                         shell.raise_issue(issue, window, cx);
+                    });
+                    return;
+                }
+            };
+            in_window::update(&this, cx, |shell, window, cx| {
+                shell.icon_pick = None;
+                match loaded {
+                    Some(Ok(source)) => {
+                        let name = shell.lobbies.read(cx).display_name(&origin, None);
+                        let weak = this.clone();
+                        open_banner_dialog(
+                            BannerTarget::Lobby { name: name.into() },
+                            source,
+                            window,
+                            cx,
+                            move |bytes, window, cx| {
+                                let origin = origin.clone();
+                                let _ = weak.update(cx, |s, cx| {
+                                    s.act_on(
+                                        origin,
+                                        Intent::SetIconBytes(bytes),
+                                        AccountOp::Icon,
+                                        window,
+                                        cx,
+                                    )
+                                });
+                            },
+                        );
                     }
+                    Some(Err(err)) => {
+                        let issue = Issue::new(IssueKind::PictureFailed, err.to_string());
+                        shell.raise_issue(issue, window, cx);
+                    }
+                    None => {}
                 }
             });
         }));

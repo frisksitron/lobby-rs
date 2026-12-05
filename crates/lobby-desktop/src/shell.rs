@@ -32,7 +32,6 @@
 mod commands;
 mod kept;
 pub(crate) use commands::Refused;
-mod custom_files;
 mod lobby_menu;
 mod presence;
 mod quit;
@@ -67,12 +66,11 @@ use crate::{
     add_lobby::AddLobbyView,
     appearance,
     auth_view::{AuthView, AuthViewEvent},
-    commands::keys::{Keys, KeysError, LoadedBinding},
+    commands::keys::{Keys, LoadedBinding},
     components::{
         AddressForm, AppTitleBar, AuthScreen, BarButton, CONNECT_IDS, CloseRequested, Feedback,
         LobbySwitcher, MediaImages, StepRail, SwitcherEntry, busy_screen,
     },
-    custom::CustomFiles,
     entry_entity::{EntryChanged, EntryEntity},
     host::{self, single_instance},
     in_window,
@@ -310,10 +308,6 @@ pub struct Shell {
     /// The OS file picker for a Lobby's new icon, open.
     icon_pick: Option<Task<()>>,
     pub issues: Entity<IssueCenter>,
-    custom: CustomFiles,
-    custom_watch: Option<Task<()>>,
-    keys_issue: Option<KeysError>,
-    keys: Keys,
     loaded_keys: Vec<LoadedBinding>,
     _keys_interceptor: Subscription,
     pending_key_call: Option<crate::commands::Call>,
@@ -336,12 +330,11 @@ impl Shell {
         cx: &mut App,
     ) -> gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)> {
         gpui_kit::base::Root::register_plugin(cx, |_, cx| commands::CommandKeys::new(cx));
-        let custom = CustomFiles::open(&deps.paths, cx.keyboard_mapper().clone());
         appearance::apply(&deps.loaded.state.settings, cx);
         voice_shared::follow_settings(&deps.loaded.state.settings, cx);
         let options = Self::window_options(&deps.window, None, cx);
         Self::open_window(options, cx, move |window, cx| {
-            let shell = cx.new(|cx| Shell::new(deps, exit, custom, window, cx));
+            let shell = cx.new(|cx| Shell::new(deps, exit, window, cx));
             let weak = shell.downgrade();
             cx.on_action(move |_: &Quit, cx| {
                 Self::defer_command(weak.clone(), crate::commands::Id::Quit, cx);
@@ -411,7 +404,6 @@ impl Shell {
     /// windowless process holding the session.
     fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = window.window_handle();
-        cx.defer_in(window, Self::sync_custom);
         appearance::set_window_active(window.is_window_active(), cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -460,13 +452,7 @@ impl Shell {
         self.window
     }
 
-    fn new(
-        deps: ShellDeps,
-        exit: Exit,
-        custom: CustomFiles,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(deps: ShellDeps, exit: Exit, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let ShellDeps {
             client,
             paths,
@@ -479,8 +465,7 @@ impl Shell {
             started,
         } = deps;
         let policy = client.policy();
-        let keys = custom.keys().clone();
-        let loaded_keys = keys.load(cx);
+        let loaded_keys = Keys::defaults(cx.keyboard_mapper().as_ref()).load(cx);
         let weak = cx.weak_entity();
         let keys_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
             let _ = weak.update(cx, |shell: &mut Shell, cx| {
@@ -608,10 +593,6 @@ impl Shell {
             errand: None,
             icon_pick: None,
             issues,
-            custom,
-            custom_watch: None,
-            keys_issue: None,
-            keys,
             loaded_keys,
             _keys_interceptor: keys_interceptor,
             pending_key_call: None,
@@ -624,8 +605,6 @@ impl Shell {
             _subscriptions: subscriptions,
         };
         shell.bind_window(window, cx);
-        shell.sync_custom_issues(window, cx);
-        shell.watch_custom(cx);
         match (restore, started) {
             (Some(lobby), Some(started)) if started.origin == lobby.origin => {
                 info!(lobby = %lobby.origin, name = %lobby.name, "restoring the last active Lobby");

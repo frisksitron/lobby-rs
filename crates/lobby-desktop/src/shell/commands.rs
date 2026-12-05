@@ -94,13 +94,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(), Refused> {
         use Id::*;
-        let command = call.id.command();
-        tracing::debug!(
-            command = command.name,
-            description = command.line,
-            reach = command.reach.words(),
-            "window command"
-        );
+        tracing::debug!(command = ?call.id, "window command");
         if self.quit != QuitState::Running && !matches!(call.id, Minimize | Maximize) {
             return Err(Refused::State("Lobby is quitting."));
         }
@@ -167,7 +161,14 @@ impl Shell {
                 }
                 self.sign_out(cx);
             }
-            CustomOpen => crate::files::open_path(self.custom.dir(), cx),
+            Rename | PictureChange | PictureRemove => {
+                if self.session().is_none() {
+                    return Err(Refused::Lobby);
+                }
+                self.open_settings(window, cx);
+                let page = self.settings.clone().ok_or(Refused::Lobby)?;
+                page.update(cx, |p, cx| p.command_profile(call.id, window, cx))?;
+            }
             StateReveal => {
                 let file = self
                     .lobbies

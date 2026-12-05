@@ -38,8 +38,6 @@ anyhow.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 serde.workspace = true
-# Tells the Shell the person's `custom` folder changed (`custom::watch`).
-notify.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The OS idle time for idle presence and window placement; the version gpui-pre-windows already

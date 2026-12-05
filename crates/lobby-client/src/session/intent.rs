@@ -1,6 +1,6 @@
 //! What a Member does to a Lobby: the one way into its Session.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use lobby_protocol::{AccessRequestId, MessageId, Quality, ShareId, UserId, Username};
 
@@ -103,8 +103,10 @@ pub enum Intent {
     },
     Rename(Username),
     SetAvatar(PathBuf),
+    SetAvatarBytes(Arc<[u8]>),
     RemoveAvatar,
     SetIcon(PathBuf),
+    SetIconBytes(Arc<[u8]>),
     RemoveIcon,
     LeaveLobby,
     /// The owner's Leave: the Lobby makes this Member the owner, and once it confirms, the owner

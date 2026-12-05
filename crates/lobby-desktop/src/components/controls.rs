@@ -1,17 +1,64 @@
 //! Fields, selects and dialogs at the heights of the surface they stand on (see `ui::Size`), so a
 //! page never sizes a control by hand.
 
-use gpui_kit::{App, Entity, ParentElement as _, Styled as _, Window, base::input::InputState};
+use gpui_kit::{
+    App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, Window,
+    assets::IconName,
+    base::{actions::Cancel, input::InputState},
+    div,
+};
 
 use super::PAGE_CONTROL_H;
 use crate::kit::{
-    WindowExt as _,
+    ActiveTheme as _, WindowExt as _,
     dialog::{AlertDialog, DialogFooter},
     searchable_list::{SearchableListDelegate, SearchableListItem},
     select::{Select, SelectState},
 };
 use crate::scale::u;
 use crate::ui;
+
+pub(crate) const DIALOG_HEADER_H: f32 = 44.;
+pub(crate) const DIALOG_PAD_X: f32 = 16.;
+pub(crate) const DIALOG_PAD_Y: f32 = 14.;
+
+/// Shared edge-to-edge header bar for dialogs opened with `.close_button(false).p_0()`.
+pub(crate) fn dialog_header(
+    title: impl Into<SharedString>,
+    close_id: &'static str,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .h(u(DIALOG_HEADER_H))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px(u(DIALOG_PAD_X))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(title.into()),
+        )
+        .child(
+            ui::Button::new(close_id)
+                .debug_selector(move || close_id.into())
+                .size(ui::Size::Bar)
+                .icon(IconName::Close)
+                .accessibility_label("Close")
+                .tooltip("Close")
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
+        )
+}
 
 pub fn step_input(state: &Entity<InputState>, id: &'static str) -> ui::Field {
     ui::Field::new(state).id(id).size(ui::Size::Step)

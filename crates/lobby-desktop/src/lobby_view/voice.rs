@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{AppContext as _, Context, ParentElement as _, Window};
+use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window};
 use lobby_client::{
     DeviceSource, DspControl, FakeDevices, Intent, IssueKind, MediaConfig, MicLevel,
     MonitorControl, PttControl, Settings, SystemDevices,
@@ -133,7 +133,8 @@ impl LobbyView {
         dialog::open(window, cx, move |dialog, window, _| {
             let lobby = lobby.clone();
             dialog
-                .title("Voice stats")
+                .close_button(false)
+                .p_0()
                 .w(device(
                     stats_dialog_width(design_viewport(window).0),
                     window,

@@ -14,9 +14,12 @@ use gpui_kit::{
 use lobby_client::{Client, EntryIntent, EntryStep, LobbyOrigin, copy};
 use lobby_protocol::LobbyInfo;
 
-use crate::components::{ADD_LOBBY_IDS, AddressForm, Feedback, quiet_link};
+use crate::components::{
+    ADD_LOBBY_IDS, AddressForm, DIALOG_PAD_X, DIALOG_PAD_Y, Feedback, dialog_header,
+};
 use crate::entry_entity::{EntryChanged, EntryEntity};
 use crate::kit::ActiveTheme as _;
+use crate::scale::u;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddLobbyEvent {
@@ -32,7 +35,6 @@ pub enum AddLobbyEvent {
 
 pub struct AddLobbyView {
     entry: Entity<EntryEntity>,
-    current: Option<(LobbyOrigin, String)>,
     pub url: Entity<InputState>,
     reached: bool,
     _subscriptions: Vec<Subscription>,
@@ -48,7 +50,7 @@ impl AddLobbyView {
         cx: &mut Context<Self>,
     ) -> Self {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder(copy::ADDRESS_PLACEHOLDER));
-        let entry = cx.new(|cx| EntryEntity::new(client.entry(current.clone()), cx));
+        let entry = cx.new(|cx| EntryEntity::new(client.entry(current), cx));
         let subscriptions = vec![
             cx.subscribe_in(
                 &url,
@@ -66,7 +68,6 @@ impl AddLobbyView {
         ];
         Self {
             entry,
-            current,
             url,
             reached: false,
             _subscriptions: subscriptions,
@@ -130,34 +131,21 @@ impl AddLobbyView {
 
 impl Render for AddLobbyView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint = self
-            .current
-            .as_ref()
-            .map(|(_, name)| Feedback::Hint(copy::add_lobby_hint(name).into()));
         let form = AddressForm::new(
             &self.url,
             ADD_LOBBY_IDS,
             cx.listener(|this, _, window, cx| this.submit(window, cx)),
         )
         .busy(self.busy(cx))
-        .line(self.said(cx).or(hint));
+        .line(self.said(cx));
         div()
             .id("add-lobby")
             .debug_selector(|| "add-lobby".into())
             .w_full()
             .flex()
             .flex_col()
-            .child(form)
-            .child(
-                div().flex().child(
-                    quiet_link(
-                        "add-lobby-cancel",
-                        "Cancel",
-                        cx.listener(|_, _, _, cx| cx.emit(AddLobbyEvent::Cancel)),
-                    )
-                    .debug_selector(|| "add-lobby-cancel".into()),
-                ),
-            )
+            .child(dialog_header(copy::ADD_LOBBY_TITLE, "add-lobby-cancel", cx))
+            .child(div().px(u(DIALOG_PAD_X)).pt(u(DIALOG_PAD_Y)).child(form))
             .text_color(cx.theme().foreground)
             .test_support()
     }

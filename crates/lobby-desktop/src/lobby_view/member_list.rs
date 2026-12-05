@@ -1,29 +1,26 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, Context, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window,
     base::{FocusTrapElement as _, POPUP_PRIORITY, Positioner},
     deferred, div, ease_out_quint,
     prelude::FluentBuilder as _,
     relative,
 };
-use lobby_client::{
-    Intent, Issue, IssueKind, LobbyState, Phase, VoicePhase, Volume, copy, local_date,
-};
+use lobby_client::{Intent, LobbyState, Phase, VoicePhase, Volume, local_date};
 use lobby_protocol::{Presence, UserId, VoiceState};
 
 use super::{
     forward,
     members::{MemberList, MembersEvent, MembersPlace},
-    own_card::{ChooserFailed, OwnCard, Renamed},
     voice_active,
 };
 use crate::components::{
-    AvatarSize, MEMBER_CARD_PAD, MemberPanel, MemberPanelModel, MemberRow, MemberRowActions,
-    MemberRowModel, OwnerAction, PanelActions, PanelStep, Rename, Sharer, Tile, WatchLine,
-    member_row::{COMPACT_ROW_GAP, COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD},
+    MEMBER_CARD_PAD, MemberPanel, MemberPanelModel, MemberRow, MemberRowActions, MemberRowModel,
+    OwnerAction, PanelActions, PanelStep, Sharer, Tile, WatchLine,
+    member_row::{COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD, MEMBER_ROW_GAP, MEMBER_ROW_STRIDE},
     picture, voice_box,
     voice_controls::voice_list_row,
 };
@@ -238,13 +235,9 @@ fn member_skeleton() -> Vec<AnyElement> {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(u(COMPACT_ROW_GAP))
-                .px(u(COMPACT_ROW_PAD))
-                .child(
-                    Skeleton::new()
-                        .size(u(AvatarSize::CompactRow.px()))
-                        .rounded_full(),
-                )
+                .gap(u(8.))
+                .px(u(COMPACT_ROW_PAD + 2.))
+                .child(Skeleton::new().size(u(8.)).rounded_full())
                 .child(Skeleton::new().h(u(12.)).w(relative(w * 0.8)))
                 .into_any_element()
         })
@@ -303,33 +296,6 @@ impl MemberList {
 
     fn owner_action_available(state: &LobbyState, user: &UserId) -> bool {
         state.is_owner() && state.me.as_ref() != Some(user) && state.members.contains_key(user)
-    }
-
-    pub(super) fn command_own(
-        &mut self,
-        id: crate::commands::Id,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), crate::shell::Refused> {
-        let me = self
-            .session
-            .read(cx)
-            .state()
-            .and_then(|s| s.me.clone())
-            .ok_or(crate::shell::Refused::Lobby)?;
-        if self.member_panel.as_ref().is_none_or(|p| p.user != me) {
-            let size = window.viewport_size();
-            let at = gpui_kit::point(size.width / 2., size.height / 2.);
-            self.open_member_panel(&me, at, window, cx);
-        }
-        let own = self.own_card(window, cx);
-        own.update(cx, |o, cx| match id {
-            crate::commands::Id::Rename => o.start_rename(window, cx),
-            crate::commands::Id::PictureChange => o.change_picture(window, cx),
-            crate::commands::Id::PictureRemove => o.remove_picture(cx),
-            _ => {}
-        });
-        Ok(())
     }
 
     /// Records which rows appeared on a membership change, so scrolled-in rows never fade in.
@@ -411,7 +377,7 @@ impl MemberList {
         if start > 0 {
             members.push(
                 div()
-                    .h(u(start as f32 * COMPACT_ROW_HEIGHT))
+                    .h(u(start as f32 * MEMBER_ROW_STRIDE - MEMBER_ROW_GAP))
                     .flex_shrink_0()
                     .into_any_element(),
             );
@@ -428,7 +394,9 @@ impl MemberList {
         if end < rest_total {
             members.push(
                 div()
-                    .h(u((rest_total - end) as f32 * COMPACT_ROW_HEIGHT))
+                    .h(u(
+                        (rest_total - end) as f32 * MEMBER_ROW_STRIDE - MEMBER_ROW_GAP
+                    ))
                     .flex_shrink_0()
                     .into_any_element(),
             );
@@ -503,11 +471,16 @@ impl MemberList {
         }
         let session = self.session.read(cx);
         let state = session.state()?;
-        let own = self
-            .own_card
-            .as_ref()
-            .filter(|_| row.is_me)
-            .map(|o| o.read(cx));
+        let email = row
+            .is_me
+            .then(|| {
+                state
+                    .account
+                    .email
+                    .as_ref()
+                    .map(|e| SharedString::from(e.as_str().to_owned()))
+            })
+            .flatten();
         Some(MemberPanelModel {
             name: row.name.clone(),
             is_me: row.is_me,
@@ -515,10 +488,7 @@ impl MemberList {
             watch: WatchLine::of(row),
             dnd: session.dnd(),
             in_voice: row.voice.is_some_and(|v| !v.joining),
-            email: own.and_then(|o| o.email(cx)).map(Into::into),
-            has_picture: own.is_some_and(|o| o.has_picture(cx)),
-            picture_busy: own.is_some_and(|o| o.picture_busy(cx)),
-            rename: own.map_or(Rename::Idle, |o| o.rename(cx)),
+            email,
             manage: Self::owner_action_available(state, &row.id),
             step: state
                 .owner_acting
@@ -547,11 +517,6 @@ impl MemberList {
         self.volume.read(cx).value().start().round() as u16
     }
 
-    /// What is typed in the own card's name field, for the automation model.
-    pub fn open_panel_typed(&self, cx: &App) -> Option<String> {
-        self.own_card.as_ref().map(|own| own.read(cx).typed(cx))
-    }
-
     /// The open Member Card, drawn at the pointer and above everything, whether the list is on
     /// screen or not. Escape closes it (the Lobby view catches the key wherever the focus is), and
     /// so does a press outside. Called on every frame, open or not: it fades out after it closes.
@@ -560,7 +525,6 @@ impl MemberList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let refocus = std::mem::take(&mut self.refocus_card);
         let reveal = Reveal::new("member-card", self.member_panel.is_some(), window, cx);
         if let Some(open) = &self.member_panel {
             self.card_drawn = Some(open.clone());
@@ -570,9 +534,6 @@ impl MemberList {
         let open = self.card_drawn.clone()?;
         let (user, at) = (open.user.clone(), open.at);
         let closing = reveal.is_closing();
-        if refocus && !closing {
-            window.focus(&self.card_focus, cx);
-        }
         let state = self.session.read(cx).state()?;
         let groups = self.groups(state);
         let row = groups.rows().find(|r| r.id == user)?;
@@ -581,10 +542,10 @@ impl MemberList {
         let panel = if open.compact {
             panel
         } else {
-            let panel = match &self.own_card {
-                Some(own) if row.is_me => panel.name_field(own.read(cx).field().clone()),
-                _ if !row.is_me => panel.volume(self.volume.clone()),
-                _ => panel,
+            let panel = if row.is_me {
+                panel
+            } else {
+                panel.volume(self.volume.clone())
             };
             panel.actions(self.card_actions(row, cx))
         };
@@ -665,22 +626,6 @@ impl MemberList {
             confirm: forward(cx, |v: &mut Self, action, window, cx| {
                 v.confirm_owner_action(action, window, cx)
             }),
-            start_rename: forward(cx, |v: &mut Self, (), window, cx| {
-                let _ = v.command_own(crate::commands::Id::Rename, window, cx);
-            }),
-            save_rename: forward(cx, |v: &mut Self, (), window, cx| {
-                if let Some(own) = v.own_card.clone() {
-                    own.update(cx, |o, cx| o.save(window, cx));
-                }
-            }),
-            change_picture: forward(cx, |v: &mut Self, (), window, cx| {
-                let _ = v.command_own(crate::commands::Id::PictureChange, window, cx);
-                v.member_panel = None;
-                cx.notify();
-            }),
-            remove_picture: forward(cx, |v: &mut Self, (), window, cx| {
-                let _ = v.command_own(crate::commands::Id::PictureRemove, window, cx);
-            }),
         }
     }
 
@@ -709,10 +654,7 @@ impl MemberList {
             .read(cx)
             .state()
             .is_some_and(|s| s.me.as_ref() == Some(user));
-        if is_me {
-            let own = self.own_card(window, cx);
-            own.update(cx, |o, cx| o.reopen(window, cx));
-        } else {
+        if !is_me {
             let saved = self.saved_volume(user, cx);
             self.show_volume(saved, window, cx);
         }
@@ -743,24 +685,6 @@ impl MemberList {
         });
         window.focus(&self.card_focus, cx);
         cx.notify();
-    }
-
-    fn own_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<OwnCard> {
-        if let Some(own) = &self.own_card {
-            return own.clone();
-        }
-        let session = self.session.clone();
-        let own = cx.new(|cx| OwnCard::new(session, window, cx));
-        cx.observe(&own, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&own, |this, _, _: &Renamed, _| this.refocus_card = true)
-            .detach();
-        cx.subscribe(&own, |_, _, _: &ChooserFailed, cx| {
-            let issue = Issue::new(IssueKind::PictureFailed, copy::PICTURE_CHOOSER_FAILED);
-            cx.emit(MembersEvent::Notify(issue));
-        })
-        .detach();
-        self.own_card = Some(own.clone());
-        own
     }
 
     /// Another card's press outside closes this one in the same click, before that card opens.

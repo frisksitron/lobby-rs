@@ -29,12 +29,6 @@ pub struct Opened {
     _dir: Rc<tempfile::TempDir>,
 }
 
-impl Opened {
-    pub fn custom_dir(&self) -> std::path::PathBuf {
-        self._dir.path().join("custom")
-    }
-}
-
 pub fn caught_up(shell: &Entity<Shell>, cx: &gpui_kit::App) -> bool {
     shell
         .read(cx)

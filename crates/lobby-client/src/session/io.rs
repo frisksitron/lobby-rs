@@ -66,9 +66,17 @@ pub(super) enum Op {
         path: PathBuf,
         max: u64,
     },
+    SetAvatarBytes {
+        bytes: Arc<[u8]>,
+        max: u64,
+    },
     RemoveAvatar,
     SetIcon {
         path: PathBuf,
+        max: u64,
+    },
+    SetIconBytes {
+        bytes: Arc<[u8]>,
         max: u64,
     },
     RemoveIcon,
@@ -157,8 +165,12 @@ impl IoRunner {
             Op::Owner { user, .. } => format!("owner:{user}"),
             Op::Upload { key, .. } => upload_task_key(key.draft),
             Op::Rename(_) => "account:rename".to_owned(),
-            Op::SetAvatar { .. } | Op::RemoveAvatar => "account:avatar".to_owned(),
-            Op::SetIcon { .. } | Op::RemoveIcon => "account:icon".to_owned(),
+            Op::SetAvatar { .. } | Op::SetAvatarBytes { .. } | Op::RemoveAvatar => {
+                "account:avatar".to_owned()
+            }
+            Op::SetIcon { .. } | Op::SetIconBytes { .. } | Op::RemoveIcon => {
+                "account:icon".to_owned()
+            }
             Op::Leave => "account:leave".to_owned(),
         };
         let (api, events) = (self.api.clone(), self.events.clone());
@@ -276,6 +288,15 @@ async fn perform(api: &ApiClient, op: Op, events: &mpsc::Sender<SessionEvent>) -
             .instrument(info_span!("account", op = "set_avatar"))
             .await,
         ),
+        Op::SetAvatarBytes { bytes, max } => Done::Avatar(
+            async {
+                let source = picture_bytes(bytes, max)?;
+                api.set_avatar(&source).await?;
+                Ok(())
+            }
+            .instrument(info_span!("account", op = "set_avatar"))
+            .await,
+        ),
         Op::RemoveAvatar => Done::Avatar(
             api.remove_avatar()
                 .instrument(info_span!("account", op = "remove_avatar"))
@@ -286,6 +307,14 @@ async fn perform(api: &ApiClient, op: Op, events: &mpsc::Sender<SessionEvent>) -
         Op::SetIcon { path, max } => Done::Icon(
             async {
                 let source = picture_source(&path, max)?;
+                Ok(api.set_icon(&source).await?)
+            }
+            .instrument(info_span!("account", op = "set_icon"))
+            .await,
+        ),
+        Op::SetIconBytes { bytes, max } => Done::Icon(
+            async {
+                let source = picture_bytes(bytes, max)?;
                 Ok(api.set_icon(&source).await?)
             }
             .instrument(info_span!("account", op = "set_icon"))
@@ -303,6 +332,16 @@ async fn perform(api: &ApiClient, op: Op, events: &mpsc::Sender<SessionEvent>) -
                 .await,
         ),
     }
+}
+
+fn picture_bytes(bytes: Arc<[u8]>, max: u64) -> Result<DraftSource, PictureError> {
+    if bytes.len() as u64 > max {
+        return Err(PictureError::TooLarge);
+    }
+    Ok(DraftSource::Bytes {
+        name: "banner.jpg".to_owned(),
+        bytes,
+    })
 }
 
 /// The size is checked here against what the Lobby said it takes, so a file that cannot go

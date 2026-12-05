@@ -310,9 +310,9 @@ impl BlobStore {
         })
     }
 
-    /// An avatar or Lobby icon: the square (`image::square`) of an upload stored (and sniffed)
-    /// like any other, under a new id. The upload's own file stays for the caller to delete.
-    pub async fn square(
+    /// A Member or Lobby banner (`image::banner`) of an upload stored (and sniffed) like any
+    /// other, under a new id. The upload's own file stays for the caller to delete.
+    pub async fn banner(
         &self,
         cpu: &Arc<Semaphore>,
         upload: &StoredBlob,
@@ -320,7 +320,7 @@ impl BlobStore {
         let kind = upload.kind;
         let abs = self.resolve(&upload.path);
         // Read under the permit, so waiting uploads never hold their files in memory.
-        let read = move || image::square(io::BufReader::new(std::fs::File::open(abs)?));
+        let read = move || image::banner(io::BufReader::new(std::fs::File::open(abs)?));
         let (bytes, mime) = match on_cpu(cpu, read).await? {
             Ok(made) => made,
             Err(image::PreviewError::Read(e)) => return Err(e.into()),

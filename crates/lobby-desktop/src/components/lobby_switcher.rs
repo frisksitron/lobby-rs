@@ -26,7 +26,8 @@ use lobby_client::{LobbyOrigin, copy};
 use lobby_protocol::BlobId;
 
 use crate::components::{
-    Avatar, AvatarSize, BAR_CONTROL_H, BarButton, Callback, ICON_SM, ICON_XS, MEMBER_CARD_PAD,
+    AvatarSize, BAR_CONTROL_H, BarButton, Callback, ICON_SM, ICON_XS, MEMBER_CARD_PAD,
+    banner::{banner_rim, right_fade_banner},
     member_panel::{card_line, line_with_end, separator},
     member_row::{COMPACT_ROW_GAP, COMPACT_ROW_PAD},
     truncated_text,
@@ -35,15 +36,20 @@ use crate::kit::{
     ActiveTheme as _,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
-use crate::scale::{design_viewport, device, u};
+use crate::scale::{CONTROL_RADIUS, design_viewport, device, u};
 use crate::ui::{
     self,
     motion::{Reveal, Side},
 };
 /// Keeps the connection label near the name; narrower windows shrink it further.
 pub const TRIGGER_MAX: f32 = 260.;
+/// Standardized minimum width for the Lobby pill when it has a banner (`136 x 28` = `4.86:1`,
+/// matching the `408 x 84` banner crop).
+const TRIGGER_BANNER_MIN: f32 = 136.;
+/// Dropdown Lobby row height so its ~280 x 54 box shares the same ~5:1 banner aspect ratio.
+const LOBBY_ROW_H: f32 = 54.;
 /// The trigger's padding, also kept by the lone app mark so it never moves between routes.
-const TRIGGER_PAD_X: f32 = COMPACT_ROW_PAD;
+const TRIGGER_PAD_X: f32 = COMPACT_ROW_PAD + 2.;
 const ROW_MARK: AvatarSize = AvatarSize::Menu;
 const MENU_WIDTH: f32 = 288.;
 /// In a window too narrow for the menu and a Lobby's menu side by side at full width.
@@ -185,20 +191,17 @@ impl RenderOnce for LobbySwitcher {
             .and_then(|c| (self.icons)(&c.origin, c.icon.as_ref(), cx));
         let theme = cx.theme();
         let fg = theme.foreground;
+        let title_bar_bg = theme.title_bar;
         let name: SharedString = self
             .current
             .as_ref()
             .map(|c| c.name.clone())
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| "Lobby".into());
-        let mark = match &self.current {
-            Some(c) => Avatar::lobby(c.name.clone(), c.color).image(icon),
-            None => Avatar::app(),
-        }
-        .size(AvatarSize::SwitcherMark)
-        .selector("lobby-switcher-mark");
+        let has_banner = icon.is_some();
         let label = div()
             .debug_selector(|| "lobby-switcher-name".into())
+            .flex_1()
             .min_w_0()
             .truncate()
             .text_size(u(14.))
@@ -206,18 +209,15 @@ impl RenderOnce for LobbySwitcher {
             .text_color(fg)
             .child(name.clone());
         let content = div()
+            .relative()
+            .flex_1()
             .min_w_0()
+            .h_full()
+            .px(u(TRIGGER_PAD_X))
             .flex()
             .items_center()
+            .justify_between()
             .gap(u(COMPACT_ROW_GAP))
-            .child(
-                div()
-                    .w(u(AvatarSize::CompactRow.px()))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_center()
-                    .child(mark),
-            )
             .child(label);
         // Every ancestor of the name shrinks (min_w_0, no flex_shrink_0), so the name ellipsizes
         // instead of growing the title bar.
@@ -228,10 +228,9 @@ impl RenderOnce for LobbySwitcher {
                 .max_w(u(TRIGGER_MAX))
         };
         if self.entries.is_empty() {
-            // Same box as the trigger, so the mark stays put when the first Lobby is saved.
+            // Same box as the trigger, so the title stays put when the first Lobby is saved.
             return wrapper()
                 .h(u(BAR_CONTROL_H))
-                .px(u(TRIGGER_PAD_X))
                 .flex()
                 .items_center()
                 .child(content)
@@ -243,14 +242,24 @@ impl RenderOnce for LobbySwitcher {
         };
         let trigger = ui::Button::new("lobby-switcher")
             .size(ui::Size::Bar)
+            .relative()
+            .px_0()
             .accessibility_label(accessible)
             .debug_selector(|| "lobby-switcher".into())
-            .px(u(TRIGGER_PAD_X))
             .flex_shrink(1.)
-            .min_w_0()
+            .map(|b| {
+                if has_banner {
+                    b.min_w(u(TRIGGER_BANNER_MIN))
+                } else {
+                    b.min_w_0()
+                }
+            })
             .max_w_full()
             // The name is already on the trigger.
             .tooltip(copy::SWITCHER_SHORTCUT)
+            .when_some(icon, |b, img| {
+                b.child(right_fade_banner(img, title_bar_bg, CONTROL_RADIUS, false))
+            })
             .child(
                 content.child(
                     ui::Icon::new(IconName::ChevronsUpDown)
@@ -258,7 +267,10 @@ impl RenderOnce for LobbySwitcher {
                         .flex_shrink_0()
                         .text_color(ui::chrome_secondary()),
                 ),
-            );
+            )
+            .when(has_banner, |b| {
+                b.child(banner_rim(CONTROL_RADIUS, gpui_kit::white().opacity(0.10)))
+            });
         let state = window.use_keyed_state("lobby-menu", cx, |_, _| LobbyMenu::default());
         let reveal = Reveal::new("lobby-menu", state.read(cx).open.is_some(), window, cx);
         let lobby_menu = reveal
@@ -463,6 +475,8 @@ fn lobby_row(
                 show(window, cx);
             });
         let drawn = drawn.clone();
+        let has_banner = icon.is_some();
+        let popover_bg = theme.popover;
         div()
             .id(("switcher-lobby", ix))
             .debug_selector(move || format!("switcher-lobby-{ix}"))
@@ -471,33 +485,46 @@ fn lobby_row(
             .aria_label(name.clone())
             .relative()
             .w(u(menu_width - ROW_INSET))
+            .when(has_banner, |d| d.h(u(LOBBY_ROW_H)))
             .flex()
             .items_center()
             .gap_2p5()
-            .py(u(3.))
+            .when(!has_banner, |d| d.py(u(3.)))
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                 right_click(window, cx)
             })
             .on_prepaint(move |bounds, _, _| drawn.set(bounds))
-            .when(entry.current, |d| {
+            .when(entry.current && !has_banner, |d| {
                 d.child(
                     div()
                         .absolute()
                         .inset_0()
                         .left(u(-CURRENT_ROW_REACH))
                         .right(u(-CURRENT_ROW_REACH))
-                        .rounded(u(crate::scale::CONTROL_RADIUS))
+                        .rounded(u(CONTROL_RADIUS))
                         .bg(theme.foreground.opacity(0.06)),
                 )
             })
-            .child(
-                Avatar::lobby(name.clone(), entry.color)
-                    .size(ROW_MARK)
-                    .image(icon),
-            )
+            .when_some(icon, |d, img| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .left(u(-CURRENT_ROW_REACH))
+                        .right(u(-CURRENT_ROW_REACH))
+                        .rounded(u(CONTROL_RADIUS))
+                        .overflow_hidden()
+                        .child(right_fade_banner(img, popover_bg, CONTROL_RADIUS, false))
+                        .child(banner_rim(
+                            CONTROL_RADIUS,
+                            gpui_kit::white().opacity(if entry.current { 0.16 } else { 0.08 }),
+                        )),
+                )
+            })
             .child(
                 div()
                     .debug_selector(move || format!("switcher-text-{ix}"))
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
@@ -513,6 +540,7 @@ fn lobby_row(
             )
             .child(
                 div()
+                    .relative()
                     .w(u(16.))
                     .flex_shrink_0()
                     .flex()
@@ -529,7 +557,7 @@ fn lobby_row(
                             .child(div().size(u(6.)).rounded_full().bg(muted))
                     }),
             )
-            .child(more)
+            .child(div().relative().child(more))
             .test_support()
     })
 }
