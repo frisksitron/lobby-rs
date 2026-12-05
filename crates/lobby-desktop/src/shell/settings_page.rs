@@ -130,6 +130,9 @@ impl Shell {
             return;
         }
         info!("closing Settings");
+        crate::voice_shared::VoiceShared::of(cx)
+            .hotkeys
+            .cancel_recording();
         self.settings_events = None;
         self.give_page(cx);
         let restore = self

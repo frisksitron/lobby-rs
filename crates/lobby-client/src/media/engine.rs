@@ -40,6 +40,7 @@ use super::{
     opus_codec::{DTX_PACKET, EncoderProfile, MAX_PACKET, VoiceEncoder},
     own_share::OwnShareFeed,
     playout::{Gains, Playout, PlayoutFeed},
+    ptt::PttControl,
     rtc::{self, EncodedFrame, RtcCmd, RtcTask, TransportView},
     screen::ScreenSource,
     vad::Vad,
@@ -506,7 +507,7 @@ impl Chain {
         Ok(Chain {
             mic: MicTx::new(mic, reader.clone()),
             reader,
-            tx: VoiceTx::new(mic_rx, frames, frames_ready, dsp, heard)?,
+            tx: VoiceTx::new(mic_rx, frames, frames_ready, dsp, heard, media.ptt.clone())?,
             playout,
             feed,
         })
@@ -637,6 +638,8 @@ pub(crate) struct VoiceTx {
     frames: rtrb::Producer<EncodedFrame>,
     frames_ready: Arc<Notify>,
     monitor: MonitorTap,
+    ptt: PttControl,
+    ptt_hangover: u32,
     pcm: [f32; FRAME],
     filled: usize,
     ts: u64,
@@ -645,6 +648,9 @@ pub(crate) struct VoiceTx {
     failed: u64,
 }
 
+/// 200 ms release delay after releasing Push-to-Talk so the end of a word is not clipped.
+const PTT_HANGOVER_FRAMES: u32 = 10;
+
 impl VoiceTx {
     pub fn new(
         mic: rtrb::Consumer<f32>,
@@ -652,6 +658,7 @@ impl VoiceTx {
         frames_ready: Arc<Notify>,
         dsp: CaptureDsp,
         monitor: MonitorTap,
+        ptt: PttControl,
     ) -> Result<Self, MediaError> {
         let profile = EncoderProfile::studio(dsp.studio());
         Ok(Self {
@@ -665,6 +672,8 @@ impl VoiceTx {
             frames,
             frames_ready,
             monitor,
+            ptt,
+            ptt_hangover: 0,
             pcm: [0.0; FRAME],
             filled: 0,
             ts: 0,
@@ -686,13 +695,26 @@ impl VoiceTx {
         self.filled = 0;
         self.raw = self.pcm;
         self.dsp.process(&mut self.pcm);
-        let speaking = if muted {
+        let ptt_mode = self.ptt.is_enabled();
+        let ptt_held = self.ptt.is_pressed();
+        if ptt_mode {
+            if ptt_held {
+                self.ptt_hangover = PTT_HANGOVER_FRAMES;
+            } else {
+                self.ptt_hangover = self.ptt_hangover.saturating_sub(1);
+            }
+        } else {
+            self.ptt_hangover = 0;
+        }
+        let gated = muted || (ptt_mode && self.ptt_hangover == 0);
+        let speaking = if gated {
             self.vad.silence()
         } else {
             self.vad.process(&self.pcm)
         };
-        let notice = self.watch.frame(&self.raw, &self.pcm, muted);
-        if !muted {
+        let watch_muted = muted && (!ptt_mode || ptt_held);
+        let notice = self.watch.frame(&self.raw, &self.pcm, watch_muted);
+        if !gated {
             self.send();
         }
         self.ts += FRAME as u64;
@@ -779,6 +801,7 @@ mod tests {
                 Arc::new(Notify::new()),
                 CaptureDsp::new(control, reference),
                 heard,
+                PttControl::default(),
             )
             .expect("encoder");
             let rig = Rig {

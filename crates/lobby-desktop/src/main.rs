@@ -265,11 +265,24 @@ fn host_events_for(
     #[cfg(target_os = "linux")]
     let tray = Tray::register(&env.tray_tooltip(), shown, events);
     #[cfg(not(target_os = "linux"))]
-    let tray = Tray::add(&env.tray_tooltip(), shown, events);
+    let tray = Tray::add(&env.tray_tooltip(), shown, events.clone());
     #[cfg(not(target_os = "linux"))]
     if tray.is_none() {
         warn!("no tray icon: the close button quits");
     }
+    let hotkeys = (!env.automation)
+        .then(|| {
+            let bindings = shell
+                .read(cx)
+                .lobbies
+                .read(cx)
+                .settings()
+                .global_hotkeys
+                .clone();
+            let control = lobby_desktop::voice_shared::VoiceShared::of(cx).hotkeys;
+            host::GlobalHotkeyListener::start(bindings, events, control)
+        })
+        .flatten();
     shell.update(cx, |shell, cx| {
         #[cfg(target_os = "linux")]
         {
@@ -280,6 +293,7 @@ fn host_events_for(
         if tray.is_some() {
             shell.keep_in_tray(tray);
         }
+        shell.keep_hotkeys(hotkeys);
         if let Some(guard) = instance {
             shell.hold_instance(guard);
         }

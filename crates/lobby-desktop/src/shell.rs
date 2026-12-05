@@ -281,6 +281,7 @@ pub struct Shell {
     /// Whether bringing the window back takes the focus. A driven client's never does.
     show_takes_focus: bool,
     tray: Option<host::Tray>,
+    hotkeys: Option<host::GlobalHotkeyListener>,
     host_events: Option<Task<()>>,
     /// Answers second launches; let go as the Quit flow starts, so a launch right after Quit is
     /// the first instance and not swallowed by one on its way out.
@@ -589,6 +590,7 @@ impl Shell {
             hidden_to_tray: false,
             show_takes_focus: setup.focus,
             tray: None,
+            hotkeys: None,
             host_events: None,
             instance: None,
             lobbies,

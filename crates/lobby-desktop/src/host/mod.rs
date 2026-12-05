@@ -3,6 +3,8 @@
 //! app's own install.
 
 #[cfg(windows)]
+mod hotkeys;
+#[cfg(windows)]
 pub mod install;
 #[cfg(target_os = "linux")]
 #[path = "install_linux.rs"]
@@ -34,11 +36,27 @@ use std::{ffi::OsString, rc::Rc, time::Duration};
 use gpui_kit::App;
 #[cfg(any(windows, target_os = "linux"))]
 pub use install_plan::Startup;
-use lobby_client::DEEP_LINK_SCHEME;
+use lobby_client::{DEEP_LINK_SCHEME, GlobalHotkey, GlobalHotkeys};
 use tokio::sync::mpsc::UnboundedSender;
 
-/// What the OS asks of the app from outside its window: the tray's menu and click, and a second
-/// launch.
+/// Which global Voice action a hotkey triggers or is being recorded for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HotkeyAction {
+    Mute,
+    Deafen,
+    Ptt,
+}
+
+/// An OS-wide Voice hotkey firing from outside or inside Lobby's window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyEvent {
+    ToggleMute,
+    ToggleDeafen,
+    Ptt(bool),
+}
+
+/// What the OS asks of the app from outside its window: the tray's menu and click, global Voice
+/// hotkeys, and a second launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostEvent {
     Show,
@@ -50,6 +68,65 @@ pub enum HostEvent {
     QuitForSetup,
     /// A `lobby://` link was opened, as the OS gave it. The Shell decides what it means.
     OpenLink(String),
+    Hotkey(HotkeyEvent),
+    HotkeyRecorded {
+        action: HotkeyAction,
+        hotkey: GlobalHotkey,
+    },
+    HotkeyRecordingCancelled,
+}
+
+/// Live control handle for the OS global hotkey listener (no-op on non-Windows).
+#[derive(Clone, Default)]
+pub struct HotkeyControl {
+    #[cfg(windows)]
+    inner: hotkeys::WinHotkeyControl,
+}
+
+impl HotkeyControl {
+    pub fn set_bindings(&self, bindings: GlobalHotkeys) {
+        #[cfg(windows)]
+        self.inner.set_bindings(bindings);
+        #[cfg(not(windows))]
+        let _ = bindings;
+    }
+
+    pub fn start_recording(&self, action: HotkeyAction) {
+        #[cfg(windows)]
+        self.inner.start_recording(action);
+        #[cfg(not(windows))]
+        let _ = action;
+    }
+
+    pub fn cancel_recording(&self) {
+        #[cfg(windows)]
+        self.inner.cancel_recording();
+    }
+}
+
+/// Owns the OS global hotkey listener window; dropping it unregisters global hotkeys.
+pub struct GlobalHotkeyListener {
+    #[cfg(windows)]
+    _inner: hotkeys::WinHotkeyListener,
+}
+
+impl GlobalHotkeyListener {
+    pub fn start(
+        bindings: GlobalHotkeys,
+        events: UnboundedSender<HostEvent>,
+        control: HotkeyControl,
+    ) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            hotkeys::WinHotkeyListener::start(bindings, events, control.inner)
+                .map(|_inner| Self { _inner })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (bindings, events, control);
+            None
+        }
+    }
 }
 
 /// The `lobby://` link a launch was given, if any (`args` are the arguments after the exe's

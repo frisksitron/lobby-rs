@@ -4,7 +4,9 @@
 //! a call reads it from its next frame whether the page is open or not.
 
 use gpui_kit::{App, Global};
-use lobby_client::{DspControl, MicLevel, MonitorControl, Settings};
+use lobby_client::{DspControl, InputMode, MicLevel, MonitorControl, PttControl, Settings};
+
+use crate::host::HotkeyControl;
 
 #[derive(Clone, Default)]
 pub struct VoiceShared {
@@ -14,6 +16,10 @@ pub struct VoiceShared {
     /// Whether the person hears themselves. Never saved, and only the Settings page turns it on:
     /// it goes off when the page closes.
     pub monitor: MonitorControl,
+    /// Live Push-to-Talk mode and pressed state.
+    pub ptt: PttControl,
+    /// Live handle to update Windows global hotkey bindings or record a new hotkey.
+    pub hotkeys: HotkeyControl,
 }
 
 impl Global for VoiceShared {}
@@ -24,8 +30,12 @@ impl VoiceShared {
     }
 }
 
-/// The one place the cleaning changes. The Shell calls it at startup and on every change of the
-/// Settings.
+/// The one place the cleaning, Push-to-Talk mode, and global hotkeys follow saved Settings.
 pub fn follow_settings(settings: &Settings, cx: &mut App) {
-    VoiceShared::of(cx).dsp.set(settings.into());
+    let shared = VoiceShared::of(cx);
+    shared.dsp.set(settings.into());
+    shared
+        .ptt
+        .set_enabled(settings.input_mode == InputMode::PushToTalk);
+    shared.hotkeys.set_bindings(settings.global_hotkeys.clone());
 }

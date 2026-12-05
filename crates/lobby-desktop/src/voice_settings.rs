@@ -26,9 +26,9 @@ use gpui_kit::{
 };
 use lobby_client::{
     Compressor, CompressorAmount, DEVICE_POLL, DeviceChoice, DeviceKind, DeviceList, DeviceSetup,
-    DeviceWatch, Endpoints, GainUnavailable, Intent, MediaError, MicGain, MicLevel, MicMeter,
-    MicReading, MicTest, MicVolume, MonitorControl, NoiseEngine, NoiseSuppression, Settings,
-    VoicePhase, copy,
+    DeviceWatch, Endpoints, GainUnavailable, InputMode, Intent, MediaError, MicGain, MicLevel,
+    MicMeter, MicReading, MicTest, MicVolume, MonitorControl, NoiseEngine, NoiseSuppression,
+    Settings, VoicePhase, copy,
 };
 
 use crate::{
@@ -249,14 +249,35 @@ impl SearchableListItem for CompressorChoice {
     }
 }
 
+/// A line of the input mode select: Voice activity or Push to talk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputModeChoice(pub InputMode);
+
+impl InputModeChoice {
+    const ALL: [Self; 2] = [Self(InputMode::VoiceActivity), Self(InputMode::PushToTalk)];
+}
+
+impl SearchableListItem for InputModeChoice {
+    type Value = InputModeChoice;
+
+    fn title(&self) -> SharedString {
+        self.0.label().into()
+    }
+
+    fn value(&self) -> &InputModeChoice {
+        self
+    }
+}
+
 /// A clean-up step's select, listing `T`.
 type Choices<T> = SelectState<SearchableVec<T>>;
 
 /// The section's controls that keep a state of their own: the microphone's input level slider in
-/// whole percent, and the selects for noise suppression and the compressor.
+/// whole percent, and the selects for input mode, noise suppression and the compressor.
 #[derive(Clone)]
 pub struct VoiceControls {
     gain: Entity<SliderState>,
+    input_mode: Entity<Choices<InputModeChoice>>,
     noise: Entity<Choices<NoiseChoice>>,
     compressor: Entity<Choices<CompressorChoice>>,
 }
@@ -270,10 +291,12 @@ impl VoiceControls {
                 .step(1.)
                 .default_value(gain_percent)
         });
+        let input_mode = SearchableVec::new(InputModeChoice::ALL);
         let noise = SearchableVec::new(NoiseChoice::all());
         let compressor = SearchableVec::new(CompressorChoice::ALL);
         Self {
             gain,
+            input_mode: cx.new(|cx| SelectState::new(input_mode, None, window, cx)),
             noise: cx.new(|cx| SelectState::new(noise, None, window, cx)),
             compressor: cx.new(|cx| SelectState::new(compressor, None, window, cx)),
         }
@@ -352,6 +375,14 @@ impl VoiceSettingsView {
                     this.change(VoiceChange::Gain(value.start() / PERCENT_MAX), cx);
                 }
             }),
+            cx.subscribe(
+                &controls.input_mode,
+                |this, _, ev: &SelectEvent<SearchableVec<InputModeChoice>>, cx| {
+                    if let SelectEvent::Confirm(Some(choice)) = ev {
+                        this.change(VoiceChange::InputMode(choice.0), cx);
+                    }
+                },
+            ),
             cx.subscribe(
                 &controls.noise,
                 |this, _, ev: &SelectEvent<SearchableVec<NoiseChoice>>, cx| {
@@ -572,12 +603,13 @@ impl VoiceSettingsView {
                 )
             }
             Listening::Monitor => {
-                let dsp = VoiceShared::of(cx).dsp;
+                let VoiceShared { dsp, ptt, .. } = VoiceShared::of(cx);
                 let media = self.devices.config(
                     self.lobbies.read(cx).settings(),
                     self.level.clone(),
                     dsp,
                     self.monitor.clone(),
+                    ptt,
                 );
                 MicTest::monitored(media)
             }
@@ -627,6 +659,7 @@ impl VoiceSettingsView {
             VoiceChange::Monitor(on) => {
                 self.command_monitor(Some(on), cx);
             }
+            VoiceChange::InputMode(mode) => self.save(|s| s.input_mode = mode, cx),
             VoiceChange::Echo(on) => {
                 crate::commands::setting(crate::commands::Id::Echo, Some(on), &self.lobbies, cx)
             }
@@ -689,6 +722,7 @@ fn show_devices(
 /// What a person changed in the section, past the device selects.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VoiceChange {
+    InputMode(InputMode),
     Echo(bool),
     Noise(NoiseChoice),
     Compressor(CompressorChoice),
@@ -707,6 +741,7 @@ pub struct VoiceSection {
     output: Entity<SelectState<Items>>,
     controls: VoiceControls,
     meter: Meter,
+    input_mode: InputMode,
     echo: bool,
     noise: NoiseSuppression,
     compressor: Compressor,
@@ -730,6 +765,7 @@ impl VoiceSection {
             output: output.clone(),
             controls: controls.clone(),
             meter,
+            input_mode: settings.input_mode,
             echo: settings.echo_cancellation,
             noise: settings.noise_suppression,
             compressor: settings.compressor,
@@ -880,6 +916,14 @@ where
 
 impl RenderOnce for VoiceSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let input_mode = self.choice_select(
+            "input-mode",
+            "Input mode",
+            &self.controls.input_mode,
+            InputModeChoice(self.input_mode),
+            window,
+            cx,
+        );
         let noise = self.choice_select(
             "noise-suppression",
             copy::NOISE_SUPPRESSION,
@@ -904,6 +948,7 @@ impl RenderOnce for VoiceSection {
         if self.gain != MicGain::Unavailable(GainUnavailable::Unsupported) {
             microphone_rows.push(row(copy::MIC_GAIN, self.input_level(cx), cx).into_any_element());
         }
+        microphone_rows.push(row("Input mode", input_mode, cx).into_any_element());
         let microphone = group(copy::DEVICE_INPUT, microphone_rows, cx);
         let speakers = group(
             copy::DEVICE_OUTPUT,

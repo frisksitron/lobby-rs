@@ -45,7 +45,7 @@ notify.workspace = true
 # The OS idle time for idle presence and window placement; the version gpui-pre-windows already
 # builds.
 # The install's shortcuts take the PROPVARIANT and property store features.
-windows = { workspace = true, features = ["Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
+windows = { workspace = true, features = ["Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Input", "Win32_UI_Shell_PropertiesSystem"] }
 windows-registry.workspace = true
 raw-window-handle.workspace = true
 

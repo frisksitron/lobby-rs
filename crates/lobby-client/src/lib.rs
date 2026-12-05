@@ -55,9 +55,9 @@ pub use media::sounds::{Sound, SoundPlayer};
 pub use media::{
     DEVICE_POLL, DeviceChoice, DeviceKind, DeviceList, DeviceSetup, DeviceSource, DeviceWatch,
     DspControl, Endpoints, FakeDevices, MediaConfig, MediaError, MediaPath, MicLevel, MicTest,
-    MonitorControl, NamedDevice, PaintSize, RouteProbe, ScreenSource, SourceId, SourceKind,
-    SystemDevices, TestMotion, Tone, VideoFeed, VideoFrame, VideoStats, VoiceStats, list_sources,
-    share_blocked, watch_blocked,
+    MonitorControl, NamedDevice, PaintSize, PttControl, RouteProbe, ScreenSource, SourceId,
+    SourceKind, SystemDevices, TestMotion, Tone, VideoFeed, VideoFrame, VideoStats, VoiceStats,
+    list_sources, share_blocked, watch_blocked,
 };
 pub use media::{GainUnavailable, MicGain, MicMeter, MicQuality, MicReading, MicVolume, Zone};
 pub use media::{Thumbnail, Thumbnails, request_thumbnails, synthetic_thumbnail};
@@ -72,8 +72,9 @@ pub use session::{
     Updates,
 };
 pub use settings::{
-    Compressor, CompressorAmount, NoiseEngine, NoiseSuppression, Settings, UI_SCALE_DEFAULT,
-    UI_SCALE_MAX, UI_SCALE_MIN, step_ui_scale,
+    Compressor, CompressorAmount, GlobalHotkey, GlobalHotkeys, HotkeyTrigger, InputMode,
+    NoiseEngine, NoiseSuppression, Settings, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN,
+    step_ui_scale,
 };
 pub use state::{
     AccountOp, Changes, History, LobbyState, Older, OwnerAction, PendingMessage, Shortfall,

@@ -39,6 +39,8 @@ pub const UNMUTE_NOTES: [f32; 2] = [659.25, 880.0];
 pub const MUTE_NOTES: [f32; 2] = [880.0, 659.25];
 pub const UNDEAFEN_NOTES: [f32; 2] = [392.0, 587.33];
 pub const DEAFEN_NOTES: [f32; 2] = [587.33, 392.0];
+pub const PTT_ON_NOTES: [f32; 2] = [698.46, 880.0];
+pub const PTT_OFF_NOTES: [f32; 2] = [659.25, 523.25];
 
 /// How long the output stays open with nothing playing.
 const OUTPUT_IDLE: Duration = Duration::from_secs(2);
@@ -54,16 +56,20 @@ pub enum Sound {
     Unmute,
     Deafen,
     Undeafen,
+    PttOn,
+    PttOff,
 }
 
 impl Sound {
-    pub const ALL: [Sound; 6] = [
+    pub const ALL: [Sound; 8] = [
         Sound::Join,
         Sound::Leave,
         Sound::Mute,
         Sound::Unmute,
         Sound::Deafen,
         Sound::Undeafen,
+        Sound::PttOn,
+        Sound::PttOff,
     ];
 
     fn notes(self) -> [f32; 2] {
@@ -74,6 +80,8 @@ impl Sound {
             Sound::Unmute => UNMUTE_NOTES,
             Sound::Deafen => DEAFEN_NOTES,
             Sound::Undeafen => UNDEAFEN_NOTES,
+            Sound::PttOn => PTT_ON_NOTES,
+            Sound::PttOff => PTT_OFF_NOTES,
         }
     }
 }

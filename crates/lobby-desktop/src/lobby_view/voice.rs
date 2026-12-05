@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Window};
 use lobby_client::{
     DeviceSource, DspControl, FakeDevices, Intent, IssueKind, MediaConfig, MicLevel,
-    MonitorControl, Settings, SystemDevices,
+    MonitorControl, PttControl, Settings, SystemDevices,
 };
 
 use super::LobbyView;
@@ -32,10 +32,12 @@ impl VoiceDevices {
         level: MicLevel,
         dsp: DspControl,
         monitor: MonitorControl,
+        ptt: PttControl,
     ) -> MediaConfig {
         match self {
             Self::System => MediaConfig {
                 monitor,
+                ptt,
                 ..MediaConfig::devices(
                     settings.input_device.clone(),
                     settings.output_device.clone(),
@@ -47,6 +49,7 @@ impl VoiceDevices {
             Self::Fake => MediaConfig {
                 dsp,
                 monitor,
+                ptt,
                 ..MediaConfig::fake()
             },
         }
@@ -73,11 +76,13 @@ impl LobbyView {
             level,
             dsp,
             monitor,
+            ptt,
+            ..
         } = VoiceShared::of(cx);
         #[cfg_attr(not(feature = "automation"), allow(unused_mut))]
-        let mut media = self
-            .devices
-            .config(self.lobbies.read(cx).settings(), level, dsp, monitor);
+        let mut media =
+            self.devices
+                .config(self.lobbies.read(cx).settings(), level, dsp, monitor, ptt);
         #[cfg(feature = "automation")]
         crate::automation::stage_faults(&mut media, cx);
         let volumes = self

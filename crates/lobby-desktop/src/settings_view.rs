@@ -25,6 +25,7 @@ use crate::{
     components::{
         BODY_LINE_HEIGHT, BODY_TEXT_SIZE, PAGE_CONTROL_H, PERCENT_W, READOUT_GAP, section_label,
     },
+    host::HotkeyAction,
     kit::ActiveTheme as _,
     lobbies::Lobbies,
     lobby_view::VoiceDevices,
@@ -32,6 +33,7 @@ use crate::{
     ui,
     updates::AppUpdates,
     voice_settings::VoiceSettingsView,
+    voice_shared::VoiceShared,
 };
 
 /// The rows keep to a readable column on a wide window.
@@ -134,6 +136,8 @@ pub struct SettingsView {
     active: SettingsSection,
     /// Painted vertical positions of each section wrapper, used to scroll directly to a tab.
     section_tops: Rc<RefCell<[Pixels; 4]>>,
+    /// Global Voice hotkey currently waiting for a key or mouse button press.
+    recording: Option<HotkeyAction>,
     focus: FocusHandle,
 }
 
@@ -162,6 +166,7 @@ impl SettingsView {
             scroll: ScrollHandle::new(),
             active: SettingsSection::Voice,
             section_tops: Rc::new(RefCell::new([Pixels::ZERO; 4])),
+            recording: None,
             focus: cx.focus_handle(),
         }
     }
@@ -184,9 +189,51 @@ impl SettingsView {
         self.focus.clone()
     }
 
+    /// Called by Shell when a global hotkey finishes recording or is cancelled.
+    pub fn finish_recording(&mut self, cx: &mut Context<Self>) {
+        if self.recording.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn toggle_recording(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
+        let hotkeys = VoiceShared::of(cx).hotkeys;
+        if self.recording == Some(action) {
+            self.recording = None;
+            hotkeys.cancel_recording();
+        } else {
+            self.recording = Some(action);
+            hotkeys.start_recording(action);
+        }
+        cx.notify();
+    }
+
+    fn clear_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
+        if self.recording == Some(action) {
+            self.recording = None;
+            VoiceShared::of(cx).hotkeys.cancel_recording();
+        }
+        self.lobbies.update(cx, |l, cx| {
+            l.update_settings(
+                |s| match action {
+                    HotkeyAction::Mute => s.global_hotkeys.mute = None,
+                    HotkeyAction::Deafen => s.global_hotkeys.deafen = None,
+                    HotkeyAction::Ptt => s.global_hotkeys.ptt = None,
+                },
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         if ev.keystroke.key == "escape" {
             cx.stop_propagation();
+            if self.recording.take().is_some() {
+                VoiceShared::of(cx).hotkeys.cancel_recording();
+                cx.notify();
+                return;
+            }
             cx.emit(SettingsEvent::Close);
         }
     }
@@ -276,18 +323,116 @@ impl SettingsView {
         )
     }
 
+    fn hotkey_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: HotkeyAction,
+        binding: Option<lobby_client::GlobalHotkey>,
+        cx: &Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let is_recording = self.recording == Some(action);
+        let text: SharedString = if is_recording {
+            "Press a key…".into()
+        } else if let Some(h) = binding {
+            h.label().into()
+        } else {
+            "Not set".into()
+        };
+        let record_btn = ui::Button::new(id)
+            .debug_selector(move || id.into())
+            .variant(ui::Variant::Other)
+            .size(ui::Size::Page)
+            .selected(is_recording)
+            .toggled(is_recording)
+            .label(text)
+            .tooltip(if is_recording {
+                "Press any key or Mouse 4/5, or Esc to cancel"
+            } else {
+                "Click to record a global Voice hotkey"
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_recording(action, cx)));
+        let clear_btn = binding.map(|_| {
+            let clear_id = SharedString::from(format!("{id}-clear"));
+            ui::Button::new(clear_id)
+                .size(ui::Size::Page)
+                .icon(IconName::X)
+                .accessibility_label(format!("Clear {label} hotkey"))
+                .tooltip("Clear hotkey")
+                .on_click(cx.listener(move |this, _, _, cx| this.clear_hotkey(action, cx)))
+        });
+        row(
+            label,
+            div()
+                .flex()
+                .items_center()
+                .gap(u(6.))
+                .child(record_btn)
+                .children(clear_btn),
+            cx,
+        )
+        .into_any_element()
+    }
+
     fn custom_section(&self, cx: &Context<Self>) -> impl IntoElement {
+        let hotkeys = self.lobbies.read(cx).settings().global_hotkeys.clone();
+        let mut groups: Vec<gpui_kit::AnyElement> = Vec::new();
+        if cfg!(windows) {
+            groups.push(
+                group(
+                    "Global Voice hotkeys",
+                    [
+                        self.hotkey_row(
+                            "hotkey-mute",
+                            "Mute",
+                            HotkeyAction::Mute,
+                            hotkeys.mute,
+                            cx,
+                        ),
+                        self.hotkey_row(
+                            "hotkey-deafen",
+                            "Deafen",
+                            HotkeyAction::Deafen,
+                            hotkeys.deafen,
+                            cx,
+                        ),
+                        self.hotkey_row(
+                            "hotkey-ptt",
+                            "Push to talk",
+                            HotkeyAction::Ptt,
+                            hotkeys.ptt,
+                            cx,
+                        ),
+                    ],
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        groups.push(
+            group(
+                "Custom shortcuts",
+                [div()
+                    .flex()
+                    .child(
+                        ui::Button::new("open-custom-folder")
+                            .debug_selector(|| "open-custom-folder".into())
+                            .variant(ui::Variant::Other)
+                            .size(ui::Size::Page)
+                            .icon(IconName::FolderOpen)
+                            .label("Open folder")
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenCustom)),
+                            ),
+                    )
+                    .into_any_element()],
+                cx,
+            )
+            .into_any_element(),
+        );
         section(
             "Keys",
-            div().flex().child(
-                ui::Button::new("open-custom-folder")
-                    .debug_selector(|| "open-custom-folder".into())
-                    .variant(ui::Variant::Other)
-                    .size(ui::Size::Page)
-                    .icon(IconName::FolderOpen)
-                    .label("Open folder")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenCustom))),
-            ),
+            div().flex().flex_col().gap(u(GROUP_GAP)).children(groups),
             cx,
         )
     }

@@ -4,12 +4,13 @@
 use std::time::Duration;
 
 use gpui_kit::{Context, Window};
-use lobby_client::{Intent, SoundPlayer};
+use lobby_client::{DeviceSetup, InputMode, Intent, Sound, SoundPlayer, VoicePhase};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::info;
 
-use super::{IdleSource, QuitState, Shell};
-use crate::host::{self, HostEvent, single_instance};
+use super::{IdleSource, QuitState, Route, Shell};
+use crate::host::{self, HostEvent, HotkeyAction, HotkeyEvent, single_instance};
+use crate::voice_shared::VoiceShared;
 use crate::window_bounds;
 
 /// No keyboard or mouse input this long means idle presence.
@@ -38,6 +39,10 @@ impl Shell {
     pub fn keep_in_tray(&mut self, tray: Option<host::Tray>) {
         self.has_tray = true;
         self.tray = tray;
+    }
+
+    pub fn keep_hotkeys(&mut self, hotkeys: Option<host::GlobalHotkeyListener>) {
+        self.hotkeys = hotkeys;
     }
 
     #[cfg(target_os = "linux")]
@@ -96,6 +101,51 @@ impl Shell {
             HostEvent::OpenLink(link) => {
                 let _ = window;
                 self.open_link_after_show(link, cx);
+            }
+            HostEvent::Hotkey(HotkeyEvent::ToggleMute) => {
+                if let Route::Lobby(lobby) = &self.route {
+                    lobby.view.update(cx, |v, cx| v.toggle_mute(cx));
+                }
+            }
+            HostEvent::Hotkey(HotkeyEvent::ToggleDeafen) => {
+                if let Route::Lobby(lobby) = &self.route {
+                    lobby.view.update(cx, |v, cx| v.toggle_deafen(cx));
+                }
+            }
+            HostEvent::Hotkey(HotkeyEvent::Ptt(pressed)) => {
+                VoiceShared::of(cx).ptt.set_pressed(pressed);
+                let settings = self.lobbies.read(cx).settings().clone();
+                if settings.input_mode == InputMode::PushToTalk
+                    && settings.sounds
+                    && let Some(player) = &self.sounds
+                    && let Route::Lobby(lobby) = &self.route
+                    && lobby.session.read(cx).state().is_some_and(|s| {
+                        s.voice.phase != VoicePhase::Idle && !s.voice.muted && !s.voice.deafened
+                    })
+                {
+                    let output = DeviceSetup::new(settings.output_device, self.devices.source());
+                    player.play(if pressed { Sound::PttOn } else { Sound::PttOff }, &output);
+                }
+            }
+            HostEvent::HotkeyRecorded { action, hotkey } => {
+                self.lobbies.update(cx, |l, cx| {
+                    l.update_settings(
+                        |s| match action {
+                            HotkeyAction::Mute => s.global_hotkeys.mute = Some(hotkey),
+                            HotkeyAction::Deafen => s.global_hotkeys.deafen = Some(hotkey),
+                            HotkeyAction::Ptt => s.global_hotkeys.ptt = Some(hotkey),
+                        },
+                        cx,
+                    );
+                });
+                if let Some(page) = &self.settings {
+                    page.update(cx, |p, cx| p.finish_recording(cx));
+                }
+            }
+            HostEvent::HotkeyRecordingCancelled => {
+                if let Some(page) = &self.settings {
+                    page.update(cx, |p, cx| p.finish_recording(cx));
+                }
             }
         }
     }

@@ -31,6 +31,7 @@ mod opus_codec;
 mod own_share;
 pub(crate) mod pattern;
 mod playout;
+mod ptt;
 #[cfg(target_os = "linux")]
 mod pulse;
 mod rtc;
@@ -74,6 +75,7 @@ pub use mic_volume::{GainUnavailable, MicGain, MicVolume};
 pub use monitor::MonitorControl;
 pub(crate) use own_share::OwnShareFeed;
 pub use own_share::ShareLoad;
+pub use ptt::PttControl;
 pub use rtc::RouteProbe;
 pub use screen::{ScreenSource, SourceId, SourceKind, TestMotion, list_sources};
 #[cfg(all(windows, feature = "test-support"))]
@@ -238,6 +240,8 @@ pub struct MediaConfig {
     pub dsp: DspControl,
     /// Whether the person hears themselves; the call follows changes to it as they are made.
     pub monitor: MonitorControl,
+    /// Live Push-to-Talk mode and pressed state; read on every 20 ms capture frame.
+    pub ptt: PttControl,
     #[cfg(all(windows, feature = "test-support"))]
     pub capture_faults: CaptureFaults,
     /// Joining fails with this error before anything starts, as a media thread that cannot be
@@ -274,6 +278,7 @@ impl MediaConfig {
             route: RouteProbe::default(),
             dsp,
             monitor: MonitorControl::default(),
+            ptt: PttControl::default(),
             #[cfg(all(windows, feature = "test-support"))]
             capture_faults: CaptureFaults::default(),
             #[cfg(feature = "test-support")]
@@ -303,6 +308,7 @@ impl MediaConfig {
                 ..DspConfig::default()
             }),
             monitor: MonitorControl::default(),
+            ptt: PttControl::default(),
             #[cfg(all(windows, feature = "test-support"))]
             capture_faults: CaptureFaults::default(),
             #[cfg(feature = "test-support")]

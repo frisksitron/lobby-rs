@@ -39,6 +39,11 @@ pub struct Settings {
     /// Playback volume of a watched Screen Share's audio (0..=200 %, default 100 %).
     #[serde(deserialize_with = "lenient_volume")]
     pub share_volume: Volume,
+    /// Whether Voice transmits continuously (Voice Activity) or only while holding Push-to-Talk.
+    pub input_mode: InputMode,
+    /// OS-wide Voice hotkeys that work while Lobby is unfocused or minimized (Windows).
+    #[serde(default)]
+    pub global_hotkeys: GlobalHotkeys,
 }
 
 pub const UI_SCALE_DEFAULT: u16 = 100;
@@ -79,6 +84,8 @@ impl Default for Settings {
             share_quality: Quality::UpTo1440,
             share_audio: true,
             share_volume: Volume::DEFAULT,
+            input_mode: InputMode::default(),
+            global_hotkeys: GlobalHotkeys::default(),
         }
     }
 }
@@ -124,6 +131,164 @@ impl Settings {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// Whether Voice transmits on speech detection or only while holding a Push-to-Talk trigger.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    #[default]
+    VoiceActivity,
+    PushToTalk,
+}
+
+impl InputMode {
+    pub const ALL: [InputMode; 2] = [InputMode::VoiceActivity, InputMode::PushToTalk];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InputMode::VoiceActivity => "Voice activity",
+            InputMode::PushToTalk => "Push to talk",
+        }
+    }
+
+    fn from_stored(text: &str) -> Self {
+        match text {
+            "push_to_talk" => InputMode::PushToTalk,
+            _ => InputMode::VoiceActivity,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for InputMode {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(stored_text(d)?.map_or_else(Self::default, |t| Self::from_stored(&t)))
+    }
+}
+
+/// Which physical key or mouse button triggers a global hotkey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyTrigger {
+    /// Windows virtual-key code (`VK_*`).
+    Key(u16),
+    Mouse4,
+    Mouse5,
+    MouseMiddle,
+}
+
+impl Default for HotkeyTrigger {
+    fn default() -> Self {
+        Self::Key(0)
+    }
+}
+
+/// An OS-wide key or mouse button binding (optionally with Ctrl/Alt/Shift modifiers).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalHotkey {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub trigger: HotkeyTrigger,
+}
+
+impl GlobalHotkey {
+    pub fn label(self) -> String {
+        let mut parts: Vec<&str> = Vec::with_capacity(4);
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        let owned;
+        let main = match self.trigger {
+            HotkeyTrigger::Mouse4 => "Mouse 4",
+            HotkeyTrigger::Mouse5 => "Mouse 5",
+            HotkeyTrigger::MouseMiddle => "Middle Click",
+            HotkeyTrigger::Key(vk) => {
+                owned = vk_label(vk);
+                &owned
+            }
+        };
+        parts.push(main);
+        parts.join("+")
+    }
+}
+
+fn vk_label(vk: u16) -> String {
+    match vk {
+        0x08 => "Backspace".into(),
+        0x09 => "Tab".into(),
+        0x0D => "Enter".into(),
+        0x13 => "Pause".into(),
+        0x14 => "Caps Lock".into(),
+        0x20 => "Space".into(),
+        0x21 => "Page Up".into(),
+        0x22 => "Page Down".into(),
+        0x23 => "End".into(),
+        0x24 => "Home".into(),
+        0x25 => "Left".into(),
+        0x26 => "Up".into(),
+        0x27 => "Right".into(),
+        0x28 => "Down".into(),
+        0x2C => "Print Screen".into(),
+        0x2D => "Insert".into(),
+        0x2E => "Delete".into(),
+        0x30..=0x39 => char::from(vk as u8).to_string(),
+        0x41..=0x5A => char::from(vk as u8).to_string(),
+        0x60..=0x69 => format!("Numpad {}", vk - 0x60),
+        0x6A => "Numpad *".into(),
+        0x6B => "Numpad +".into(),
+        0x6D => "Numpad -".into(),
+        0x6E => "Numpad .".into(),
+        0x6F => "Numpad /".into(),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
+        0x90 => "Num Lock".into(),
+        0x91 => "Scroll Lock".into(),
+        0xBA => ";".into(),
+        0xBB => "=".into(),
+        0xBC => ",".into(),
+        0xBD => "-".into(),
+        0xBE => ".".into(),
+        0xBF => "/".into(),
+        0xC0 => "`".into(),
+        0xDB => "[".into(),
+        0xDC => "\\".into(),
+        0xDD => "]".into(),
+        0xDE => "'".into(),
+        other => format!("Key 0x{other:02X}"),
+    }
+}
+
+/// OS-wide Voice hotkeys configured in Settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobalHotkeys {
+    #[serde(default, deserialize_with = "lenient_hotkey")]
+    pub mute: Option<GlobalHotkey>,
+    #[serde(default, deserialize_with = "lenient_hotkey")]
+    pub deafen: Option<GlobalHotkey>,
+    #[serde(default, deserialize_with = "lenient_hotkey")]
+    pub ptt: Option<GlobalHotkey>,
+}
+
+fn lenient_hotkey<'de, D: Deserializer<'de>>(d: D) -> Result<Option<GlobalHotkey>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        None,
+        Known(GlobalHotkey),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Stored::deserialize(d)? {
+        Stored::Known(h) if !matches!(h.trigger, HotkeyTrigger::Key(0)) => Some(h),
+        _ => None,
+    })
 }
 
 /// The noise module: whether it is in the microphone's path, and the suppressor it runs, kept
@@ -460,6 +625,22 @@ mod tests {
                 share_quality: Quality::UpTo1080,
                 share_audio: false,
                 share_volume: Volume::new(75),
+                input_mode: InputMode::PushToTalk,
+                global_hotkeys: GlobalHotkeys {
+                    mute: Some(GlobalHotkey {
+                        ctrl: true,
+                        alt: false,
+                        shift: true,
+                        trigger: HotkeyTrigger::Key(0x4D),
+                    }),
+                    deafen: None,
+                    ptt: Some(GlobalHotkey {
+                        ctrl: false,
+                        alt: false,
+                        shift: false,
+                        trigger: HotkeyTrigger::Mouse4,
+                    }),
+                },
             },
             ..Persisted::default()
         };
