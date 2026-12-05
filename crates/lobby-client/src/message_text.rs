@@ -11,7 +11,7 @@ use std::{
     ops::Range,
 };
 
-use lobby_protocol::{EVERYONE, Username, content};
+use lobby_protocol::{EVERYONE, Emote, EmoteName, SevenTvId, Username, content};
 use markdown::mdast::{List, Node};
 
 use crate::{compose::longest_run, links::is_external_link};
@@ -19,6 +19,96 @@ use crate::{compose::longest_run, links::is_external_link};
 /// The scheme of a mention in the Markdown for the renderer: `[\@Alice](<lobby-mention:alice>)`.
 /// A link a Member types never keeps it (`is_external_link`), so only this module writes one.
 pub const MENTION_SCHEME: &str = "lobby-mention:";
+
+/// The scheme of a 7TV emote in the Markdown for the renderer:
+/// `[\:catJAM\:](<lobby-emote:01F6...?w=64&h=64>)`.
+pub const EMOTE_SCHEME: &str = "lobby-emote:";
+
+/// Most inline `:name:` emotes rendered in a single Message, so a wall of hundreds of emotes
+/// never stalls layout or animation. Any beyond this stay plain text.
+pub const MESSAGE_EMOTES_MAX: usize = 64;
+
+/// One Lobby emote entry used when resolving `:name:` tokens in chat messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmoteEntry {
+    pub name: EmoteName,
+    pub id: SevenTvId,
+    pub width: u16,
+    pub height: u16,
+}
+
+/// The `:name:` emotes available in a Lobby, keyed by lowercase name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmoteMap(HashMap<String, EmoteEntry>);
+
+impl EmoteMap {
+    pub fn of<'a>(emotes: impl IntoIterator<Item = &'a Emote>) -> Self {
+        let map = emotes
+            .into_iter()
+            .map(|e| {
+                (
+                    e.name.as_str().to_lowercase(),
+                    EmoteEntry {
+                        name: e.name.clone(),
+                        id: e.seven_tv_id.clone(),
+                        width: e.width,
+                        height: e.height,
+                    },
+                )
+            })
+            .collect();
+        Self(map)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, name: &str) -> Option<&EmoteEntry> {
+        self.0.get(&name.to_lowercase())
+    }
+}
+
+/// A `:name:` emote token in plain text that [`EmoteMap`] resolves.
+pub(crate) struct EmoteMatch<'a> {
+    pub range: Range<usize>,
+    pub entry: &'a EmoteEntry,
+}
+
+/// All `:name:` emote tokens in `value`, in order.
+pub(crate) fn emotes_in<'a>(
+    value: &'a str,
+    emotes: &'a EmoteMap,
+) -> impl Iterator<Item = EmoteMatch<'a>> {
+    let mut after = 0;
+    std::iter::from_fn(move || {
+        if emotes.is_empty() {
+            return None;
+        }
+        while let Some(start) = value[after..].find(':').map(|i| i + after) {
+            let body_start = start + 1;
+            let name_len = value[body_start..]
+                .find(|c| !is_name_char(c))
+                .unwrap_or(value.len() - body_start);
+            let body_end = body_start + name_len;
+            if name_len > 0 && value.as_bytes().get(body_end) == Some(&b':') {
+                let candidate = &value[body_start..body_end];
+                if let Some(entry) = emotes.get(candidate) {
+                    let end = body_end + 1;
+                    after = end;
+                    return Some(EmoteMatch {
+                        range: start..end,
+                        entry,
+                    });
+                }
+            }
+            // Advance past the opening colon; if another colon follows at body_end it could start
+            // the next `:emote:`.
+            after = body_start;
+        }
+        None
+    })
+}
 
 /// The usernames a Message can mention: the current Members', lowercase, and `everyone`. `@name`
 /// of a Member who left stays text.
@@ -79,6 +169,7 @@ pub struct MessageText {
     pub markdown: String,
     pub plain: String,
     ends_in_paragraph: bool,
+    emote_only: bool,
     mentions: BTreeSet<String>,
 }
 
@@ -92,6 +183,12 @@ impl MessageText {
     /// digit, `_` or `-` comes before the `@`, and the whole run of those after it is the name
     /// (any case). Code, code blocks and links hold none.
     pub fn of_in(text: &str, names: &MentionNames) -> MessageText {
+        MessageText::of_in_with_emotes(text, names, &EmoteMap::default())
+    }
+
+    /// Like [`MessageText::of_in`], and `:name:` tokens matching `emotes` become inline emotes
+    /// outside code, code blocks and links.
+    pub fn of_in_with_emotes(text: &str, names: &MentionNames, emotes: &EmoteMap) -> MessageText {
         let root = content::parse(text).ok();
         let plain = root.as_ref().map_or_else(|| text.to_owned(), plain_of);
         let Some(root) = root.filter(|_| !plain.trim().is_empty()) else {
@@ -103,6 +200,7 @@ impl MessageText {
             return MessageText {
                 markdown: literal(text),
                 ends_in_paragraph: !plain.is_empty(),
+                emote_only: false,
                 plain,
                 mentions: BTreeSet::new(),
             };
@@ -112,19 +210,31 @@ impl MessageText {
         let writer = Writer {
             defs,
             names,
+            emotes,
             mentioned: RefCell::default(),
             in_link: Cell::new(false),
+            emote_count: Cell::new(0),
+            has_other_content: Cell::new(false),
         };
         let markdown = writer.blocks(children(&root), "\n\n");
-        let ends_in_paragraph = children(&root)
+        let top = children(&root);
+        let non_empty_blocks: Vec<&Node> = top
             .iter()
-            .rev()
-            .find(|node| !writer.block(node).trim().is_empty())
+            .filter(|node| !writer.block(node).trim().is_empty())
+            .collect();
+        let ends_in_paragraph = non_empty_blocks
+            .last()
             .is_some_and(|node| matches!(node, Node::Paragraph(_)));
+        let single_paragraph =
+            non_empty_blocks.len() == 1 && matches!(non_empty_blocks[0], Node::Paragraph(_));
+        let emote_count = writer.emote_count.get();
+        let emote_only =
+            single_paragraph && (1..=8).contains(&emote_count) && !writer.has_other_content.get();
         MessageText {
             markdown,
             plain,
             ends_in_paragraph,
+            emote_only,
             mentions: writer.mentioned.into_inner(),
         }
     }
@@ -138,6 +248,11 @@ impl MessageText {
     /// Whether the last displayed top-level block is a paragraph, with room for inline content.
     pub fn ends_in_paragraph(&self) -> bool {
         self.ends_in_paragraph
+    }
+
+    /// Whether the Message consists solely of 1–8 emotes (rendered jumbo-sized in the feed).
+    pub fn is_emote_only(&self) -> bool {
+        self.emote_only
     }
 }
 
@@ -174,10 +289,13 @@ fn collect_definitions(node: &Node, defs: &mut HashMap<String, String>) {
 struct Writer<'a> {
     defs: HashMap<String, String>,
     names: &'a MentionNames,
+    emotes: &'a EmoteMap,
     /// Lowercase names of the mentions written so far.
     mentioned: RefCell<BTreeSet<String>>,
-    /// Inside a link's words, where a mention would nest a link in a link.
+    /// Inside a link's words, where a mention or emote would nest a link in a link.
     in_link: Cell<bool>,
+    emote_count: Cell<usize>,
+    has_other_content: Cell<bool>,
 }
 
 impl Writer<'_> {
@@ -301,16 +419,24 @@ impl Writer<'_> {
         match node {
             Node::Text(t) => self.words(&t.value, out),
             Node::Break(_) => out.push_str("\\\n"),
-            Node::InlineCode(c) => code_span(&c.value, out),
+            Node::InlineCode(c) => {
+                self.has_other_content.set(true);
+                code_span(&c.value, out);
+            }
             Node::Emphasis(e) => self.emphasis(&e.children, "*", out),
             Node::Strong(s) => self.emphasis(&s.children, "**", out),
             Node::Delete(d) => self.emphasis(&d.children, "~~", out),
-            Node::Link(l) => self.link(&l.url, &l.children, out),
+            Node::Link(l) => {
+                self.has_other_content.set(true);
+                self.link(&l.url, &l.children, out);
+            }
             Node::LinkReference(r) => {
+                self.has_other_content.set(true);
                 let url = self.defs.get(&r.identifier).map_or("", String::as_str);
                 self.link(url, &r.children, out);
             }
             Node::Image(i) => {
+                self.has_other_content.set(true);
                 let words = if i.alt.trim().is_empty() {
                     &i.url
                 } else {
@@ -320,10 +446,20 @@ impl Writer<'_> {
                 text(words, &mut label);
                 link_to(&i.url, &label, out);
             }
-            Node::ImageReference(i) => text(&i.alt, out),
-            Node::Html(h) => text(&h.value, out),
-            Node::InlineMath(m) => text(&m.value, out),
+            Node::ImageReference(i) => {
+                self.has_other_content.set(true);
+                text(&i.alt, out);
+            }
+            Node::Html(h) => {
+                self.has_other_content.set(true);
+                text(&h.value, out);
+            }
+            Node::InlineMath(m) => {
+                self.has_other_content.set(true);
+                text(&m.value, out);
+            }
             Node::FootnoteReference(f) => {
+                self.has_other_content.set(true);
                 text(
                     &format!("[^{}]", f.label.as_ref().unwrap_or(&f.identifier)),
                     out,
@@ -359,22 +495,72 @@ impl Writer<'_> {
         }
     }
 
-    /// Text with each mention in it written as a link the renderer draws as a chip.
+    /// Text with each mention and `:emote:` written as a custom-scheme link for the renderer.
     fn words(&self, value: &str, out: &mut String) {
         let mut plain_from = 0;
         if !self.in_link.get() {
-            for Mention { range, name } in mentions_in(value, self.names) {
-                let lower = name.to_lowercase();
-                text(&value[plain_from..range.start], out);
-                out.push_str(&format!(
-                    "[{}](<{MENTION_SCHEME}{lower}>)",
-                    escape(&format!("@{name}"))
-                ));
-                self.mentioned.borrow_mut().insert(lower);
-                plain_from = range.end;
+            enum Token<'a> {
+                Mention(Mention<'a>),
+                Emote(EmoteMatch<'a>),
+            }
+            impl Token<'_> {
+                fn start(&self) -> usize {
+                    match self {
+                        Token::Mention(m) => m.range.start,
+                        Token::Emote(e) => e.range.start,
+                    }
+                }
+            }
+            let mut tokens: Vec<Token<'_>> = mentions_in(value, self.names)
+                .map(Token::Mention)
+                .chain(emotes_in(value, self.emotes).map(Token::Emote))
+                .collect();
+            tokens.sort_by_key(Token::start);
+            for token in tokens {
+                if token.start() < plain_from {
+                    continue;
+                }
+                let gap = &value[plain_from..token.start()];
+                if !gap.trim().is_empty() {
+                    self.has_other_content.set(true);
+                }
+                text(gap, out);
+                match token {
+                    Token::Mention(Mention { range, name }) => {
+                        self.has_other_content.set(true);
+                        let lower = name.to_lowercase();
+                        out.push_str(&format!(
+                            "[{}](<{MENTION_SCHEME}{lower}>)",
+                            escape(&format!("@{name}"))
+                        ));
+                        self.mentioned.borrow_mut().insert(lower);
+                        plain_from = range.end;
+                    }
+                    Token::Emote(EmoteMatch { range, entry }) => {
+                        let count = self.emote_count.get();
+                        if count >= MESSAGE_EMOTES_MAX {
+                            self.has_other_content.set(true);
+                            text(&value[range.start..range.end], out);
+                        } else {
+                            self.emote_count.set(count + 1);
+                            out.push_str(&format!(
+                                "[{}](<{EMOTE_SCHEME}{}?w={}&h={}>)",
+                                escape(&format!(":{}:", entry.name)),
+                                entry.id,
+                                entry.width,
+                                entry.height,
+                            ));
+                        }
+                        plain_from = range.end;
+                    }
+                }
             }
         }
-        text(&value[plain_from..], out);
+        let rest = &value[plain_from..];
+        if !rest.trim().is_empty() {
+            self.has_other_content.set(true);
+        }
+        text(rest, out);
     }
 
     fn link(&self, url: &str, nodes: &[Node], out: &mut String) {
@@ -657,5 +843,46 @@ mod tests {
         assert!(!MessageText::of("@alice @everyone").mentions(&alice));
         assert!(MessageText::of_in("@everyone", &names).mentions(&Username::parse("zed").unwrap()));
         assert!(!MessageText::of_in("@alice", &names).mentions(&Username::parse("zed").unwrap()));
+    }
+
+    #[test]
+    fn emotes_render_outside_code_and_links_and_detect_emote_only() {
+        let emote = Emote {
+            name: "catJAM".parse().unwrap(),
+            seven_tv_id: "01F6MQ33FG000FFJ97ZB8MWV52".parse().unwrap(),
+            width: 64,
+            height: 64,
+            animated: true,
+            added_by: "usr_9f0e7a9c1b2d3e4f5a6b7c8d".parse().unwrap(),
+            created_at: lobby_protocol::UnixMs(1),
+        };
+        let emotes = EmoteMap::of([&emote]);
+        let names = MentionNames::of(&[Username::parse("alice").unwrap()]);
+
+        let solo = MessageText::of_in_with_emotes(":catJAM: :catjam:", &names, &emotes);
+        assert_eq!(solo.markdown.matches(EMOTE_SCHEME).count(), 2);
+        assert!(solo.is_emote_only());
+        assert_eq!(solo.plain, ":catJAM: :catjam:");
+
+        let mixed = MessageText::of_in_with_emotes("hey @alice :catJAM:!", &names, &emotes);
+        assert_eq!(mixed.markdown.matches(EMOTE_SCHEME).count(), 1);
+        assert_eq!(mixed.markdown.matches(MENTION_SCHEME).count(), 1);
+        assert!(!mixed.is_emote_only());
+
+        let jammed = MessageText::of_in_with_emotes(":catJAM::catJAM:", &names, &emotes);
+        assert_eq!(jammed.markdown.matches(EMOTE_SCHEME).count(), 2);
+        assert!(jammed.is_emote_only());
+
+        for none in [
+            ":unknown:",
+            "`:catJAM:`",
+            "```\n:catJAM:\n```",
+            "[:catJAM:](https://example.com)",
+            "https://example.com/:catJAM:",
+        ] {
+            let t = MessageText::of_in_with_emotes(none, &names, &emotes);
+            assert_eq!(t.markdown.matches(EMOTE_SCHEME).count(), 0, "{none:?}");
+            assert!(!t.is_emote_only(), "{none:?}");
+        }
     }
 }

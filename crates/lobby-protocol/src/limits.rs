@@ -11,8 +11,12 @@ pub const SEARCH_MAX: u8 = 50;
 /// feed over.
 pub const CHANGES_MAX: u64 = 200;
 pub const ATTACHMENTS_MAX: usize = 10;
-pub const REACTION_EMOJI_MAX_BYTES: usize = 32;
+pub const REACTION_EMOJI_MAX_BYTES: usize = 40;
 pub const REACTIONS_PER_MESSAGE_MAX: usize = 20;
+pub const EMOTE_NAME_LEN: RangeInclusive<usize> = 1..=32;
+pub const SEVENTV_ID_LEN: RangeInclusive<usize> = 20..=32;
+pub const EMOTES_MAX: usize = 500;
+pub const EMOTE_MAX_EDGE: u16 = 512;
 pub const REPLY_SNIPPET_MAX_CHARS: usize = 160;
 pub const USERNAME_LEN: RangeInclusive<usize> = 3..=32;
 pub const MAGIC_CODE_ATTEMPTS: u32 = 5;

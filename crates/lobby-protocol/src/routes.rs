@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccessRequestId, BlobId, MessageId, UserId};
+use crate::{AccessRequestId, BlobId, EmoteName, MessageId, UserId};
 
 macro_rules! api {
     ($path:literal) => {
@@ -30,6 +30,8 @@ pub const VOUCH: &str = api!("/access-requests/{id}/vouch");
 pub const DECLINE: &str = api!("/access-requests/{id}/decline");
 pub const REMOVE_MEMBER: &str = api!("/members/{id}/remove");
 pub const LOBBY_OWNER: &str = api!("/lobby/owner");
+pub const EMOTES: &str = api!("/emotes");
+pub const EMOTE: &str = api!("/emotes/{name}");
 pub const UPLOADS: &str = api!("/uploads");
 pub const MEDIA: &str = "/media/{id}";
 pub const MEDIA_PREVIEW: &str = "/media/{id}/preview";
@@ -56,6 +58,10 @@ pub fn media(id: &BlobId) -> String {
 
 pub fn media_preview(id: &BlobId) -> String {
     with_id(MEDIA_PREVIEW, id.as_str())
+}
+
+pub fn emote(name: &EmoteName) -> String {
+    EMOTE.replace("{name}", name.as_str())
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

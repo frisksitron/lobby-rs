@@ -3,9 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AccessRequest, AccessRequestId, AccessRequestOutcome, AccessToken, BlobId, Email, ErrorBody,
-    LobbyInfo, LobbyInstanceId, Member, Message, MessageId, MessagePage, Presence, Rid, UnixMs,
-    UserId, VoiceSessionId,
+    AccessRequest, AccessRequestId, AccessRequestOutcome, AccessToken, BlobId, Email, Emote,
+    EmoteName, ErrorBody, LobbyInfo, LobbyInstanceId, Member, Message, MessageId, MessagePage,
+    Presence, Rid, UnixMs, UserId, VoiceSessionId,
     drawing::{DrawingSet, InkBatch, InkRelay},
     voice::{
         RtcAnswer, RtcOffer, RtcRestart, ShareSource, ShareStart, ShareWatch, VoiceEnded,
@@ -50,6 +50,9 @@ pub struct Ready {
     pub lobby: LobbyInfo,
     pub members: Vec<Member>,
     pub access_requests: Vec<AccessRequest>,
+    /// Lobby-wide 7TV emotes, sorted by lowercase name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emotes: Vec<Emote>,
     /// 0 if there are no Messages; every later `MESSAGE_CREATE` has a larger id.
     pub last_message_seq: u64,
     /// 0 if no Message was ever edited or deleted; every later `MESSAGE_UPDATE` and
@@ -177,6 +180,14 @@ pub enum ServerMsg {
     LobbyUpdate {
         lobby: LobbyInfo,
     },
+    /// To everyone: a 7TV emote added to the Lobby.
+    EmoteUpsert {
+        emote: Emote,
+    },
+    /// To everyone: a 7TV emote removed from the Lobby.
+    EmoteRemoved {
+        name: EmoteName,
+    },
     /// To everyone but the typist. Clients expire it after `TYPING_EXPIRY` and clear it on that
     /// author's `MESSAGE_CREATE` (there is no `TYPING_STOP`).
     TypingStart(TypingStart),
@@ -203,6 +214,8 @@ wire_kinds!(ServerMsg {
     AccessRequestRemoved => "ACCESS_REQUEST_REMOVED",
     TypingStart => "TYPING_START",
     LobbyUpdate => "LOBBY_UPDATE",
+    EmoteUpsert => "EMOTE_UPSERT",
+    EmoteRemoved => "EMOTE_REMOVED",
     Ink => "INK",
 });
 

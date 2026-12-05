@@ -9,8 +9,8 @@ use std::{
 };
 
 use lobby_protocol::{
-    AccessRequestId, Attachment, LobbyInfo, MessageChanges, MessageId, MessagePage, User, UserId,
-    Username,
+    AccessRequestId, Attachment, Emote, EmoteAdd, EmoteName, LobbyInfo, MessageChanges, MessageId,
+    MessagePage, User, UserId, Username,
 };
 use tokio::{runtime::Handle, sync::mpsc};
 use tokio_util::task::AbortOnDropHandle;
@@ -80,6 +80,8 @@ pub(super) enum Op {
         max: u64,
     },
     RemoveIcon,
+    AddEmote(EmoteAdd),
+    RemoveEmote(EmoteName),
     Leave,
 }
 
@@ -124,6 +126,8 @@ pub(super) enum Done {
     Avatar(Result<(), PictureError>),
     /// The Lobby as it is after the change.
     Icon(Result<LobbyInfo, PictureError>),
+    EmoteAdded(Result<Emote, ApiError>),
+    EmoteRemoved(Result<(), ApiError>),
     Left(Result<(), ApiError>),
 }
 
@@ -171,6 +175,8 @@ impl IoRunner {
             Op::SetIcon { .. } | Op::SetIconBytes { .. } | Op::RemoveIcon => {
                 "account:icon".to_owned()
             }
+            Op::AddEmote(add) => format!("emote:add:{}", add.name.as_str().to_lowercase()),
+            Op::RemoveEmote(name) => format!("emote:remove:{}", name.as_str().to_lowercase()),
             Op::Leave => "account:leave".to_owned(),
         };
         let (api, events) = (self.api.clone(), self.events.clone());
@@ -325,6 +331,16 @@ async fn perform(api: &ApiClient, op: Op, events: &mpsc::Sender<SessionEvent>) -
                 .instrument(info_span!("account", op = "remove_icon"))
                 .await
                 .map_err(PictureError::Api),
+        ),
+        Op::AddEmote(add) => Done::EmoteAdded(
+            api.add_emote(&add)
+                .instrument(info_span!("emote", op = "add"))
+                .await,
+        ),
+        Op::RemoveEmote(name) => Done::EmoteRemoved(
+            api.remove_emote(&name)
+                .instrument(info_span!("emote", op = "remove"))
+                .await,
         ),
         Op::Leave => Done::Left(
             api.leave()

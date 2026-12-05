@@ -11,12 +11,15 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Corners, DragMoveEvent, Entity,
-    EventEmitter, ExternalPaths, Focusable as _, FontWeight, ImageFormat, InteractiveElement as _,
-    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Corners,
+    DragMoveEvent, Entity, EventEmitter, ExternalPaths, Focusable as _, FontWeight, ImageFormat,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     assets::IconName,
-    base::input::{self, Cut, InputEvent, Paste, SelectAll, TextareaState},
+    base::input::{
+        self, Cut, InlineToken, InlineTokenContext, InputContent, InputEvent, Paste, SelectAll,
+        TextareaState,
+    },
     canvas, div,
     prelude::FluentBuilder as _,
 };
@@ -26,17 +29,18 @@ use lobby_client::{
     compose::{self, Enter, Format, MentionTarget},
     copy,
 };
-use lobby_protocol::{Member, MessageId, UserId};
+use lobby_protocol::{Emote, Member, MessageId, SevenTvId, UserId};
 
 use super::forward;
 use crate::scale::{u, window_scale};
 use crate::ui::Surface;
 use crate::{
     components::{
-        BODY_TEXT_SIZE, BORDER, COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, FormatBar, MediaImages,
-        composer_key,
+        BODY_TEXT_SIZE, BORDER, COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, EmoteImages,
+        EmotePictureOf, EmoteSlot, FormatBar, MediaImages, composer_key,
         context_menu::{menu_frame, menu_item},
-        draft_strip, mention_chip, mention_menu,
+        draft_strip, emote_box, emote_menu, emote_pictures, mention_chip, mention_menu,
+        synced_emote_img,
     },
     kit::{
         ActiveTheme as _,
@@ -125,6 +129,8 @@ pub enum ComposerEvent {
     Dismiss(IssueKind),
     /// A Message went out: the feed follows it to the bottom.
     Sent,
+    /// Open the Lobby's emote picker to insert a `:name:` emote into the draft.
+    OpenEmotePicker,
 }
 
 /// The field's text and selection.
@@ -135,6 +141,7 @@ pub struct ComposerView {
     /// Keeps the unsent text per Lobby, so a switch or a restart does not lose it.
     lobbies: Entity<Lobbies>,
     images: Entity<MediaImages>,
+    emotes: Entity<EmoteImages>,
     input: Entity<TextareaState>,
     placeholder: String,
     /// Read at the last render, so a change event re-renders only when it flips.
@@ -162,8 +169,15 @@ pub struct ComposerView {
     mention_dismissed: Option<usize>,
     /// The mention menu was drawn at the last render, so a change event re-renders when it goes.
     mention_open: bool,
+    /// The emote lit in the `:emote` menu, as a place in the offered ones.
+    emote_pick: usize,
+    /// Where the `:` is of an emote menu Esc closed: stays closed until the caret leaves it.
+    emote_dismissed: Option<usize>,
+    /// The emote menu was drawn at the last render, so a change event re-renders when it goes.
+    emote_open: bool,
     last_drafts: Vec<DraftAttachment>,
     last_members: Weak<BTreeMap<UserId, Member>>,
+    last_emotes: Weak<BTreeMap<String, Emote>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -200,6 +214,7 @@ impl ComposerView {
         session: Entity<SessionEntity>,
         lobbies: Entity<Lobbies>,
         images: Entity<MediaImages>,
+        emotes: Entity<EmoteImages>,
         placeholder: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -218,9 +233,19 @@ impl ComposerView {
             cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()),
             cx.on_focus_out(&focus, window, |_, _, _, cx| cx.notify()),
             cx.observe(&session, |this, _, cx| this.on_session_changed(cx)),
+            cx.observe(&emotes, |this, _, cx| {
+                if !this.input.read(cx).tokens().is_empty() {
+                    this.input.update(cx, |_, cx| cx.notify());
+                }
+                if this.emote_open {
+                    cx.notify();
+                }
+            }),
             cx.intercept_keystrokes(move |ev, window, cx| {
                 let _ = this.update(cx, |v, cx| {
-                    if v.mention_key(&ev.keystroke, window, cx) {
+                    if v.mention_key(&ev.keystroke, window, cx)
+                        || v.emote_key(&ev.keystroke, window, cx)
+                    {
                         cx.stop_propagation();
                     }
                 });
@@ -239,6 +264,7 @@ impl ComposerView {
             session,
             lobbies,
             images,
+            emotes,
             input,
             placeholder,
             empty: true,
@@ -259,14 +285,19 @@ impl ComposerView {
             mention_pick: 0,
             mention_dismissed: None,
             mention_open: false,
+            emote_pick: 0,
+            emote_dismissed: None,
+            emote_open: false,
             last_drafts: Vec::new(),
             last_members: Weak::new(),
+            last_emotes: Weak::new(),
             _subscriptions: subscriptions,
         };
         if let Some(text) = this.unsent(cx) {
             let end = text.len();
             this.set_text(text, end, window, cx);
         }
+        this.sync_emote_tokens(cx);
         this
     }
 
@@ -400,15 +431,29 @@ impl ComposerView {
                 .update(cx, |s, cx| s.dispatch(Intent::Typing, cx));
         }
         self.remember_text(cx);
+        self.sync_emote_tokens(cx);
         self.mention_pick = 0;
-        let at = {
+        self.emote_pick = 0;
+        let (at, colon) = {
             let c = self.input.read(cx);
-            compose::mention_query(&value, c.cursor()).map(|q| q.range.start)
+            let cursor = c.cursor();
+            (
+                compose::mention_query(&value, cursor).map(|q| q.range.start),
+                compose::emote_query(&value, cursor).map(|q| q.range.start),
+            )
         };
         if at != self.mention_dismissed {
             self.mention_dismissed = None;
         }
-        if value.trim().is_empty() != self.empty || self.mention_open || at.is_some() {
+        if colon != self.emote_dismissed {
+            self.emote_dismissed = None;
+        }
+        if value.trim().is_empty() != self.empty
+            || self.mention_open
+            || at.is_some()
+            || self.emote_open
+            || colon.is_some()
+        {
             cx.notify()
         }
     }
@@ -491,6 +536,98 @@ impl ComposerView {
         self.apply_edit(edit, window, cx);
     }
 
+    /// The `:name` the caret is in and the Lobby emotes it offers, unless Esc closed that menu.
+    fn emote_offer(&self, cx: &App) -> Option<(compose::EmoteQuery, Vec<Emote>)> {
+        let c = self.input.read(cx);
+        let query = compose::emote_query(&c.value(), c.cursor())?;
+        if self.emote_dismissed == Some(query.range.start) {
+            return None;
+        }
+        let state = self.session.read(cx).state()?;
+        let matches = compose::emote_matches(&query.typed, state.emotes.values());
+        (!matches.is_empty()).then_some((query, matches))
+    }
+
+    fn emote_key(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.input.read(cx).focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let Some((query, matches)) = self.emote_offer(cx) else {
+            return false;
+        };
+        let m = keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.shift {
+            return false;
+        }
+        let n = matches.len();
+        match keystroke.key.as_str() {
+            "tab" | "enter" => self.complete_emote(window, cx),
+            "escape" => {
+                self.emote_dismissed = Some(query.range.start);
+                cx.notify();
+            }
+            "down" => {
+                self.emote_pick = (self.emote_pick + 1) % n;
+                cx.notify();
+            }
+            "up" => {
+                self.emote_pick = (self.emote_pick + n - 1) % n;
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn complete_emote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((query, matches)) = self.emote_offer(cx) else {
+            return;
+        };
+        let pick = &matches[self.emote_pick.min(matches.len() - 1)];
+        let edit = compose::complete_emote(&self.value(cx), &query, pick);
+        self.last_typed = Some(cx.background_executor().now());
+        self.emote_pick = 0;
+        self.apply_edit(edit, window, cx);
+    }
+
+    /// Inserts `:EmoteName: ` at the current selection (from the Emote Picker button).
+    pub fn insert_emote(&mut self, emote: &Emote, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, sel) = {
+            let c = self.input.read(cx);
+            (c.value().to_string(), c.selected_range())
+        };
+        let head = &text[..sel.start];
+        let tail = &text[sel.end..];
+        let lead = if head.is_empty() || head.ends_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        let trail = if tail.starts_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        let inserted = format!("{head}{lead}:{}:{trail}", emote.name);
+        let caret = inserted.len() + usize::from(trail.is_empty() && !tail.is_empty());
+        let next = format!("{inserted}{tail}");
+        self.last_typed = Some(cx.background_executor().now());
+        self.apply_edit(
+            compose::Edit {
+                text: next,
+                selection: caret..caret,
+            },
+            window,
+            cx,
+        );
+        self.focus(window, cx);
+    }
+
     fn on_session_changed(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.session.read(cx).state() else {
             return;
@@ -499,6 +636,9 @@ impl ComposerView {
         let next_members = s.members.downgrade();
         let members_changed = !self.last_members.ptr_eq(&next_members);
         self.last_members = next_members;
+        let next_emotes = s.emotes.downgrade();
+        let emotes_changed = !self.last_emotes.ptr_eq(&next_emotes);
+        self.last_emotes = next_emotes;
         if drafts_changed {
             self.last_drafts = s.drafts.items().to_vec();
             let failed: Vec<(DraftId, String)> = self
@@ -513,11 +653,58 @@ impl ComposerView {
                 .collect();
             self.notify_failed_drafts(failed, cx);
         }
-        let mentions_active =
-            members_changed && (self.mention_open || self.value(cx).contains('@'));
-        if drafts_changed || mentions_active {
+        let value = self.value(cx);
+        if emotes_changed {
+            self.sync_emote_tokens(cx);
+        }
+        let mentions_active = members_changed && (self.mention_open || value.contains('@'));
+        let emotes_active = emotes_changed && (self.emote_open || value.contains(':'));
+        if drafts_changed || mentions_active || emotes_active {
             cx.notify();
         }
+    }
+
+    /// Syncs derived `:name:` emote inline tokens onto the composer's `TextareaState` so valid
+    /// Lobby emotes render inline as live animated images while keeping `:name:` as the plain
+    /// text value. Capped at [`lobby_client::message_text::MESSAGE_EMOTES_MAX`] so pasting a
+    /// giant wall of emotes stays instant.
+    fn sync_emote_tokens(&mut self, cx: &mut Context<Self>) {
+        let Some(emotes) = self
+            .session
+            .read(cx)
+            .state()
+            .map(lobby_client::LobbyState::emote_map)
+        else {
+            return;
+        };
+        let value = self.input.read(cx).value();
+        let sel = self.input.read(cx).selected_range();
+        let mut content = InputContent::new(value.clone());
+        if !emotes.is_empty() && value.contains(':') {
+            for span in compose::emote_spans(&value, &emotes)
+                .into_iter()
+                .take(lobby_client::message_text::MESSAGE_EMOTES_MAX)
+            {
+                if (span.start < sel.start && sel.start < span.end)
+                    || (span.start < sel.end && sel.end < span.end)
+                {
+                    continue;
+                }
+                let raw = &value[span.clone()];
+                let name = &raw[1..raw.len() - 1];
+                if let Some(entry) = emotes.get(name) {
+                    let token_id = format!("{}:{}:{}", entry.id, entry.width, entry.height);
+                    let token = InlineToken::new(token_id, raw);
+                    match content.with_token(span, token) {
+                        Ok(next) => content = next,
+                        Err(_) => return,
+                    }
+                }
+            }
+        }
+        let _ = self
+            .input
+            .update(cx, |state, cx| state.set_tokens(content, cx));
     }
 
     fn notify_failed_drafts(&mut self, failed: Vec<(DraftId, String)>, cx: &mut Context<Self>) {
@@ -689,6 +876,7 @@ impl ComposerView {
             c.set_selected_range(caret..caret, cx);
         });
         self.remember_text(cx);
+        self.sync_emote_tokens(cx);
     }
 
     /// Enter in the composer: inside a list it continues the list (an empty item ends it),
@@ -754,6 +942,7 @@ impl ComposerView {
             c.set_selected_range(selection, cx);
         });
         self.remember_text(cx);
+        self.sync_emote_tokens(cx);
         if !text.trim().is_empty() {
             self.session
                 .update(cx, |s, cx| s.dispatch(Intent::Typing, cx));
@@ -942,6 +1131,12 @@ impl ComposerView {
                     .appearance(false)
                     .size(ui::Size::Bar)
                     .text_size(u(BODY_TEXT_SIZE))
+                    .token({
+                        let load = emote_pictures(self.emotes.clone());
+                        move |ctx: &InlineTokenContext, _window, cx| {
+                            render_composer_emote(ctx, &load, cx)
+                        }
+                    })
                     .on_paste({
                         let composer = cx.weak_entity();
                         move |item, window, cx| {
@@ -970,6 +1165,16 @@ impl ComposerView {
                 .text_color(ink)
                 .tooltip("Attach files")
                 .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
+            COMPOSER_KEY_HEIGHT,
+        );
+        let emote_btn = composer_key(
+            ui::Button::new("emote-button")
+                .accessibility_label("Emotes")
+                .icon(IconName::FaceGrinning)
+                .size(ui::Size::Dock)
+                .text_color(ink)
+                .tooltip("7TV Emotes (:emote)")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::OpenEmotePicker))),
             COMPOSER_KEY_HEIGHT,
         );
         let bar = FormatBar::new(forward(cx, |v: &mut Self, format, window, cx| {
@@ -1019,10 +1224,57 @@ impl ComposerView {
                     .items_center()
                     .gap_0p5()
                     .child(attach)
+                    .child(emote_btn)
                     .child(bar)
                     .child(send),
             )
     }
+}
+
+/// Renders an atomic `:emote:` inline token inside the composer as a live animated 7TV image.
+fn render_composer_emote(
+    ctx: &InlineTokenContext,
+    load: &EmotePictureOf,
+    cx: &mut App,
+) -> AnyElement {
+    const COMPOSER_EMOTE_H: f32 = 20.;
+    let mut parts = ctx.token().id().split(':');
+    let parsed = (|| {
+        let id = SevenTvId::parse(parts.next()?).ok()?;
+        let width = parts.next()?.parse::<u16>().ok()?.max(1);
+        let height = parts.next()?.parse::<u16>().ok()?.max(1);
+        Some((id, width, height))
+    })();
+    let Some((id, width, height)) = parsed else {
+        return div().child(ctx.token().label().clone()).into_any_element();
+    };
+    let (w, h) = emote_box(width, height, COMPOSER_EMOTE_H);
+    let selected_bg = ctx.is_selected().then(|| cx.theme().selection);
+    let placeholder = cx.theme().secondary.opacity(0.45);
+    let radius = ui::nested_radius(crate::scale::CONTROL_RADIUS, 3.);
+    let inner = match load(&id, cx) {
+        EmoteSlot::Ready(texture) => synced_emote_img(texture).into_any_element(),
+        EmoteSlot::Loading => div()
+            .size_full()
+            .rounded(u(radius))
+            .bg(placeholder)
+            .into_any_element(),
+        EmoteSlot::Failed => div()
+            .text_xs()
+            .child(ctx.token().label().clone())
+            .into_any_element(),
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(u(w))
+        .h(u(h))
+        .mx(u(1.))
+        .rounded(u(radius))
+        .when_some(selected_bg, |d, bg| d.bg(bg))
+        .child(inner)
+        .into_any_element()
 }
 
 /// The field's right-click menu, the themed one rather than the OS's. Each item acts through the
@@ -1143,25 +1395,55 @@ impl Render for ComposerView {
         });
         let pad = COMPOSER_KEY_INSET - BORDER / window_scale(window);
         let controls = self.controls(&value, pad, cx);
-        let offer = self.mention_offer(cx);
-        self.mention_open = offer.is_some();
-        let menu = offer.map(|(_, matches)| {
+        let mention_offer = self.mention_offer(cx);
+        self.mention_open = mention_offer.is_some();
+        let emote_offer = if mention_offer.is_none() {
+            self.emote_offer(cx)
+        } else {
+            None
+        };
+        self.emote_open = emote_offer.is_some();
+        let menu = if let Some((_, matches)) = mention_offer {
             let pick = forward(cx, |v: &mut Self, i: usize, window, cx| {
                 v.mention_pick = i;
                 v.complete_mention(window, cx);
             });
-            div()
-                .absolute()
-                .bottom_full()
-                .left_0()
-                .mb(u(MENTION_MENU_GAP))
-                .child(mention_menu(
-                    &matches,
-                    self.mention_pick.min(matches.len() - 1),
-                    pick,
-                    cx,
-                ))
-        });
+            Some(
+                div()
+                    .absolute()
+                    .bottom_full()
+                    .left_0()
+                    .mb(u(MENTION_MENU_GAP))
+                    .child(mention_menu(
+                        &matches,
+                        self.mention_pick.min(matches.len() - 1),
+                        pick,
+                        cx,
+                    )),
+            )
+        } else if let Some((_, matches)) = emote_offer {
+            let pick = forward(cx, |v: &mut Self, i: usize, window, cx| {
+                v.emote_pick = i;
+                v.complete_emote(window, cx);
+            });
+            let load = emote_pictures(self.emotes.clone());
+            Some(
+                div()
+                    .absolute()
+                    .bottom_full()
+                    .left_0()
+                    .mb(u(MENTION_MENU_GAP))
+                    .child(emote_menu(
+                        &matches,
+                        self.emote_pick.min(matches.len() - 1),
+                        &load,
+                        pick,
+                        cx,
+                    )),
+            )
+        } else {
+            None
+        };
         Surface::Composer
             .div(corners, cx)
             .id("composer")

@@ -24,9 +24,11 @@ use gpui_kit::{
     ParentElement, Render, SharedString, StyleRefinement, Styled, Subscription, Task,
     TestSupportExt as _, Window, base::GlobalState, canvas, div, prelude::FluentBuilder as _,
 };
-use lobby_client::{Intent, Issue, IssueKind, LobbyState, Phase, UiEffect, Volume, local_time};
+use lobby_client::{
+    Intent, Issue, IssueKind, LobbyState, Phase, SevenTvClient, UiEffect, Volume, local_time,
+};
 use lobby_protocol::{AccessRequestId, Attachment, Member, MessageId, UnixMs, UserId};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use composer::composer_placeholder;
 pub use composer::{ComposerEvent, ComposerView, RESTORE_AFTER_PAUSE};
@@ -50,9 +52,10 @@ use crate::{
     components::attachment_dialog::dialog_width,
     components::{
         ActionContext, AppTitleBar, AttachmentDialog, Callback, CardAction, ConnectionNotice,
-        ContentColumn, LobbySwitcher, MediaImages, MessageChange, SwitcherCurrent, SwitcherPick,
-        TITLE_BAR_HEIGHT, TypingLine, VoiceBarActions, VoiceBarModel, VoiceStatsDialog,
-        busy_screen, connection_notice, voice_bar_model,
+        ContentColumn, EmoteImages, EmotePickAction, LobbySwitcher, MediaImages, MessageChange,
+        SwitcherCurrent, SwitcherPick, TITLE_BAR_HEIGHT, TypingLine, VoiceBarActions,
+        VoiceBarModel, VoiceStatsDialog, busy_screen, connection_notice, open_emote_manager,
+        open_emote_picker, voice_bar_model,
     },
     issues::IssueCenter,
     lobbies::Lobbies,
@@ -134,6 +137,9 @@ pub struct LobbyView {
     pending_jump: Option<(MessageId, usize)>,
     /// The decoded attachment images: one owner, which frees their atlas tiles.
     pub images: Entity<MediaImages>,
+    /// Decoded 7TV emote images shared across Lobbies.
+    emotes: Entity<EmoteImages>,
+    seventv: SevenTvClient,
     /// The saved Lobbies' icons, for the title bar's switcher.
     icons: Entity<LobbyIcons>,
     pub attachment_dialog: Option<Entity<AttachmentDialog>>,
@@ -189,6 +195,8 @@ pub struct Shared {
     pub issues: Entity<IssueCenter>,
     pub lobbies: Entity<Lobbies>,
     pub icons: Entity<LobbyIcons>,
+    pub emotes: Entity<EmoteImages>,
+    pub seventv: SevenTvClient,
     pub devices: VoiceDevices,
 }
 
@@ -204,6 +212,8 @@ impl LobbyView {
             issues,
             lobbies,
             icons,
+            emotes,
+            seventv,
             devices,
         } = shared;
         let placeholder = composer_placeholder(&saved_or_live_name(&session, &lobbies, cx));
@@ -213,14 +223,23 @@ impl LobbyView {
             .and_then(|origin| lobbies.read(cx).seen(origin));
         // Before this view's own observer of the Session, so the rows are synced when it runs.
         let lobby = cx.weak_entity();
-        let feed =
-            cx.new(|cx| FeedView::new(session.clone(), images.clone(), lobby, seen_before, cx));
+        let feed = cx.new(|cx| {
+            FeedView::new(
+                session.clone(),
+                images.clone(),
+                emotes.clone(),
+                lobby,
+                seen_before,
+                cx,
+            )
+        });
         let scroller = feed.read(cx).feed.scroller().clone();
         let composer = cx.new(|cx| {
             ComposerView::new(
                 session.clone(),
                 lobbies.clone(),
                 images.clone(),
+                emotes.clone(),
                 placeholder,
                 window,
                 cx,
@@ -303,6 +322,9 @@ impl LobbyView {
                         ComposerEvent::Notify(issue) => this.notify(issue.clone(), window, cx),
                         ComposerEvent::Dismiss(kind) => this.dismiss(*kind, window, cx),
                         ComposerEvent::Sent => this.feed.update(cx, |f, cx| f.sent(cx)),
+                        ComposerEvent::OpenEmotePicker => {
+                            this.open_composer_emote_picker(window, cx)
+                        }
                     }
                     cx.notify();
                 },
@@ -368,6 +390,8 @@ impl LobbyView {
             search,
             pending_jump: None,
             images,
+            emotes,
+            seventv,
             icons,
             attachment_dialog: None,
             voice_stats: None,
@@ -747,10 +771,93 @@ impl LobbyView {
                     )
                 });
             }
+            MessageChange::OpenReactionPicker => {
+                self.open_reaction_picker(id, window, cx);
+            }
             MessageChange::JumpTo(target) => {
                 self.jump_to_message(target, window, cx);
             }
         }
+    }
+
+    pub fn open_emote_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        open_emote_manager(
+            self.session.clone(),
+            self.emotes.clone(),
+            self.seventv.clone(),
+            window,
+            cx,
+        );
+    }
+
+    fn open_composer_emote_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        let lobby = cx.weak_entity();
+        let on_manage = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+            let _ = lobby.update(cx, |v, cx| v.open_emote_manager(window, cx));
+        });
+        open_emote_picker(
+            self.session.clone(),
+            self.emotes.clone(),
+            EmotePickAction::Insert(Rc::new(move |emote, window, cx| {
+                composer.update(cx, |c, cx| c.insert_emote(&emote, window, cx));
+            })),
+            on_manage,
+            window,
+            cx,
+        );
+    }
+
+    fn open_reaction_picker(
+        &mut self,
+        message_id: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reacted: HashSet<String> = self
+            .session
+            .read(cx)
+            .state()
+            .and_then(|s| {
+                let me = s.me.as_ref()?;
+                let msg = s.chat.get(&message_id)?;
+                Some(
+                    msg.reactions
+                        .iter()
+                        .filter(|r| r.users.contains(me))
+                        .map(|r| r.emoji.clone())
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        let session = self.session.clone();
+        let lobby = cx.weak_entity();
+        let on_manage = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+            let _ = lobby.update(cx, |v, cx| v.open_emote_manager(window, cx));
+        });
+        open_emote_picker(
+            self.session.clone(),
+            self.emotes.clone(),
+            EmotePickAction::React {
+                message_id,
+                reacted,
+                on_react: Rc::new(move |msg_id, emoji, active, _, cx| {
+                    session.update(cx, |s, cx| {
+                        s.dispatch(
+                            Intent::SetReaction {
+                                message_id: msg_id,
+                                emoji,
+                                active,
+                            },
+                            cx,
+                        );
+                    });
+                }),
+            },
+            on_manage,
+            window,
+            cx,
+        );
     }
 
     pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1013,6 +1120,7 @@ impl Render for LobbyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // What left the decoded LRU is freed before any card asks for its image.
         self.images.update(cx, |m, _| m.release(window));
+        self.emotes.update(cx, |m, _| m.release(window));
         self.paint_overlay(cx);
         let (width, height) = design_viewport(window);
         let scale = window_scale(window);

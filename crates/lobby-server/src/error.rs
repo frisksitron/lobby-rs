@@ -152,12 +152,13 @@ impl From<WriteError> for ApiError {
                 ErrorCode::LimitReached,
                 message,
             ),
-            E::TooManyReactions => {
+            E::TooManyReactions | E::TooManyEmotes => {
                 ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::LimitReached, message)
             }
             E::NotOwner => ApiError::forbidden_because(ErrorDetail::NotOwner, message),
             E::UsernameTaken => ApiError::conflict(ErrorDetail::UsernameTaken, message),
             E::EmailTaken => ApiError::conflict(ErrorDetail::EmailTaken, message),
+            E::EmoteNameTaken => ApiError::conflict(ErrorDetail::EmoteNameTaken, message),
             E::CannotRemoveOwner | E::OwnerCannotLeave => {
                 ApiError::conflict(ErrorDetail::CannotRemoveOwner, message)
             }
@@ -166,7 +167,9 @@ impl From<WriteError> for ApiError {
                 ErrorCode::AttachmentInvalid,
                 message,
             ),
-            E::RequestNotFound | E::NotAMember | E::MessageMissing => ApiError::not_found(message),
+            E::RequestNotFound | E::NotAMember | E::MessageMissing | E::EmoteNotFound => {
+                ApiError::not_found(message)
+            }
         }
     }
 }

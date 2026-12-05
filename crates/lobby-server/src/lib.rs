@@ -9,6 +9,7 @@ pub mod config;
 mod cpu;
 mod db;
 mod domain;
+mod emotes;
 mod error;
 mod jobs;
 mod landing;

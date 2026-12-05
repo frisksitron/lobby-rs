@@ -9,11 +9,11 @@
 use std::{error::Error as _, future::Future, io, pin::Pin, sync::Arc, time::Duration};
 
 use lobby_protocol::{
-    AccessRequestId, AccessToken, Attachment, ErrorCode, ErrorDetail, ErrorEnvelope, JoinOutcome,
-    JoinRequest, JoinStatus, JoinStatusRequest, LobbyInfo, MagicCodeRequest, MagicCodeRequested,
-    MagicCodeVerify, MessageChanges, MessageId, MessagePage, OwnerTransfer, PROTOCOL_VERSION,
-    RefreshRequest, SessionTokens, SignOutRequest, UnixMs, User, UserId, Username, UsernameChange,
-    VerifyOutcome,
+    AccessRequestId, AccessToken, Attachment, Emote, EmoteAdd, EmoteName, ErrorCode, ErrorDetail,
+    ErrorEnvelope, JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, LobbyInfo,
+    MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, MessageChanges, MessageId, MessagePage,
+    OwnerTransfer, PROTOCOL_VERSION, RefreshRequest, SessionTokens, SignOutRequest, UnixMs, User,
+    UserId, Username, UsernameChange, VerifyOutcome,
     routes::{self, ChangesQuery, HistoryQuery, SearchQuery, UploadQuery},
 };
 use reqwest::{
@@ -628,6 +628,18 @@ impl ApiClient {
     pub async fn remove_avatar(&self) -> Result<User, ApiError> {
         let url = self.origin.http_url(routes::USERS_ME_AVATAR);
         self.authed(|token| json(self.http.delete(&url).bearer_auth(token.expose())))
+            .await
+    }
+
+    pub async fn add_emote(&self, add: &EmoteAdd) -> Result<Emote, ApiError> {
+        let url = self.origin.http_url(routes::EMOTES);
+        self.authed(|token| json(self.http.post(&url).bearer_auth(token.expose()).json(add)))
+            .await
+    }
+
+    pub async fn remove_emote(&self, name: &EmoteName) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&routes::emote(name));
+        self.authed(|token| empty(self.http.delete(&url).bearer_auth(token.expose())))
             .await
     }
 

@@ -591,3 +591,105 @@ async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
     assert_envelope(&empty, 400, "INVALID_REQUEST");
     assert!(env.shutdown().await.is_clean());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn emotes_sync_live_and_work_as_reactions() {
+    let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
+    let alice_auth = sign_in(&env, "alice").await;
+    let bob_auth = sign_in(&env, "bob").await;
+    let alice_token = access(&alice_auth);
+    let bob_token = access(&bob_auth);
+
+    let (mut a, _) = identify(&env.ws_url(), &alice_token).await;
+
+    // Any Member can add a 7TV emote; connected clients get EMOTE_UPSERT.
+    let add = http(
+        env.addr,
+        "POST",
+        "/api/v1/emotes",
+        &[
+            ("Authorization", &format!("Bearer {alice_token}")),
+            ("Content-Type", "application/json"),
+        ],
+        &json!({
+            "name": "catJAM",
+            "sevenTvId": "01F6MQ33FG000FFJ97ZB8MWV52",
+            "width": 64,
+            "height": 64,
+            "animated": true
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(add.status, 201, "{}", add.body);
+    let upsert = next_of(&mut a, "EMOTE_UPSERT").await;
+    assert_eq!(upsert["emote"]["name"], "catJAM");
+    assert_eq!(upsert["emote"]["sevenTvId"], "01F6MQ33FG000FFJ97ZB8MWV52");
+
+    // Duplicate name (case-insensitive) is rejected with CONFLICT / EMOTE_NAME_TAKEN.
+    let dup = http(
+        env.addr,
+        "POST",
+        "/api/v1/emotes",
+        &[
+            ("Authorization", &format!("Bearer {bob_token}")),
+            ("Content-Type", "application/json"),
+        ],
+        &json!({
+            "name": "catjam",
+            "sevenTvId": "01F6MQ33FG000FFJ97ZB8MWV52",
+            "width": 64,
+            "height": 64,
+            "animated": true
+        })
+        .to_string(),
+    )
+    .await;
+    assert_envelope(&dup, 409, "CONFLICT");
+    assert_eq!(dup.json()["error"]["detail"], "EMOTE_NAME_TAKEN");
+
+    // Newly connecting Members receive existing emotes in READY.
+    let (mut b, b_ready) = identify(&env.ws_url(), &bob_token).await;
+    let _ = next_of(&mut a, "MEMBER_UPSERT").await;
+    assert_eq!(b_ready["emotes"][0]["name"], "catJAM");
+
+    // 7TV emotes work as message reactions using the `7tv:<id>` key.
+    let msg = send_and_confirm(&mut a, "vibes :catJAM:").await;
+    let msg_id = msg["id"].as_i64().unwrap();
+    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+
+    send_text(
+        &mut b,
+        &json!({
+            "t": "REACTION_SET",
+            "rid": "react-7tv-1",
+            "d": {
+                "messageId": msg_id,
+                "emoji": "7tv:01F6MQ33FG000FFJ97ZB8MWV52",
+                "active": true
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    let updated = next_of(&mut a, "MESSAGE_UPDATE").await;
+    assert_eq!(
+        updated["message"]["reactions"][0]["emoji"],
+        "7tv:01F6MQ33FG000FFJ97ZB8MWV52"
+    );
+
+    // Any Member can remove an emote; everyone receives EMOTE_REMOVED.
+    let del = http(
+        env.addr,
+        "DELETE",
+        "/api/v1/emotes/catJAM",
+        &[("Authorization", &format!("Bearer {bob_token}"))],
+        "",
+    )
+    .await;
+    assert_eq!(del.status, 204, "{}", del.body);
+    let removed = next_of(&mut a, "EMOTE_REMOVED").await;
+    assert_eq!(removed["name"], "catJAM");
+
+    assert!(env.shutdown().await.is_clean());
+}

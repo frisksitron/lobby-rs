@@ -13,6 +13,7 @@ pub mod compose;
 mod connection;
 pub mod copy;
 pub mod drafts;
+pub mod emote_cache;
 mod entry;
 pub mod files;
 pub mod ink;
@@ -28,6 +29,7 @@ mod paths;
 mod persist;
 mod session;
 mod settings;
+pub mod seventv;
 pub mod state;
 mod task;
 mod time;
@@ -45,6 +47,7 @@ pub use drafts::{
     AttachError, DraftAttachment, DraftId, DraftSource, DraftState, Drafts, PastedFormat,
     SendBlock, paste_png,
 };
+pub use emote_cache::{DecodedEmote, DecodedFrame, EmoteCache, EmoteCacheError};
 pub use entry::{
     Chip, ChipAt, Closed, EntryHandle, EntryIntent, EntryStep, EntryUpdates, EntryView, Fill,
     NamePath, Resend, Said, Stage,
@@ -76,6 +79,10 @@ pub use settings::{
     Compressor, CompressorAmount, GlobalHotkey, GlobalHotkeys, HotkeyTrigger, InputMode,
     NoiseEngine, NoiseSuppression, Settings, UI_SCALE_DEFAULT, UI_SCALE_MAX, UI_SCALE_MIN,
     step_ui_scale,
+};
+pub use seventv::{
+    SevenTvClient, SevenTvEmote, SevenTvError, SevenTvLookup, looks_like_url_or_id,
+    sanitize_emote_name,
 };
 pub use state::{
     AccountOp, Changes, History, LobbyState, Older, OwnerAction, PendingMessage, SearchState,

@@ -19,10 +19,10 @@ use std::{
 
 use axum::extract::ws::Utf8Bytes;
 use lobby_protocol::{
-    AccessRequest, AccessRequestId, AccessRequestOutcome, AccessRequestRemoved, BlobId, LobbyInfo,
-    LobbyInstanceId, Member, MemberRemoved, Message, MessageId, MessageRemoved, Presence, Ready,
-    ReadyHistory, Rid, ServerMsg, TypingStart, UnixMs, UserId, Username, VoiceEndReason,
-    VoiceSpeaking,
+    AccessRequest, AccessRequestId, AccessRequestOutcome, AccessRequestRemoved, BlobId, Emote,
+    EmoteName, LobbyInfo, LobbyInstanceId, Member, MemberRemoved, Message, MessageId,
+    MessageRemoved, Presence, Ready, ReadyHistory, Rid, ServerMsg, TypingStart, UnixMs, UserId,
+    Username, VoiceEndReason, VoiceSpeaking,
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -57,6 +57,7 @@ pub struct Seed {
     pub info: LobbyInfo,
     pub profiles: Vec<Profile>,
     pub access_requests: Vec<AccessRequest>,
+    pub emotes: Vec<Emote>,
     pub last_message_seq: u64,
     pub last_change_rev: u64,
     /// `ws.send_every`.
@@ -126,6 +127,7 @@ struct LobbyState {
     members: BTreeMap<UserId, MemberRow>,
     conns: HashMap<UserId, Conn>,
     access_requests: BTreeMap<AccessRequestId, AccessRequest>,
+    emotes: BTreeMap<String, Emote>,
     revocations: VecDeque<Revocation>,
     epoch: u64,
     last_message_seq: u64,
@@ -168,12 +170,18 @@ impl Lobby {
             .into_iter()
             .map(|r| (r.id.clone(), r))
             .collect();
+        let emotes = seed
+            .emotes
+            .into_iter()
+            .map(|e| (e.name.as_str().to_lowercase(), e))
+            .collect();
         Lobby {
             inner: Arc::new(Mutex::new(LobbyState {
                 info: seed.info,
                 members,
                 conns: HashMap::new(),
                 access_requests,
+                emotes,
                 revocations: VecDeque::new(),
                 epoch: 0,
                 last_message_seq: seed.last_message_seq,
@@ -194,6 +202,20 @@ impl Lobby {
 
     pub fn info(&self) -> LobbyInfo {
         self.lock().info.clone()
+    }
+
+    pub fn upsert_emote(&self, emote: Emote) {
+        let mut state = self.lock();
+        state
+            .emotes
+            .insert(emote.name.as_str().to_lowercase(), emote.clone());
+        state.fan_out(&ServerMsg::EmoteUpsert { emote });
+    }
+
+    pub fn remove_emote(&self, name: &EmoteName) {
+        let mut state = self.lock();
+        state.emotes.remove(&name.as_str().to_lowercase());
+        state.fan_out(&ServerMsg::EmoteRemoved { name: name.clone() });
     }
 
     /// The instance and the newest Message's id, which decide the history READY carries.
@@ -568,6 +590,7 @@ impl LobbyState {
             lobby: self.info.clone(),
             members,
             access_requests,
+            emotes: self.emotes.values().cloned().collect(),
             last_message_seq: self.last_message_seq,
             last_change_rev: self.last_change_rev,
             history: history.history,
@@ -836,6 +859,7 @@ pub(crate) fn test_lobby(profiles: &[Profile]) -> (Lobby, crate::sfu::SfuInbox) 
         },
         profiles: profiles.to_vec(),
         access_requests: Vec::new(),
+        emotes: Vec::new(),
         last_message_seq: 7,
         last_change_rev: 0,
         send_every: Duration::from_millis(200),

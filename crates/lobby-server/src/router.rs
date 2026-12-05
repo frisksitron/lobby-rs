@@ -11,7 +11,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{Next, from_fn, from_fn_with_state, map_response},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, get, patch, post, put},
+    routing::{MethodRouter, delete, get, patch, post, put},
 };
 use ipnet::IpNet;
 use lobby_protocol::{LobbyInfo, UnixMs, limits, routes};
@@ -25,6 +25,7 @@ use tracing::{Span, debug, error, field::Empty, info, info_span};
 use crate::{
     auth, chat,
     client_ip::{self, ClientIp},
+    emotes,
     error::ApiError,
     landing, media, members,
     server::App,
@@ -135,6 +136,8 @@ fn table() -> Vec<Route> {
             PerWindow(5),
             post(members::transfer),
         ),
+        route(Json, routes::EMOTES, PerWindow(60), post(emotes::add)),
+        route(Json, routes::EMOTE, PerWindow(60), delete(emotes::remove)),
         route(Json, routes::WS, PerWindow(10), get(ws::upgrade)),
         route(
             Uploads,

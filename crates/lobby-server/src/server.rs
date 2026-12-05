@@ -223,6 +223,7 @@ async fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
         },
         profiles: db::users::active_profiles(db).await?,
         access_requests: db::admission::pending(db).await?,
+        emotes: db::emotes::list(db).await?,
         last_message_seq: db::messages::last_seq(db).await?,
         last_change_rev: db::messages::last_rev(db).await?,
         send_every: cfg.ws.send_every,

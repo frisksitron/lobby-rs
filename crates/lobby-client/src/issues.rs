@@ -91,6 +91,7 @@ pub enum IssueKind {
     TransferFailed,
     RenameFailed,
     PictureFailed,
+    EmoteFailed,
     LeaveFailed,
     PayloadTooLarge,
     AttachRefused,
@@ -134,6 +135,7 @@ impl IssueKind {
             Self::TransferFailed => "member.transfer_failed",
             Self::RenameFailed => "account.rename_failed",
             Self::PictureFailed => "account.picture_failed",
+            Self::EmoteFailed => "emote.failed",
             Self::LeaveFailed => "account.leave_failed",
             Self::PayloadTooLarge => "api.payload_too_large",
             Self::AttachRefused => "attachment.refused",
@@ -182,7 +184,8 @@ impl IssueKind {
             | Self::AttachRefused
             | Self::UploadFailed
             | Self::SaveFailed
-            | Self::OpenFailed => Source::Message,
+            | Self::OpenFailed
+            | Self::EmoteFailed => Source::Message,
             Self::VouchFailed
             | Self::DeclineFailed
             | Self::RemoveFailed

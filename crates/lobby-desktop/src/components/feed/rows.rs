@@ -12,10 +12,11 @@ use chrono::NaiveDate;
 use gpui_kit::SharedString;
 use lobby_client::{
     LobbyState, Older, Phase, day_label, local_stamp,
-    message_text::{MentionNames, MessageText},
+    message_text::{EmoteMap, MentionNames, MessageText},
 };
 use lobby_protocol::{
-    Attachment, BlobId, Member, Message, MessageId, ReplyRef, UnixMs, UserId, Username,
+    Attachment, BlobId, Emote, Member, Message, MessageId, ReplyRef, SevenTvId, UnixMs, UserId,
+    Username, parse_seventv_reaction,
 };
 
 pub const GROUP_WITHIN_MS: i64 = 5 * 60 * 1000;
@@ -33,6 +34,8 @@ pub enum Pending {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactionRow {
     pub emoji: SharedString,
+    /// Present when this reaction is a 7TV emote (`7tv:<id>`): `(id, width, height)`.
+    pub emote: Option<(SevenTvId, u16, u16)>,
     pub count: usize,
     pub reacted: bool,
     pub names: SharedString,
@@ -51,6 +54,7 @@ pub struct MessageRow {
     pub full_time: SharedString,
     pub markdown: SharedString,
     pub inline_meta: bool,
+    pub emote_only: bool,
     pub text: SharedString,
     /// Someone else's Message that names this Member with `@name`.
     pub mentions_me: bool,
@@ -90,6 +94,7 @@ pub struct Converted {
     key: SharedString,
     markdown: SharedString,
     inline_meta: bool,
+    emote_only: bool,
     text: SharedString,
     /// It names `mentioned` with `@name`.
     mentions_me: bool,
@@ -105,10 +110,12 @@ impl Converted {
         content: &str,
         at: UnixMs,
         names: &MentionNames,
+        emotes: &EmoteMap,
         mentioned: Option<&Username>,
     ) -> Self {
-        let text = MessageText::of_in(content, names);
+        let text = MessageText::of_in_with_emotes(content, names, emotes);
         let inline_meta = text.ends_in_paragraph();
+        let emote_only = text.is_emote_only();
         let mut markdown = text.markdown.clone();
         if inline_meta {
             markdown.push_str(super::super::meta_room::MARKER);
@@ -119,6 +126,7 @@ impl Converted {
             mentions_me: mentioned.is_some_and(|me| text.mentions(me)),
             markdown: markdown.into(),
             inline_meta,
+            emote_only,
             text: text.plain.into(),
             day,
             time: time.into(),
@@ -185,6 +193,7 @@ fn push_row_item(
         key,
         markdown,
         inline_meta,
+        emote_only,
         text,
         mentions_me,
         day,
@@ -226,6 +235,7 @@ fn push_row_item(
         full_time,
         markdown,
         inline_meta,
+        emote_only,
         text,
         mentions_me,
         pending: item.pending,
@@ -241,6 +251,7 @@ fn confirmed_item<'a>(
     m: &'a Message,
     state: &'a LobbyState,
     names: &MentionNames,
+    emotes: &EmoteMap,
     cache: &mut Conversions,
 ) -> RowItem<'a> {
     RowItem {
@@ -256,7 +267,7 @@ fn confirmed_item<'a>(
                     .my_username()
                     .filter(|_| Some(&m.author.id) != state.me.as_ref());
                 let key = message_key(m.id);
-                Converted::of(key, &m.content, m.created_at, names, mentioned)
+                Converted::of(key, &m.content, m.created_at, names, emotes, mentioned)
             })
             .clone(),
         pending: None,
@@ -269,7 +280,7 @@ fn confirmed_item<'a>(
             .iter()
             .map(|r| {
                 let reacted = state.me.as_ref().is_some_and(|me| r.users.contains(me));
-                let names = r
+                let who = r
                     .users
                     .iter()
                     .map(|uid| {
@@ -281,11 +292,22 @@ fn confirmed_item<'a>(
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
+                let (emote, tooltip) = match parse_seventv_reaction(&r.emoji) {
+                    Some(id) => match state.emote_by_id(&id) {
+                        Some(e) => (
+                            Some((id, e.width, e.height)),
+                            format!(":{}: — {who}", e.name),
+                        ),
+                        None => (Some((id, 64, 64)), who),
+                    },
+                    None => (None, who),
+                };
                 ReactionRow {
                     emoji: r.emoji.clone().into(),
+                    emote,
                     count: r.users.len(),
                     reacted,
-                    names: names.into(),
+                    names: tooltip.into(),
                 }
             })
             .collect(),
@@ -296,6 +318,7 @@ fn push_pending_rows(
     rows: &mut Vec<Rc<FeedRow>>,
     state: &LobbyState,
     names: &MentionNames,
+    emotes: &EmoteMap,
     today: NaiveDate,
     group: &mut TailGroup,
 ) {
@@ -303,7 +326,7 @@ fn push_pending_rows(
     let connected = state.phase == Phase::Connected;
     for p in &state.pending {
         let key = format!("p{}", p.nonce).into();
-        let mut converted = Converted::of(key, &p.content, p.at, names, None);
+        let mut converted = Converted::of(key, &p.content, p.at, names, emotes, None);
         converted.text = p.draft.trim().to_owned().into();
         let item = RowItem {
             id: None,
@@ -341,11 +364,12 @@ pub(super) fn feed_rows_shared(
     state: &LobbyState,
     today: NaiveDate,
     names: &MentionNames,
+    emotes: &EmoteMap,
     new_divider: Option<MessageId>,
     cache: &mut Conversions,
 ) -> (Vec<Rc<FeedRow>>, TailGroup) {
     if !state.search.query.is_empty() {
-        return search_rows_shared(state, today, names, cache);
+        return search_rows_shared(state, today, names, emotes, cache);
     }
     cache.retain(|(id, edited_at), _| {
         state
@@ -361,14 +385,14 @@ pub(super) fn feed_rows_shared(
     }
     let mut group = TailGroup::empty();
     for m in state.chat.values() {
-        let item = confirmed_item(m, state, names, cache);
+        let item = confirmed_item(m, state, names, emotes, cache);
         push_row_item(&mut rows, item, me, today, &mut group);
         group.last_confirmed_id = Some(m.id);
     }
     group.confirmed_len = state.chat.len();
     group.confirmed_row_end = rows.len();
     let mut tail_group = group.clone();
-    push_pending_rows(&mut rows, state, names, today, &mut group);
+    push_pending_rows(&mut rows, state, names, emotes, today, &mut group);
     if let Some(ix) = new_divider_index(&rows, new_divider) {
         if let FeedRow::Message(m) = Rc::make_mut(&mut rows[ix]) {
             m.first = true;
@@ -385,6 +409,7 @@ fn search_rows_shared(
     state: &LobbyState,
     today: NaiveDate,
     names: &MentionNames,
+    emotes: &EmoteMap,
     cache: &mut Conversions,
 ) -> (Vec<Rc<FeedRow>>, TailGroup) {
     let terms = super::highlight::search_terms(&state.search.query);
@@ -398,7 +423,7 @@ fn search_rows_shared(
     let mut group = TailGroup::empty();
     // Server returns matches newest-first; show chronologically like the main feed.
     for m in state.search.results.iter().rev() {
-        let mut item = confirmed_item(m, state, names, cache);
+        let mut item = confirmed_item(m, state, names, emotes, cache);
         item.converted.key = format!("s{}-{tag:08x}", m.id.get()).into();
         if !terms.is_empty() {
             item.converted.markdown =
@@ -428,6 +453,7 @@ pub(super) fn append_tail_rows(
     state: &LobbyState,
     today: NaiveDate,
     names: &MentionNames,
+    emotes: &EmoteMap,
     cache: &mut Conversions,
     prev: &TailGroup,
 ) -> TailGroup {
@@ -439,7 +465,7 @@ pub(super) fn append_tail_rows(
             .chat
             .range((Bound::Excluded(last_id), Bound::Unbounded))
         {
-            let item = confirmed_item(m, state, names, cache);
+            let item = confirmed_item(m, state, names, emotes, cache);
             push_row_item(rows, item, me, today, &mut group);
             group.last_confirmed_id = Some(m.id);
         }
@@ -447,7 +473,7 @@ pub(super) fn append_tail_rows(
     group.confirmed_len = state.chat.len();
     group.confirmed_row_end = rows.len();
     let tail_group = group.clone();
-    push_pending_rows(rows, state, names, today, &mut group);
+    push_pending_rows(rows, state, names, emotes, today, &mut group);
     tail_group
 }
 
@@ -462,7 +488,8 @@ fn new_divider_index(rows: &[Rc<FeedRow>], from: Option<MessageId>) -> Option<us
 
 pub fn feed_rows(state: &LobbyState, today: NaiveDate, cache: &mut Conversions) -> Vec<FeedRow> {
     let names = state.mention_names();
-    let (rows, _) = feed_rows_shared(state, today, &names, None, cache);
+    let emotes = state.emote_map();
+    let (rows, _) = feed_rows_shared(state, today, &names, &emotes, None, cache);
     rows.into_iter().map(|r| (*r).clone()).collect()
 }
 
@@ -510,6 +537,7 @@ pub fn with_new_divider(mut rows: Vec<FeedRow>, from: Option<MessageId>) -> Vec<
 pub(super) struct FastPrint {
     chat: Weak<BTreeMap<MessageId, Arc<Message>>>,
     members: Weak<BTreeMap<UserId, Member>>,
+    emotes: Weak<BTreeMap<String, Emote>>,
     pending: Vec<(String, bool, Vec<BlobId>)>,
     author_changes: u64,
     chat_changes: u64,
@@ -545,6 +573,7 @@ impl FastPrint {
         Self {
             chat: state.chat.downgrade(),
             members: state.members.downgrade(),
+            emotes: state.emotes.downgrade(),
             pending: pending_key(state),
             author_changes: state.author_changes,
             chat_changes: state.chat_changes,
@@ -564,6 +593,7 @@ impl FastPrint {
     pub(super) fn same(&self, other: &Self) -> bool {
         self.chat.ptr_eq(&other.chat)
             && self.members.ptr_eq(&other.members)
+            && self.emotes.ptr_eq(&other.emotes)
             && self.pending == other.pending
             && self.author_changes == other.author_changes
             && self.chat_changes == other.chat_changes
@@ -600,6 +630,8 @@ pub(super) struct Fingerprint {
     pub(super) me: Option<UserId>,
     /// The names a mention resolves against: rows built with other ones are built again.
     pub(super) names: MentionNames,
+    /// The `:name:` emotes available in this Lobby: rows built with other ones are built again.
+    pub(super) emotes: EmoteMap,
     pub(super) new_divider: Option<MessageId>,
     pub(super) search_query: String,
     pub(super) search_len: usize,
@@ -614,6 +646,7 @@ impl Fingerprint {
         today: NaiveDate,
         new_divider: Option<MessageId>,
         names: MentionNames,
+        emotes: EmoteMap,
     ) -> Self {
         Self {
             len: state.chat.len(),
@@ -629,6 +662,7 @@ impl Fingerprint {
             today,
             me: state.me.clone(),
             names,
+            emotes,
             new_divider,
             search_query: state.search.query.clone(),
             search_len: state.search.results.len(),
@@ -645,6 +679,7 @@ impl Fingerprint {
         today: NaiveDate,
         new_divider: Option<MessageId>,
         names: &MentionNames,
+        emotes: &EmoteMap,
         tail: &TailGroup,
     ) -> bool {
         if !state.search.query.is_empty() || !self.search_query.is_empty() {
@@ -665,6 +700,7 @@ impl Fingerprint {
             || self.me != state.me
             || self.new_divider != new_divider
             || &self.names != names
+            || &self.emotes != emotes
             || new_divider.is_some_and(|from| from > last_id)
         {
             return false;
@@ -703,6 +739,7 @@ impl Fingerprint {
             today: self.today,
             me: self.me.clone(),
             names: self.names.clone(),
+            emotes: self.emotes.clone(),
             new_divider: self.new_divider,
             search_query: self.search_query.clone(),
             search_len: self.search_len,

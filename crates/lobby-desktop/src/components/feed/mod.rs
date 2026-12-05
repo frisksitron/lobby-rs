@@ -31,8 +31,11 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     pulsating_between, px, rems,
 };
-use lobby_client::{History, LobbyState, Older, Phase, copy, message_text::MentionNames};
-use lobby_protocol::{Member, MessageId, UserId};
+use lobby_client::{
+    History, LobbyState, Older, Phase, copy,
+    message_text::{EmoteMap, MentionNames},
+};
+use lobby_protocol::{Emote, Member, MessageId, UserId};
 
 use rows::{
     Change, Conversions, FastPrint, Fingerprint, TailGroup, append_tail_rows, feed_rows_shared,
@@ -45,6 +48,8 @@ use super::{
     attachment_card::{Cards, attachment_cards_with_radius},
     banner::{banner_rim, right_fade_banner},
     context_menu::{menu_frame, menu_item},
+    emote_chip::EmoteChip,
+    emote_images::{EmoteSlot, emote_box, synced_emote_img},
     mention_chip::MentionChip,
     meta_room::MetaRoom,
 };
@@ -142,6 +147,7 @@ pub enum MessageChange {
     Delete,
     Reply,
     React { emoji: String, active: bool },
+    OpenReactionPicker,
     JumpTo(MessageId),
 }
 
@@ -164,6 +170,7 @@ pub struct Feed {
     print: Option<Fingerprint>,
     fast: Option<FastPrint>,
     names_cache: Option<(Weak<BTreeMap<UserId, Member>>, MentionNames)>,
+    emotes_cache: Option<(Weak<BTreeMap<String, Emote>>, EmoteMap)>,
     tail: Option<TailGroup>,
     /// The state last synced. Weak, so it keeps no old state alive, and its allocation is never
     /// reused for another state that would compare equal.
@@ -211,6 +218,7 @@ impl Feed {
             print: None,
             fast: None,
             names_cache: None,
+            emotes_cache: None,
             tail: None,
             synced: None,
             cache: HashMap::new(),
@@ -294,6 +302,18 @@ impl Feed {
         names
     }
 
+    fn emote_map(&mut self, state: &LobbyState) -> EmoteMap {
+        let emotes = state.emotes.downgrade();
+        if let Some((cached_emotes, map)) = &self.emotes_cache
+            && cached_emotes.ptr_eq(&emotes)
+        {
+            return map.clone();
+        }
+        let map = state.emote_map();
+        self.emotes_cache = Some((emotes, map.clone()));
+        map
+    }
+
     /// The rows for `state`. The same `Arc` on the same day, with the same "New" divider, is a
     /// state already synced: nothing is walked. Returns whether the rows changed.
     pub fn sync(&mut self, state: &Arc<LobbyState>, today: NaiveDate, cx: &App) -> bool {
@@ -324,12 +344,15 @@ impl Feed {
             .is_some_and(|p| !p.search_query.is_empty());
         let now_searching = !state.search.query.is_empty();
         let names = self.mention_names(state);
+        let emotes = self.emote_map(state);
         let can_tail = !self.rows.is_empty()
             && self
                 .print
                 .as_ref()
                 .zip(self.tail.as_ref())
-                .is_some_and(|(p, t)| p.can_append_tail(state, today, self.new_divider, &names, t));
+                .is_some_and(|(p, t)| {
+                    p.can_append_tail(state, today, self.new_divider, &names, &emotes, t)
+                });
         let (new, prefix_hint) = if can_tail {
             let tail = self.tail.as_ref().expect("checked above").clone();
             let last_id = tail.last_confirmed_id.expect("checked above");
@@ -342,8 +365,15 @@ impl Feed {
             self.print = Some(next_print);
             self.fast = Some(fast);
             let mut next_rows = (*self.rows).clone();
-            let next_tail =
-                append_tail_rows(&mut next_rows, state, today, &names, &mut self.cache, &tail);
+            let next_tail = append_tail_rows(
+                &mut next_rows,
+                state,
+                today,
+                &names,
+                &emotes,
+                &mut self.cache,
+                &tail,
+            );
             self.tail = Some(next_tail);
             (Rc::new(next_rows), tail.confirmed_row_end)
         } else {
@@ -365,6 +395,7 @@ impl Feed {
                     today,
                     me: state.me.clone(),
                     names: names.clone(),
+                    emotes: emotes.clone(),
                     new_divider: self.new_divider,
                     search_query: state.search.query.clone(),
                     search_len: state.search.results.len(),
@@ -373,24 +404,34 @@ impl Feed {
                     search_has_more: state.search.has_more || state.search.loading_more,
                 }
             } else {
-                Fingerprint::of(state, today, self.new_divider, names.clone())
+                Fingerprint::of(
+                    state,
+                    today,
+                    self.new_divider,
+                    names.clone(),
+                    emotes.clone(),
+                )
             };
             if self.print.as_ref() == Some(&print) {
                 self.fast = Some(fast);
                 return false;
             }
-            if self
-                .print
-                .as_ref()
-                .is_some_and(|p| p.me != print.me || p.names != print.names)
-                || state.chat.is_empty()
+            if self.print.as_ref().is_some_and(|p| {
+                p.me != print.me || p.names != print.names || p.emotes != print.emotes
+            }) || state.chat.is_empty()
             {
                 self.cache.clear();
             }
             self.print = Some(print);
             self.fast = Some(fast);
-            let (rows, tail) =
-                feed_rows_shared(state, today, &names, self.new_divider, &mut self.cache);
+            let (rows, tail) = feed_rows_shared(
+                state,
+                today,
+                &names,
+                &emotes,
+                self.new_divider,
+                &mut self.cache,
+            );
             self.tail = Some(tail);
             (Rc::new(rows), 0)
         };
@@ -1075,6 +1116,11 @@ fn message_row(
             .selectable(true)
             .selection_format(SelectionFormat::Plain)
             .plugin(MentionChip::new(m.mine, cards.on_mention.clone()))
+            .plugin(EmoteChip::new(
+                m.key.clone(),
+                m.emote_only,
+                cards.emotes.clone(),
+            ))
             .plugin(highlight::SearchHighlight::new(m.mine))
             .when(meta_ends_text, |text| text.plugin(MetaRoom::of(m)))
             .style(chat_text_style(cx, pad_x))
@@ -1280,6 +1326,31 @@ fn message_row(
                 } else {
                     border_color
                 };
+                let mark: AnyElement = match &r.emote {
+                    Some((id, w, h)) => {
+                        let (ew, eh) = emote_box(*w, *h, 18.);
+                        let ew = ew.min(36.);
+                        let slot = cards.emotes.as_ref().map(|load| load(id, cx));
+                        match slot {
+                            Some(EmoteSlot::Ready(texture)) => div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(u(ew))
+                                .h(u(eh))
+                                .child(synced_emote_img(texture))
+                                .into_any_element(),
+                            Some(EmoteSlot::Loading) => div()
+                                .w(u(ew))
+                                .h(u(eh))
+                                .rounded(u(crate::scale::CONTROL_RADIUS))
+                                .bg(secondary_color.opacity(0.6))
+                                .into_any_element(),
+                            Some(EmoteSlot::Failed) | None => div().child("7TV").into_any_element(),
+                        }
+                    }
+                    None => div().child(r.emoji.clone()).into_any_element(),
+                };
                 div()
                     .id(SharedString::from(format!("reaction-{}-{ix}", m.key)))
                     .h(u(24.))
@@ -1310,7 +1381,7 @@ fn message_row(
                             );
                         })
                     })
-                    .child(r.emoji.clone())
+                    .child(mark)
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
@@ -1370,6 +1441,24 @@ fn message_row(
                     .child(emoji),
             );
         }
+        let on_pick_react = cards.on_change.clone();
+        bar = bar.child(
+            div()
+                .id(SharedString::from(format!("quick-react-more-{key_str}")))
+                .size(u(22.))
+                .rounded(u(ui::nested_radius(crate::scale::CONTROL_RADIUS, 3.)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(muted)
+                .hover(move |s| s.bg(secondary_color).text_color(fg))
+                .tooltip(|_, cx| ui::tooltip("More reactions & 7TV emotes", cx))
+                .on_click(move |_, window, cx| {
+                    on_pick_react(id, MessageChange::OpenReactionPicker, window, cx);
+                })
+                .child(Icon::new(IconName::FaceGrinning).size(u(ICON_XS))),
+        );
         let on_reply = cards.on_change.clone();
         bar.child(
             div()
@@ -1514,7 +1603,12 @@ fn message_menu(
                         );
                     }));
                 }
-                sub
+                let on_more = on_react.clone();
+                sub.item(menu_item("menu-react-more", "7TV & more…").on_click(
+                    move |_, window, cx| {
+                        on_more(id, MessageChange::OpenReactionPicker, window, cx);
+                    },
+                ))
             });
             if mine {
                 for (item, label, change) in [
@@ -1672,6 +1766,7 @@ mod tests {
             let cards = Cards {
                 images: Rc::new(|_, _| Slot::Loading),
                 avatars: Rc::new(|_, _| None),
+                emotes: None,
                 max_w: 400.,
                 on_open: Rc::new(|_, _, _, _| {}),
                 on_change: Rc::new(|_, _, _, _| {}),

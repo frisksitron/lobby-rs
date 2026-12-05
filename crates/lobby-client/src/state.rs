@@ -9,9 +9,10 @@ use std::{
 };
 
 use lobby_protocol::{
-    AccessRequest, AccessRequestId, DrawingEpoch, Email, HeldHistory, LobbyInfo, Member, Message,
-    MessageChanges, MessageId, MessagePage, Presence, Reaction, ReadyHistory, ReplyRef,
-    ScreenShare, ServerMsg, ShareId, UnixMs, UserId, Username, VoiceSessionId, VoiceState,
+    AccessRequest, AccessRequestId, DrawingEpoch, Email, Emote, HeldHistory, LobbyInfo, Member,
+    Message, MessageChanges, MessageId, MessagePage, Presence, Reaction, ReadyHistory, ReplyRef,
+    ScreenShare, ServerMsg, SevenTvId, ShareId, UnixMs, UserId, Username, VoiceSessionId,
+    VoiceState,
 };
 
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
     drafts::{DraftAttachment, Drafts, SendBlock},
     ink::InkBoard,
     media::{ScreenSource, VoiceStats},
-    message_text::MentionNames,
+    message_text::{EmoteMap, MentionNames},
 };
 
 /// A part of the state that the snapshots the Session published share with it, copied on write:
@@ -248,6 +249,8 @@ pub struct LobbyState {
     pub lobby: Option<LobbyInfo>,
     /// Shared, so message, typing and media rounds neither compare nor copy the roster.
     pub members: Shared<BTreeMap<UserId, Member>>,
+    /// Lobby-wide 7TV emotes, keyed by lowercase name.
+    pub emotes: Shared<BTreeMap<String, Emote>>,
     /// Keyed by id, so REST pages and live `MESSAGE_CREATE`s merge without races. Shared and
     /// `Arc`-valued, so adding a Message copies the map's pointers rather than every Message body.
     pub chat: Shared<BTreeMap<MessageId, Arc<Message>>>,
@@ -283,6 +286,7 @@ impl Default for LobbyState {
             me: None,
             lobby: None,
             members: Shared::default(),
+            emotes: Shared::default(),
             chat: Shared::default(),
             author_changes: 0,
             chat_changes: 0,
@@ -431,6 +435,13 @@ impl LobbyState {
                         .map(|m| (m.id.clone(), m.clone()))
                         .collect::<BTreeMap<_, _>>(),
                 );
+                self.emotes = Shared::from(
+                    ready
+                        .emotes
+                        .iter()
+                        .map(|e| (e.name.as_str().to_lowercase(), e.clone()))
+                        .collect::<BTreeMap<_, _>>(),
+                );
                 self.refresh_authors();
                 self.sync_ink();
                 self.access_requests = ready.access_requests.clone();
@@ -518,6 +529,15 @@ impl LobbyState {
                 self.lobby = Some(lobby.clone());
                 Applied::Nothing
             }
+            ServerMsg::EmoteUpsert { emote } => {
+                self.emotes
+                    .insert(emote.name.as_str().to_lowercase(), emote.clone());
+                Applied::Nothing
+            }
+            ServerMsg::EmoteRemoved { name } => {
+                self.emotes.remove(&name.as_str().to_lowercase());
+                Applied::Nothing
+            }
             ServerMsg::Hello(_)
             | ServerMsg::Ack(_)
             | ServerMsg::Error(_)
@@ -545,6 +565,7 @@ impl LobbyState {
             me: self.me.clone(),
             lobby: self.lobby.clone(),
             members,
+            emotes: self.emotes.clone(),
             chat: if whole {
                 self.chat.clone()
             } else {
@@ -630,6 +651,16 @@ impl LobbyState {
     /// The names `@name` can mention in this Lobby: its Members now.
     pub fn mention_names(&self) -> MentionNames {
         MentionNames::of(self.members.values().map(|m| &m.username))
+    }
+
+    /// The `:name:` emotes available in this Lobby now.
+    pub fn emote_map(&self) -> EmoteMap {
+        EmoteMap::of(self.emotes.values())
+    }
+
+    /// Looks up a Lobby emote by its 7TV id (for reaction tooltips and duplicate checks).
+    pub fn emote_by_id(&self, id: &SevenTvId) -> Option<&Emote> {
+        self.emotes.values().find(|e| &e.seven_tv_id == id)
     }
 
     pub fn my_username(&self) -> Option<&Username> {

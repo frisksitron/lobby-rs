@@ -6,12 +6,12 @@
 
 use std::ops::Range;
 
-use lobby_protocol::{EVERYONE, Username, content};
+use lobby_protocol::{EVERYONE, Emote, Username, content};
 use markdown::mdast::Node;
 
 use crate::{
     links::is_external_link,
-    message_text::{MentionNames, is_name_char, mentions_in},
+    message_text::{EmoteMap, MentionNames, emotes_in, is_name_char, mentions_in},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,127 @@ impl Edit {
 
 /// The most Members the mention menu offers at once.
 pub const MENTION_MENU_MAX: usize = 5;
+
+/// The most emotes the `:emote` autocomplete menu offers at once.
+pub const EMOTE_MENU_MAX: usize = 8;
+
+/// A `:name` being typed in the composer: the caret is inside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmoteQuery {
+    /// From the opening `:` to the end of the name chars (not including any closing `:`).
+    pub range: Range<usize>,
+    /// The name chars typed up to the caret.
+    pub typed: String,
+}
+
+/// The `:name` the caret is in when `:` opens an emote token (at start of text, after whitespace,
+/// or after `(` / `[` — never inside URLs like `https://` or times like `12:30`).
+pub fn emote_query(text: &str, caret: usize) -> Option<EmoteQuery> {
+    let before = text.get(..caret)?;
+    let name_start = before.trim_end_matches(is_name_char).len();
+    let colon = name_start
+        .checked_sub(1)
+        .filter(|&i| before.as_bytes()[i] == b':')?;
+    let prev = before[..colon].chars().next_back();
+    let at_boundary = match prev {
+        None => true,
+        Some(c) if c.is_whitespace() || matches!(c, '(' | '[' | '{' | '>' | '*' | '_' | '~') => {
+            true
+        }
+        Some(':') => {
+            // Back-to-back `:first::second` is allowed when the previous `:` closed an emote.
+            before[..colon]
+                .strip_suffix(':')
+                .is_some_and(|head| head.chars().next_back().is_some_and(is_name_char))
+        }
+        Some(_) => false,
+    };
+    if !at_boundary {
+        return None;
+    }
+    let after = &text[caret..];
+    let end = caret + after.len() - after.trim_start_matches(is_name_char).len();
+    Some(EmoteQuery {
+        range: colon..end,
+        typed: before[name_start..].to_owned(),
+    })
+}
+
+/// Lobby emotes matching `typed` (case-insensitive): prefix matches first, then substring matches,
+/// each group sorted alphabetically and truncated to [`EMOTE_MENU_MAX`].
+pub fn emote_matches<'a>(typed: &str, emotes: impl IntoIterator<Item = &'a Emote>) -> Vec<Emote> {
+    let needle = typed.to_lowercase();
+    let mut prefix: Vec<&Emote> = Vec::new();
+    let mut contains: Vec<&Emote> = Vec::new();
+    for emote in emotes {
+        let lower = emote.name.as_str().to_lowercase();
+        if lower.starts_with(&needle) {
+            prefix.push(emote);
+        } else if !needle.is_empty() && lower.contains(&needle) {
+            contains.push(emote);
+        }
+    }
+    prefix.sort_by_key(|e| e.name.as_str().to_lowercase());
+    contains.sort_by_key(|e| e.name.as_str().to_lowercase());
+    prefix
+        .into_iter()
+        .chain(contains)
+        .take(EMOTE_MENU_MAX)
+        .cloned()
+        .collect()
+}
+
+/// Replaces `query`'s `:name` (and an immediate trailing `:` if already typed) with `:EmoteName: `,
+/// placing the caret after the space.
+pub fn complete_emote(text: &str, query: &EmoteQuery, emote: &Emote) -> Edit {
+    let mut end = query.range.end;
+    if text.as_bytes().get(end) == Some(&b':') {
+        end += 1;
+    }
+    let rest = &text[end..];
+    let space = if rest.starts_with(' ') { "" } else { " " };
+    let head = format!("{}:{}:{space}", &text[..query.range.start], emote.name);
+    let caret = head.len() + usize::from(space.is_empty());
+    Edit::caret(format!("{head}{rest}"), caret)
+}
+
+/// The byte ranges of valid `:name:` emotes in a draft that a sent Message would render as emotes.
+pub fn emote_spans(text: &str, emotes: &EmoteMap) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    if !emotes.is_empty()
+        && text.contains(':')
+        && let Ok(root) = content::parse(text)
+    {
+        collect_emote_spans(&root, text, emotes, &mut spans);
+    }
+    spans
+}
+
+fn collect_emote_spans(node: &Node, source: &str, emotes: &EmoteMap, out: &mut Vec<Range<usize>>) {
+    match node {
+        Node::Link(_) | Node::LinkReference(_) => {}
+        Node::Text(t) => {
+            let found: Vec<_> = emotes_in(&t.value, emotes).collect();
+            let Some(pos) = t.position.as_ref().filter(|_| !found.is_empty()) else {
+                return;
+            };
+            let words = source.get(pos.start.offset..pos.end.offset).unwrap_or("");
+            let Some(map) = source_offsets(&t.value, words) else {
+                return;
+            };
+            for m in found {
+                out.push(
+                    pos.start.offset + map[m.range.start].1..pos.start.offset + map[m.range.end].0,
+                );
+            }
+        }
+        other => {
+            for child in other.children().into_iter().flatten() {
+                collect_emote_spans(child, source, emotes, out);
+            }
+        }
+    }
+}
 
 /// An `@name` being typed: the caret is in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -752,5 +873,46 @@ mod tests {
             );
         }
         assert!(mention_spans(&(">".repeat(1000) + " @bob"), &names).is_empty());
+    }
+
+    #[test]
+    fn emote_autocomplete_triggers_at_word_boundaries_and_completes_with_colons() {
+        let mk = |name: &str| Emote {
+            name: name.parse().unwrap(),
+            seven_tv_id: "01F6MQ33FG000FFJ97ZB8MWV52".parse().unwrap(),
+            width: 64,
+            height: 64,
+            animated: true,
+            added_by: "usr_9f0e7a9c1b2d3e4f5a6b7c8d".parse().unwrap(),
+            created_at: lobby_protocol::UnixMs(1),
+        };
+        let q = |text: &str, caret| emote_query(text, caret).map(|q| (q.range, q.typed));
+        assert_eq!(q(":cat", 4), Some((0..4, "cat".into())));
+        assert_eq!(q("hi :peep", 8), Some((3..8, "peep".into())));
+        assert_eq!(q(":", 1), Some((0..1, String::new())));
+        assert_eq!(q("https://x", 6), None);
+        assert_eq!(q("12:30", 5), None);
+        assert_eq!(q(":catJAM::pe", 11), Some((8..11, "pe".into())));
+
+        let list = [mk("catJAM"), mk("peepoHappy"), mk("widePeepo"), mk("KEKW")];
+        let matched: Vec<String> = emote_matches("peep", &list)
+            .into_iter()
+            .map(|e| e.name.to_string())
+            .collect();
+        assert_eq!(matched, ["peepoHappy", "widePeepo"]);
+
+        let query = emote_query("hi :cat", 7).unwrap();
+        let edit = complete_emote("hi :cat", &query, &list[0]);
+        assert_eq!(
+            (edit.text.as_str(), edit.selection),
+            ("hi :catJAM: ", 12..12)
+        );
+
+        let query = emote_query("hi :cat: next", 7).unwrap();
+        let edit = complete_emote("hi :cat: next", &query, &list[0]);
+        assert_eq!(
+            (edit.text.as_str(), edit.selection),
+            ("hi :catJAM: next", 12..12)
+        );
     }
 }

@@ -1,0 +1,18 @@
+---
+source: crates/lobby-protocol/tests/golden.rs
+expression: value
+---
+{
+  "d": {
+    "emote": {
+      "addedBy": "usr_9f0e7a9c1b2d3e4f5a6b7c8d",
+      "animated": true,
+      "createdAt": 1792750400000,
+      "height": 64,
+      "name": "catJAM",
+      "sevenTvId": "01F6MQ33FG000FFJ97ZB8MWV52",
+      "width": 64
+    }
+  },
+  "t": "EMOTE_UPSERT"
+}

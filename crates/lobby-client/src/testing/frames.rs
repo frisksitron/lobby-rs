@@ -102,6 +102,7 @@ pub fn ready(me: &str, others: &[(&str, Presence)]) -> ServerMsg {
         lobby: FakeLobby::lobby_info(PROTOCOL_VERSION),
         members,
         access_requests: vec![],
+        emotes: vec![],
         last_message_seq: 0,
         last_change_rev: 0,
         history: ReadyHistory::Latest(MessagePage {

@@ -208,6 +208,132 @@ impl fmt::Debug for Username {
     }
 }
 
+/// A Lobby emote's short name: 1–32 ASCII letters, digits, underscores or hyphens. Uniqueness is
+/// case-insensitive; display is as added.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct EmoteName(Box<str>);
+
+impl EmoteName {
+    pub fn parse(input: &str) -> Result<Self, ValueError> {
+        let s = input.trim();
+        if !crate::limits::EMOTE_NAME_LEN.contains(&s.len()) {
+            return Err(ValueError::Invalid("Emote name must be 1-32 characters"));
+        }
+        if !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(ValueError::Invalid(
+                "Emote name may only contain letters, numbers, underscores and hyphens",
+            ));
+        }
+        Ok(Self(s.into()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for EmoteName {
+    type Err = ValueError;
+    fn from_str(s: &str) -> Result<Self, ValueError> {
+        Self::parse(s)
+    }
+}
+
+impl TryFrom<String> for EmoteName {
+    type Error = ValueError;
+    fn try_from(s: String) -> Result<Self, ValueError> {
+        Self::parse(&s)
+    }
+}
+
+impl From<EmoteName> for String {
+    fn from(n: EmoteName) -> String {
+        n.0.into_string()
+    }
+}
+
+impl fmt::Display for EmoteName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for EmoteName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "EmoteName({})", self.0)
+    }
+}
+
+/// A 7TV emote identifier: 20–32 ASCII alphanumeric characters (ULID or legacy 24-char ObjectId).
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SevenTvId(Box<str>);
+
+impl SevenTvId {
+    pub fn parse(input: &str) -> Result<Self, ValueError> {
+        let s = input.trim();
+        if !crate::limits::SEVENTV_ID_LEN.contains(&s.len())
+            || !s.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return Err(ValueError::Invalid("Invalid 7TV emote id"));
+        }
+        Ok(Self(s.into()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SevenTvId {
+    type Err = ValueError;
+    fn from_str(s: &str) -> Result<Self, ValueError> {
+        Self::parse(s)
+    }
+}
+
+impl TryFrom<String> for SevenTvId {
+    type Error = ValueError;
+    fn try_from(s: String) -> Result<Self, ValueError> {
+        Self::parse(&s)
+    }
+}
+
+impl From<SevenTvId> for String {
+    fn from(id: SevenTvId) -> String {
+        id.0.into_string()
+    }
+}
+
+impl fmt::Display for SevenTvId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for SevenTvId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SevenTvId({})", self.0)
+    }
+}
+
+/// Prefix on [`crate::Reaction::emoji`] when the reaction is a 7TV emote rather than Unicode.
+pub const SEVENTV_REACTION_PREFIX: &str = "7tv:";
+
+pub fn seventv_reaction(id: &SevenTvId) -> String {
+    format!("{SEVENTV_REACTION_PREFIX}{id}")
+}
+
+pub fn parse_seventv_reaction(emoji: &str) -> Option<SevenTvId> {
+    emoji
+        .strip_prefix(SEVENTV_REACTION_PREFIX)
+        .and_then(|rest| SevenTvId::parse(rest).ok())
+}
+
 /// What others see of a Member. `online`, `idle` (the OS idle time) and `dnd` (Do Not Disturb,
 /// the Member's choice) are what a client may ask for; `offline` means no connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -107,6 +107,7 @@ pub enum SwitcherPick {
 pub enum LobbyAction {
     ChangeIcon,
     RemoveIcon,
+    Emotes,
     Leave,
 }
 
@@ -372,6 +373,15 @@ fn lobby_menu(
             .label(copy::REMOVE)
             .on_click(act(LobbyAction::RemoveIcon))
     });
+    let emotes = entry.current.then(|| {
+        card_line("lobby-menu-emotes", "7TV Emotes…", false, cx).map(|b| {
+            if off {
+                dim(b.tooltip(copy::SIGN_IN_FIRST))
+            } else {
+                b.on_click(act(LobbyAction::Emotes))
+            }
+        })
+    });
     let leave = card_line("lobby-menu-leave", copy::LEAVE_LOBBY_LINE, true, cx).map(|b| {
         if off {
             dim(b.tooltip(copy::SIGN_IN_FIRST))
@@ -394,6 +404,7 @@ fn lobby_menu(
                 .on_mouse_down_out(move |_, _, cx| closed.update(cx, |m, cx| m.close(cx)))
         })
         .child(line_with_end(icon, remove, cx))
+        .children(emotes)
         .child(separator(cx))
         .child(leave)
         .test_support();

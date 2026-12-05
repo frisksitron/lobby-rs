@@ -34,6 +34,10 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
         Some(&e.value)
     }
 
+    pub fn peek(&self, k: &K) -> Option<&V> {
+        self.map.get(k).map(|e| &e.value)
+    }
+
     pub fn contains(&self, k: &K) -> bool {
         self.map.contains_key(k)
     }

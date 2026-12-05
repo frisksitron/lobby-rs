@@ -379,6 +379,8 @@ impl Session {
             Intent::SetIcon(path) => self.set_icon(path),
             Intent::SetIconBytes(bytes) => self.set_icon_bytes(bytes),
             Intent::RemoveIcon => self.remove_icon(),
+            Intent::AddEmote(add) => self.request(Op::AddEmote(add)),
+            Intent::RemoveEmote(name) => self.request(Op::RemoveEmote(name)),
             Intent::LeaveLobby => self.leave_lobby_request(),
             Intent::HandOverAndLeave(heir) => self.hand_over_and_leave(heir),
             Intent::RetryNow => self.conn.retry_now(),
@@ -466,6 +468,10 @@ impl Session {
             Done::Renamed(result) => self.renamed(result),
             Done::Avatar(result) => self.picture_done(AccountOp::Avatar, result),
             Done::Icon(result) => self.icon_done(result),
+            Done::EmoteAdded(Err(e)) => self.raise(IssueKind::EmoteFailed, e.to_string()),
+            Done::EmoteAdded(Ok(_)) => {}
+            Done::EmoteRemoved(Err(e)) => self.raise(IssueKind::EmoteFailed, e.to_string()),
+            Done::EmoteRemoved(Ok(_)) => {}
             Done::Left(result) => self.left(result),
         }
         UiEffects::default()

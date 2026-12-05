@@ -11,14 +11,15 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, ClipboardItem, Edges, ElementId, Entity, EntityId, FocusHandle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Point, Refineable as _, RenderOnce, Role,
-    StyleRefinement, Styled, Window,
+    AnyElement, App, ClipboardItem, Edges, ElementId, Entity, EntityId, FocusHandle,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
+    Refineable as _, RenderOnce, Role, StyleRefinement, Styled, Window,
     base::{
         RoleOverride,
         input::{
-            self, InputAccessibility, InputBase, InputBaseState, InputContextMenuCapabilities,
-            InputEditorStyle, InputModeKind, InputState, TextareaState,
+            self, InlineTokenContext, InputAccessibility, InputBase, InputBaseState,
+            InputContextMenuCapabilities, InputEditorStyle, InputModeKind, InputState,
+            TextareaState,
         },
         v_flex,
     },
@@ -35,6 +36,7 @@ use crate::{
 const LINE_H: f32 = 20.;
 
 type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
+type TokenRenderer = Rc<dyn Fn(&InlineTokenContext, &mut Window, &mut App) -> AnyElement>;
 
 enum Editor {
     Line(Entity<InputState>),
@@ -51,6 +53,7 @@ pub struct Field {
     appearance: bool,
     focus_ring: bool,
     on_paste: Option<PasteHandler>,
+    token_renderer: Option<TokenRenderer>,
 }
 
 impl Field {
@@ -73,6 +76,7 @@ impl Field {
             appearance: true,
             focus_ring: true,
             on_paste: None,
+            token_renderer: None,
         }
     }
 
@@ -112,6 +116,17 @@ impl Field {
         handler: impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.on_paste = Some(Rc::new(handler));
+        self
+    }
+
+    /// Renders atomic inline tokens inside a multi-line field (e.g. live emotes).
+    pub fn token<R: IntoElement>(
+        mut self,
+        render: impl Fn(&InlineTokenContext, &mut Window, &mut App) -> R + 'static,
+    ) -> Self {
+        self.token_renderer = Some(Rc::new(move |ctx, window, cx| {
+            render(ctx, window, cx).into_any_element()
+        }));
         self
     }
 }
@@ -288,9 +303,13 @@ impl RenderOnce for Field {
                     bottom: y,
                     left: x,
                 };
+                let mut textarea = input::Textarea::new(state);
+                if let Some(render) = self.token_renderer {
+                    textarea = textarea.token(move |ctx, window, cx| render(ctx, window, cx));
+                }
                 let child = v_flex()
                     .size_full()
-                    .child(div().relative().flex_1().child(input::Textarea::new(state)));
+                    .child(div().relative().flex_1().child(textarea));
                 (
                     sync(state, paddings, self.disabled, window, cx),
                     child.into_any_element(),

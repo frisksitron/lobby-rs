@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AccessRequestId, BlobId, DrawingEpoch, LobbyInstanceId, MessageId, Presence, Quality, ShareId,
-    SourceSize, UnixMs, UserId, Username,
+    AccessRequestId, BlobId, DrawingEpoch, EmoteName, LobbyInstanceId, MessageId, Presence,
+    Quality, SevenTvId, ShareId, SourceSize, UnixMs, UserId, Username,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,4 +220,30 @@ impl AccessRequest {
 pub enum AccessRequestOutcome {
     VouchedIn,
     Declined,
+}
+
+/// A 7TV emote added to the Lobby: every Member can use it as `:name:` in chat and as a reaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Emote {
+    pub name: EmoteName,
+    pub seven_tv_id: SevenTvId,
+    pub width: u16,
+    pub height: u16,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
+    pub added_by: UserId,
+    pub created_at: UnixMs,
+}
+
+/// `POST /api/v1/emotes`: add a 7TV emote to the Lobby.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmoteAdd {
+    pub name: EmoteName,
+    pub seven_tv_id: SevenTvId,
+    pub width: u16,
+    pub height: u16,
+    #[serde(default)]
+    pub animated: bool,
 }

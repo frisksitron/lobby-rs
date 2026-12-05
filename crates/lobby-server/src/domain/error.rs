@@ -58,6 +58,12 @@ pub enum WriteError {
     NotYourMessage,
     #[error("This Message already has the maximum number of reactions")]
     TooManyReactions,
+    #[error("An emote with that name already exists")]
+    EmoteNameTaken,
+    #[error("This Lobby already has the maximum number of emotes")]
+    TooManyEmotes,
+    #[error("Emote not found")]
+    EmoteNotFound,
     #[error("Server is shutting down. Try again in a moment.")]
     Unavailable,
     #[error("Server is busy. Try again in a moment.")]

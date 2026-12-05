@@ -17,6 +17,7 @@ mod account;
 mod admission;
 mod chat;
 mod cleanup;
+mod emotes;
 mod error;
 mod files;
 mod members;

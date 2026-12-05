@@ -88,6 +88,16 @@ impl Shell {
             LobbyAction::RemoveIcon => {
                 self.act_on(origin, Intent::RemoveIcon, AccountOp::Icon, window, cx)
             }
+            LobbyAction::Emotes => {
+                if let Route::Lobby(LobbyRoute {
+                    origin: open, view, ..
+                }) = &self.route
+                    && *open == origin
+                {
+                    let view = view.clone();
+                    view.update(cx, |v, cx| v.open_emote_manager(window, cx));
+                }
+            }
             LobbyAction::Leave => self.ask_to_leave(origin, window, cx),
         }
     }

@@ -18,6 +18,7 @@ mod extra {
             Clock,
             Code,
             Download,
+            FaceGrinning,
             FileArchive,
             FileImage,
             FileMusic,
@@ -68,10 +69,12 @@ mod extra {
             ScreenShareOff,
             Send,
             SendHorizontal,
+            Sparkles,
             SquareCode,
             Strikethrough,
             TextQuote,
             ServerCrash,
+            Trash,
             TriangleAlert,
             Type,
             Unplug,
@@ -178,6 +181,9 @@ mod tests {
             "icons/search.svg",
             "icons/image.svg",
             "icons/user.svg",
+            "icons/face-grinning.svg",
+            "icons/sparkles.svg",
+            "icons/trash.svg",
         ] {
             let svg = LobbyAssets.load(path).unwrap().expect(path);
             // Some SVGs start with an XML prolog.

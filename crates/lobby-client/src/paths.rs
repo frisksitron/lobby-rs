@@ -72,6 +72,11 @@ impl Paths {
     pub fn open_dir(&self) -> PathBuf {
         self.data_dir.join("cache").join("open")
     }
+
+    /// 7TV emote images shared across Lobbies on this device: `<data_dir>/cache/emotes/<id>`.
+    pub fn emote_cache_dir(&self) -> PathBuf {
+        self.data_dir.join("cache").join("emotes")
+    }
 }
 
 fn origin_hash(origin: &LobbyOrigin) -> String {

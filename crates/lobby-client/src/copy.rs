@@ -632,6 +632,7 @@ pub fn issue_title(kind: IssueKind) -> &'static str {
         IssueKind::TransferFailed => "Ownership",
         IssueKind::RenameFailed => "Couldn't rename",
         IssueKind::PictureFailed => "Couldn't set picture",
+        IssueKind::EmoteFailed => "Emotes",
         IssueKind::LeaveFailed => "Couldn't leave",
         IssueKind::StateCorrupt | IssueKind::StateReadFailed | IssueKind::StateWriteFailed => {
             "Your Lobbies"

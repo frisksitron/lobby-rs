@@ -24,9 +24,9 @@ pub use auth::{
 pub use drawing::{DrawingEpoch, DrawingSet, InkBatch, InkPoint, InkRelay, StrokeId};
 pub use encoder::Quality;
 pub use entities::{
-    AccessRequest, AccessRequestOutcome, Attachment, AuthorRef, LobbyInfo, Member, Message,
-    MessageChanges, MessagePage, OwnerTransfer, Preview, Reaction, ReplyRef, ScreenShare, User,
-    UsernameChange, VoiceState,
+    AccessRequest, AccessRequestOutcome, Attachment, AuthorRef, Emote, EmoteAdd, LobbyInfo, Member,
+    Message, MessageChanges, MessagePage, OwnerTransfer, Preview, Reaction, ReplyRef, ScreenShare,
+    User, UsernameChange, VoiceState,
 };
 pub use error::{ErrorBody, ErrorCode, ErrorDetail, ErrorEnvelope};
 pub use ids::{
@@ -35,7 +35,10 @@ pub use ids::{
 };
 pub use secret::{AccessToken, JoinTicket, MagicChallenge, MagicCode, RefreshToken, WaitToken};
 pub use time::UnixMs;
-pub use values::{EVERYONE, Email, Presence, RequestLabel, Username, ValueError};
+pub use values::{
+    EVERYONE, Email, EmoteName, Presence, RequestLabel, SEVENTV_REACTION_PREFIX, SevenTvId,
+    Username, ValueError, parse_seventv_reaction, seventv_reaction,
+};
 pub use voice::{
     RestartPolicy, RtcAnswer, RtcOffer, RtcRestart, RtcTrack, SPEAKING_HANGOVER, Sdp, ShareSource,
     ShareStart, ShareWatch, SourceSize, TrackPurpose, VoiceEndReason, VoiceEnded, VoiceFlags,

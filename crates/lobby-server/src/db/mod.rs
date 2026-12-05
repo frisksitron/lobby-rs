@@ -4,6 +4,7 @@
 
 pub mod admission;
 pub mod blobs;
+pub mod emotes;
 mod error;
 mod lock;
 pub mod messages;

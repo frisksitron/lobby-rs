@@ -10,7 +10,10 @@ use lobby_protocol::{Attachment, MessageId};
 
 use super::LobbyView;
 use crate::{
-    components::{Cards, ContentColumn, Feed, FeedAction, MediaImages, pictures, previews},
+    components::{
+        Cards, ContentColumn, EmoteImages, Feed, FeedAction, MediaImages, emote_pictures, pictures,
+        previews,
+    },
     session_entity::SessionEntity,
 };
 
@@ -18,12 +21,13 @@ pub struct FeedView {
     pub feed: Feed,
     session: Entity<SessionEntity>,
     images: Entity<MediaImages>,
+    emotes: Entity<EmoteImages>,
     lobby: WeakEntity<LobbyView>,
     /// The content column, set by the Lobby view as it lays the main column out. A new width is
     /// a new size for this view too, so it renders again with it.
     pub column: ContentColumn,
     last_older: Option<lobby_client::Older>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     _midnight: Task<()>,
 }
 
@@ -32,6 +36,7 @@ impl FeedView {
     pub fn new(
         session: Entity<SessionEntity>,
         images: Entity<MediaImages>,
+        emotes: Entity<EmoteImages>,
         lobby: WeakEntity<LobbyView>,
         seen_before: Option<MessageId>,
         cx: &mut Context<Self>,
@@ -46,6 +51,7 @@ impl FeedView {
                 }
             }),
             cx.observe(&images, |_, _, cx| cx.notify()),
+            cx.observe(&emotes, |_, _, cx| cx.notify()),
         ];
         let midnight = cx.spawn(async move |this, cx| {
             loop {
@@ -61,6 +67,7 @@ impl FeedView {
             feed: Feed::new(seen_before, cx),
             session,
             images,
+            emotes,
             lobby,
             column: ContentColumn::default(),
             last_older: None,
@@ -129,6 +136,7 @@ impl Render for FeedView {
         let cards = Cards {
             images: previews(self.images.clone()),
             avatars: pictures(self.images.clone()),
+            emotes: Some(emote_pictures(self.emotes.clone())),
             max_w: self.column.card_max_w(),
             on_open: Rc::new(move |a: &Attachment, action, window, cx| {
                 let a = a.clone();

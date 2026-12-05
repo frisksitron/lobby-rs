@@ -24,11 +24,11 @@ pub(crate) const DIALOG_PAD_X: f32 = 16.;
 pub(crate) const DIALOG_PAD_Y: f32 = 14.;
 
 /// Shared edge-to-edge header bar for dialogs opened with `.close_button(false).p_0()`.
-pub(crate) fn dialog_header(
-    title: impl Into<SharedString>,
+pub(crate) fn dialog_header<T: Into<SharedString>>(
+    title: T,
     close_id: &'static str,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<T> {
     let theme = cx.theme();
     div()
         .h(u(DIALOG_HEADER_H))

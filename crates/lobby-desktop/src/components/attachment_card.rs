@@ -26,6 +26,7 @@ use lobby_protocol::{Attachment, BlobId, Preview};
 use super::{
     BORDER,
     context_menu::{menu_frame, menu_item},
+    emote_images::EmotePictureOf,
     feed::ChangeMessage,
     media_images::{MediaImages, PictureOf, Slot},
     nested_radius,
@@ -66,6 +67,7 @@ pub fn previews(images: Entity<MediaImages>) -> CardImages {
 pub struct Cards {
     pub images: CardImages,
     pub avatars: PictureOf,
+    pub emotes: Option<EmotePictureOf>,
     pub max_w: f32,
     pub on_open: OpenAttachment,
     pub on_change: ChangeMessage,

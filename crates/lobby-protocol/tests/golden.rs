@@ -8,11 +8,11 @@ use std::num::NonZeroU32;
 
 use lobby_protocol::{
     AccessRequest, AccessRequestOutcome, AccessRequestRemoved, AccessToken, Ack, Attachment,
-    AuthorRef, ClientFrame, ClientMsg, DrawingEpoch, DrawingSet, ErrorBody, ErrorCode, ErrorDetail,
-    ErrorEnvelope, HeldHistory, Hello, Identify, InkBatch, InkPoint, InkRelay, JoinOutcome,
-    JoinRequest, JoinStatus, JoinStatusRequest, JoinTicket, LobbyInfo, MagicChallenge, MagicCode,
-    MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Member, MemberRemoved, Message,
-    MessageChanges, MessageDelete, MessageEdit, MessageId, MessagePage, MessageRemoved,
+    AuthorRef, ClientFrame, ClientMsg, DrawingEpoch, DrawingSet, Emote, ErrorBody, ErrorCode,
+    ErrorDetail, ErrorEnvelope, HeldHistory, Hello, Identify, InkBatch, InkPoint, InkRelay,
+    JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, JoinTicket, LobbyInfo, MagicChallenge,
+    MagicCode, MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Member, MemberRemoved,
+    Message, MessageChanges, MessageDelete, MessageEdit, MessageId, MessagePage, MessageRemoved,
     MessageSend, OwnerTransfer, PROTOCOL_VERSION, Presence, PresenceSet, Preview, Quality,
     RawClientFrame, ReactionSet, Ready, ReadyHistory, RefreshRequest, RefreshToken, RequestLabel,
     RtcAnswer, RtcOffer, RtcRestart, RtcTrack, ScreenShare, Sdp, ServerMsg, SessionTokens, ShareId,
@@ -206,6 +206,7 @@ fn server_sample(kind: &str) -> ServerMsg {
                 member(&bob(), Presence::Offline),
             ],
             access_requests: vec![access_request_sample()],
+            emotes: vec![],
             last_message_seq: 4182,
             last_change_rev: 310,
             history: ReadyHistory::After(MessagePage {
@@ -313,6 +314,20 @@ fn server_sample(kind: &str) -> ServerMsg {
                 owner: Some(bob().id),
                 ..lobby_info_sample()
             },
+        },
+        "EMOTE_UPSERT" => ServerMsg::EmoteUpsert {
+            emote: Emote {
+                name: "catJAM".parse().unwrap(),
+                seven_tv_id: "01F6MQ33FG000FFJ97ZB8MWV52".parse().unwrap(),
+                width: 64,
+                height: 64,
+                animated: true,
+                added_by: alice().id,
+                created_at: UnixMs(1_792_750_400_000),
+            },
+        },
+        "EMOTE_REMOVED" => ServerMsg::EmoteRemoved {
+            name: "catJAM".parse().unwrap(),
         },
         other => panic!("no ServerMsg sample for {other}: add one with its fixture"),
     }

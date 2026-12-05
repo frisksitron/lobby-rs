@@ -51,6 +51,8 @@ pub enum ErrorDetail {
     CannotRemoveOwner,
     /// `AUTH_FAILED`: the code took too many wrong tries and is spent.
     TooManyAttempts,
+    /// `CONFLICT`: the Lobby already has an emote with this name.
+    EmoteNameTaken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

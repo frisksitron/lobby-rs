@@ -68,8 +68,8 @@ use crate::{
     auth_view::{AuthView, AuthViewEvent},
     commands::keys::{Keys, LoadedBinding},
     components::{
-        AddressForm, AppTitleBar, AuthScreen, BarButton, CONNECT_IDS, CloseRequested, Feedback,
-        LobbySwitcher, MediaImages, StepRail, SwitcherEntry, busy_screen,
+        AddressForm, AppTitleBar, AuthScreen, BarButton, CONNECT_IDS, CloseRequested, EmoteImages,
+        Feedback, LobbySwitcher, MediaImages, StepRail, SwitcherEntry, busy_screen,
     },
     entry_entity::{EntryChanged, EntryEntity},
     host::{self, single_instance},
@@ -287,6 +287,8 @@ pub struct Shell {
     pub lobbies: Entity<Lobbies>,
     /// The saved Lobbies' icons, which the switcher draws.
     pub icons: Entity<LobbyIcons>,
+    /// Decoded 7TV emote images shared across Lobbies on this device.
+    emotes: Entity<EmoteImages>,
     /// The Settings page, over whatever route the person is on while it is open.
     pub settings: Option<Entity<SettingsView>>,
     settings_events: Option<Subscription>,
@@ -549,6 +551,8 @@ impl Shell {
             center
         });
         let url_entry = Self::url_entry(&client, window, cx);
+        let emote_cache = client.emotes(&paths);
+        let emotes = cx.new(|cx| EmoteImages::new(emote_cache, cx));
         let mut shell = Self {
             client,
             paths,
@@ -580,6 +584,7 @@ impl Shell {
             instance: None,
             lobbies,
             icons,
+            emotes,
             settings: None,
             settings_events: None,
             settings_return_focus: None,
@@ -989,6 +994,8 @@ impl Shell {
             issues: self.issues.clone(),
             lobbies: self.lobbies.clone(),
             icons: self.icons.clone(),
+            emotes: self.emotes.clone(),
+            seventv: self.client.seventv(),
             devices: self.devices,
         };
         let view = cx.new(|cx| LobbyView::new(session.clone(), images, shared, window, cx));

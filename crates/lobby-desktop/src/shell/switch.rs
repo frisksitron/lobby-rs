@@ -45,11 +45,16 @@ impl Shell {
                 Call::new(Id::LobbySwitch, Args::Address(origin.to_string()))
             }
             SwitcherPick::Add => Call::new(Id::LobbyAdd, Args::None),
+            SwitcherPick::Act(origin, crate::components::LobbyAction::Emotes) => {
+                self.lobby_action(origin, crate::components::LobbyAction::Emotes, window, cx);
+                return;
+            }
             SwitcherPick::Act(origin, action) => Call::new(
                 match action {
                     crate::components::LobbyAction::ChangeIcon => Id::IconChange,
                     crate::components::LobbyAction::RemoveIcon => Id::IconRemove,
                     crate::components::LobbyAction::Leave => Id::LobbyLeave,
+                    crate::components::LobbyAction::Emotes => unreachable!(),
                 },
                 Args::Address(origin.to_string()),
             ),

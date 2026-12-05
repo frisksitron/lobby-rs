@@ -12,6 +12,11 @@ pub mod connection_notice;
 pub mod context_menu;
 pub mod controls;
 pub mod draft_strip;
+pub mod emote_chip;
+pub mod emote_dialog;
+pub mod emote_images;
+pub mod emote_menu;
+pub mod emote_picker;
 pub mod feed;
 pub mod icon_disc;
 pub mod ink;
@@ -75,6 +80,13 @@ pub use connection_notice::{
 pub(crate) use controls::{DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header};
 pub use controls::{confirm_alert, page_select, step_input};
 pub use draft_strip::{DRAFT_STRIP_H, draft_strip};
+pub use emote_dialog::open_emote_manager;
+pub use emote_images::{
+    EmoteImages, EmotePictureOf, EmoteSlot, EmoteTexture, emote_box, emote_pictures,
+    synced_emote_img,
+};
+pub use emote_menu::emote_menu;
+pub use emote_picker::{EmotePickAction, open_emote_picker};
 pub use feed::{
     ChangeMessage, ContentColumn, Feed, FeedAction, FeedRow, MessageChange, MessageRow, Pending,
     TypingLine, feed_row, feed_rows,

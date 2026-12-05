@@ -13,9 +13,11 @@ use crate::{
     Updates,
     api::{self, ApiClient},
     connection::EVENT_QUEUE,
+    emote_cache::EmoteCache,
     entry::{self, Entry},
     media_cache::MediaCache,
     session::{RuntimeClock, Session, drive},
+    seventv::SevenTvClient,
     tokens::Keychain,
 };
 
@@ -207,6 +209,16 @@ impl Client {
     /// client's runtime and HTTP client. Its disk eviction starts at once and runs hourly.
     pub fn media(&self, origin: &LobbyOrigin, paths: &Paths) -> MediaCache {
         MediaCache::new(self.rt.clone(), self.http.clone(), origin.clone(), paths)
+    }
+
+    /// The shared 7TV emote image disk cache and decoder for this device.
+    pub fn emotes(&self, paths: &Paths) -> EmoteCache {
+        EmoteCache::new(self.rt.clone(), self.http.clone(), paths)
+    }
+
+    /// 7TV v3 public API client for searching emotes and resolving pasted 7TV links.
+    pub fn seventv(&self) -> SevenTvClient {
+        SevenTvClient::new(self.rt.clone(), self.http.clone())
     }
 
     /// The running session of a Lobby whose tokens are in the store, on this client's runtime:

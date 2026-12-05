@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use lobby_protocol::{AccessRequestId, MessageId, Quality, ShareId, UserId, Username};
+use lobby_protocol::{
+    AccessRequestId, EmoteAdd, EmoteName, MessageId, Quality, ShareId, UserId, Username,
+};
 
 use crate::{
     drafts::{AttachError, DraftId, DraftSource},
@@ -108,6 +110,8 @@ pub enum Intent {
     SetIcon(PathBuf),
     SetIconBytes(Arc<[u8]>),
     RemoveIcon,
+    AddEmote(EmoteAdd),
+    RemoveEmote(EmoteName),
     LeaveLobby,
     /// The owner's Leave: the Lobby makes this Member the owner, and once it confirms, the owner
     /// leaves. A refusal at either step is an Issue, and the owner stays.

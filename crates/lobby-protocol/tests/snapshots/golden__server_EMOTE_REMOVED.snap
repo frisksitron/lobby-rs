@@ -1,0 +1,10 @@
+---
+source: crates/lobby-protocol/tests/golden.rs
+expression: value
+---
+{
+  "d": {
+    "name": "catJAM"
+  },
+  "t": "EMOTE_REMOVED"
+}
