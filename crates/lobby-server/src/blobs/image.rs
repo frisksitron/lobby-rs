@@ -12,9 +12,9 @@ use lobby_protocol::{Preview, limits::IMAGE_MAX_EDGE as DECODE_MAX_SIDE};
 
 use super::sniff::Sniffed;
 
-/// Bytes one decode may hold at its peak, counted as [`decode`] does. Decodes run one at a time
-/// (`cpu::CPU_PERMITS`), so this plus the server's own use stays well under its 512 MiB
-/// container. It takes a baseline JPEG of about 80 MP, its file included, and an 8K PNG.
+/// Bytes one decode may hold at its peak, counted as [`decode`] does. Up to `cpu::cpu_permits()`
+/// decodes run at once; each takes a baseline JPEG of about 80 MP, its file included, and an 8K
+/// PNG.
 const DECODE_MAX_ALLOC: u64 = 256 * 1024 * 1024;
 /// What a progressive JPEG's coefficients hold besides the output, in thirds of the output.
 const PROGRESSIVE_EXTRA_THIRDS: u64 = 6;

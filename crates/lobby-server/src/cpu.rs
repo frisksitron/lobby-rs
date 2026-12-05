@@ -7,8 +7,12 @@ use tokio::sync::Semaphore;
 
 /// `App.cpu` acquire budget; beyond it the request gets 503 `UNAVAILABLE`.
 pub const CPU_ACQUIRE: Duration = Duration::from_secs(5);
-/// One decode at a time: its peak (`blobs::image`) is half the 512 MiB container.
-pub const CPU_PERMITS: usize = 1;
+/// Cap concurrent image decodes so peak memory stays bounded while using multi-core hosts.
+pub const CPU_PERMITS_MAX: usize = 4;
+
+pub fn cpu_permits() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, CPU_PERMITS_MAX))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("Server is busy. Try again in a moment.")]

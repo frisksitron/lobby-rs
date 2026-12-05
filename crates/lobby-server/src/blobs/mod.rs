@@ -16,7 +16,7 @@ use std::{
 use axum::{BoxError, body::Bytes};
 use futures_util::{Stream, StreamExt as _};
 use lobby_protocol::{BlobId, Preview};
-use tokio::{io::AsyncWriteExt as _, sync::Semaphore};
+use tokio::sync::{Semaphore, mpsc};
 use tokio_util::task::TaskTracker;
 use tracing::{debug, warn};
 
@@ -29,6 +29,10 @@ use crate::{
 
 const TEMP_PREFIX: &str = ".tmp-";
 const PREVIEW_DIR: &str = "chat_attachment_preview";
+/// Bounds concurrent blocking file writes so upload bursts cannot exhaust Tokio's blocking pool.
+const UPLOAD_IO_PERMITS: usize = 16;
+const WRITE_BUFFER_BYTES: usize = 256 * 1024;
+const WRITE_CHANNEL_CHUNKS: usize = 4;
 /// Every directory the store writes under the root, with what follows the blob id in its file
 /// names. The orphan sweep looks nowhere else.
 const STORE_DIRS: [(&str, &str); 4] = [
@@ -150,6 +154,7 @@ pub enum BlobError {
 pub struct BlobStore {
     root: Arc<PathBuf>,
     max_bytes: u64,
+    io: Arc<Semaphore>,
     /// The services tier, where [`Self::discard`] deletes.
     cleanup: TaskTracker,
     /// The deletes not done yet. Closed from the start, so waiting on it waits for them alone.
@@ -164,6 +169,7 @@ impl BlobStore {
         Ok(Self {
             root: Arc::new(cfg.blob_root.clone()),
             max_bytes: cfg.upload_max_bytes,
+            io: Arc::new(Semaphore::new(UPLOAD_IO_PERMITS)),
             cleanup,
             discarding,
         })
@@ -181,8 +187,8 @@ impl BlobStore {
 
     /// Streams `body` into a `.tmp-*` file in the final shard directory (the same filesystem, so
     /// the last step is a rename), counting bytes: one past `max_bytes` fails at once and the
-    /// temp file is deleted on drop. The first 512 bytes are sniffed as soon as they are in, so
-    /// an executable is refused before the rest of the body is read.
+    /// temp file is deleted on drop. The first 512 bytes are sniffed before any file is opened, so
+    /// an executable is refused before the rest of the body is read or touches disk.
     pub async fn save<S, E>(
         &self,
         kind: BlobKind,
@@ -197,31 +203,26 @@ impl BlobStore {
         let id = BlobId::random();
         let path = StoragePath::blob(kind, &id);
         let abs = self.resolve(&path);
-        let dir = abs.parent().expect("a blob path has a shard directory");
-        tokio::fs::create_dir_all(dir).await?;
-        let (file, temp) = tempfile::Builder::new()
-            .prefix(TEMP_PREFIX)
-            .tempfile_in(dir)?
-            .into_parts();
-        let mut file = tokio::fs::File::from_std(file);
 
         let mut head = Vec::with_capacity(SNIFF_LEN);
+        let mut initial = Vec::new();
         let mut mime = None;
         let mut written = 0u64;
-        while let Some(chunk) = body.next().await {
+        while mime.is_none() {
+            let Some(chunk) = body.next().await else {
+                break;
+            };
             let chunk = chunk.map_err(|e| stream_error(e.into()))?;
             written += chunk.len() as u64;
             if written > self.max_bytes {
                 return Err(BlobError::TooLarge);
             }
-            if mime.is_none() {
-                let room = SNIFF_LEN - head.len();
-                head.extend_from_slice(&chunk[..chunk.len().min(room)]);
-                if head.len() == SNIFF_LEN {
-                    mime = Some(sniff::classify(&head, kind)?);
-                }
+            let room = SNIFF_LEN - head.len();
+            head.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            initial.push(chunk);
+            if head.len() == SNIFF_LEN {
+                mime = Some(sniff::classify(&head, kind)?);
             }
-            file.write_all(&chunk).await?;
         }
         if written == 0 {
             return Err(BlobError::Empty);
@@ -230,10 +231,75 @@ impl BlobStore {
             Some(m) => m,
             None => sniff::classify(&head, kind)?,
         };
-        file.flush().await?;
-        file.sync_all().await?;
-        drop(file.into_std().await);
-        temp.persist_noclobber(&abs).map_err(|e| e.error)?;
+
+        enum WriteOp {
+            Chunk(Bytes),
+            Commit,
+        }
+
+        let permit = self
+            .io
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let (tx, mut rx) = mpsc::channel::<WriteOp>(WRITE_CHANNEL_CHUNKS);
+        let writer = tokio::task::spawn_blocking(move || -> io::Result<()> {
+            use std::io::Write as _;
+            let _permit = permit;
+            let dir = abs.parent().expect("a blob path has a shard directory");
+            std::fs::create_dir_all(dir)?;
+            let (file, temp) = tempfile::Builder::new()
+                .prefix(TEMP_PREFIX)
+                .tempfile_in(dir)?
+                .into_parts();
+            let mut out = io::BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
+            for chunk in initial {
+                out.write_all(&chunk)?;
+            }
+            let mut commit = false;
+            while let Some(op) = rx.blocking_recv() {
+                match op {
+                    WriteOp::Chunk(chunk) => out.write_all(&chunk)?,
+                    WriteOp::Commit => {
+                        commit = true;
+                        break;
+                    }
+                }
+            }
+            if !commit {
+                return Ok(());
+            }
+            out.flush()?;
+            let file = out.into_inner().map_err(|e| e.into_error())?;
+            file.sync_all()?;
+            drop(file);
+            temp.persist_noclobber(&abs).map_err(|e| e.error)?;
+            Ok(())
+        });
+
+        while let Some(chunk) = body.next().await {
+            let chunk = match chunk {
+                Ok(c) => c,
+                Err(e) => {
+                    drop(tx);
+                    let _ = writer.await;
+                    return Err(stream_error(e.into()));
+                }
+            };
+            written += chunk.len() as u64;
+            if written > self.max_bytes {
+                drop(tx);
+                let _ = writer.await;
+                return Err(BlobError::TooLarge);
+            }
+            if tx.send(WriteOp::Chunk(chunk)).await.is_err() {
+                break;
+            }
+        }
+        let _ = tx.send(WriteOp::Commit).await;
+        drop(tx);
+        writer.await.map_err(io::Error::other)??;
         Ok(StoredBlob {
             id,
             kind,
@@ -312,9 +378,16 @@ impl BlobStore {
     }
 
     async fn write_file(&self, path: &StoragePath, bytes: Vec<u8>) -> io::Result<()> {
+        let permit = self
+            .io
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|e| io::Error::other(e.to_string()))?;
         let abs = self.resolve(path);
         tokio::task::spawn_blocking(move || {
             use std::io::Write as _;
+            let _permit = permit;
             let dir = abs.parent().expect("a blob path has a shard directory");
             std::fs::create_dir_all(dir)?;
             let mut file = tempfile::Builder::new()

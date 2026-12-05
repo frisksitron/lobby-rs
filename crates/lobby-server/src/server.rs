@@ -15,7 +15,7 @@ use tracing::{error, info, warn};
 use crate::{
     blobs::BlobStore,
     config::Config,
-    cpu::CPU_PERMITS,
+    cpu::cpu_permits,
     db::{self, Db, DbError, DbLock, DbOpenError, LockError},
     domain::{Domain, Writer},
     jobs,
@@ -156,7 +156,7 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
         db: db.clone(),
         domain,
         lobby,
-        cpu: Arc::new(Semaphore::new(CPU_PERMITS)),
+        cpu: Arc::new(Semaphore::new(cpu_permits())),
         conns: tiers.conns.clone(),
         sfu: sfu_handle,
         preauth: PreAuthBudget::new(
