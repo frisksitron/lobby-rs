@@ -1,5 +1,6 @@
 //! A Member's avatar with a ring while they speak, dimming while their Voice connects, and
-//! the presence badge. Idle has a crescent, Do Not Disturb a bar, and offline can show a ring.
+//! the presence dot: green when online, amber crescent when idle, red bar for Do Not Disturb,
+//! and grey when offline.
 
 use gpui_kit::{
     AnyElement, App, ElementId, Hsla, ImageSource, IntoElement, ParentElement as _, RenderOnce,
@@ -30,10 +31,10 @@ fn presence_badge_on(
 ) -> Option<AnyElement> {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    let (idle, dnd) = if known {
-        (idle_color(theme), theme.red)
+    let (online, idle, dnd) = if known {
+        (theme.success, idle_color(theme), theme.red)
     } else {
-        (muted, muted)
+        (muted, muted, muted)
     };
     let colours = crate::ui::contrast::colours(cx);
     let bar = if known {
@@ -51,7 +52,7 @@ fn presence_badge_on(
             .justify_center()
     };
     Some(match presence {
-        Presence::Online => return None,
+        Presence::Online => base().bg(online).into_any_element(),
         Presence::Idle => base()
             .bg(idle)
             .relative()
@@ -75,11 +76,7 @@ fn presence_badge_on(
                     .bg(bar),
             )
             .into_any_element(),
-        Presence::Offline => base()
-            .border(u(1.5))
-            .border_color(colours.offline_ring)
-            .bg(background)
-            .into_any_element(),
+        Presence::Offline => base().bg(colours.offline_ring).into_any_element(),
     })
 }
 
@@ -146,7 +143,6 @@ impl RenderOnce for MemberAvatar {
         let badge = self
             .state
             .presence
-            .filter(|p| *p != Presence::Offline)
             .and_then(|p| presence_badge_on(p, self.state.known, BADGE_SIZE, surface, cx));
         let size = AvatarSize::CompactRow;
         let outer = size.px();

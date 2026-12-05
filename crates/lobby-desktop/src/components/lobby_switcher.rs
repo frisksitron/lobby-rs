@@ -51,7 +51,9 @@ const MENU_WIDTH_NARROW: f32 = 264.;
 /// What a row leaves of the menu's width: the kit menu's 4 px padding and each item's 8 px, on
 /// both sides. The kit's item does not constrain its content, so the row says its width itself.
 const ROW_INSET: f32 = 2. * 4. + 2. * 8.;
-const CURRENT_ROW_REACH: f32 = 4.;
+/// Matches `PopupMenuItem`'s horizontal inner padding (`rems(0.5)` = 8 px) so the current
+/// Lobby's selection fill shares the exact bounds of the menu item's hover highlight.
+const CURRENT_ROW_REACH: f32 = 8.;
 const MORE_SIZE: f32 = 24.;
 const LOBBY_MENU_WIDTH: f32 = 184.;
 /// From a row's right edge to its Lobby menu's left edge: the rest of the kit menu (its item
@@ -485,7 +487,7 @@ fn lobby_row(
                         .left(u(-CURRENT_ROW_REACH))
                         .right(u(-CURRENT_ROW_REACH))
                         .rounded(u(crate::scale::CONTROL_RADIUS))
-                        .bg(theme.secondary_active),
+                        .bg(theme.foreground.opacity(0.06)),
                 )
             })
             .child(
@@ -515,6 +517,13 @@ fn lobby_row(
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
+                    .when(entry.current, |d| {
+                        d.child(
+                            ui::Icon::new(IconName::Check)
+                                .size(u(ICON_XS))
+                                .text_color(fg),
+                        )
+                    })
                     .when(!entry.current && entry.last_used, |d| {
                         d.debug_selector(move || format!("switcher-last-used-{ix}"))
                             .child(div().size(u(6.)).rounded_full().bg(muted))

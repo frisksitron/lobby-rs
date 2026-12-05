@@ -71,7 +71,7 @@ impl Default for Settings {
             noise_suppression: NoiseSuppression::default(),
             echo_cancellation: false,
             compressor: Compressor::default(),
-            share_quality: Quality::UpTo2160,
+            share_quality: Quality::UpTo1440,
         }
     }
 }
@@ -435,7 +435,7 @@ mod tests {
                     on: false,
                     amount: CompressorAmount::new(85),
                 },
-                share_quality: Quality::UpTo1440,
+                share_quality: Quality::UpTo1080,
             },
             ..Persisted::default()
         };

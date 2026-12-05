@@ -2,25 +2,28 @@
 //! it fits the small window. Everything here is for this computer. A change is written through
 //! `Lobbies` at once and the Shell applies it.
 
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window,
     assets::IconName,
-    base::{Scrollbar, ScrollbarAxis},
-    div,
+    base::{ElementExt as _, Scrollbar, ScrollbarAxis},
+    div, point,
+    prelude::FluentBuilder as _,
+    px,
 };
 use lobby_client::{
     UI_SCALE_MAX, UI_SCALE_MIN, copy,
     update::{Check, UpdateStatus},
 };
 
-use crate::scale::u;
+use crate::scale::{design_viewport, u};
 use crate::{
     components::{
-        BODY_LINE_HEIGHT, BODY_TEXT_SIZE, ICON_MD, PAGE_CONTROL_H, PERCENT_W, READOUT_GAP,
-        section_label,
+        BODY_LINE_HEIGHT, BODY_TEXT_SIZE, PAGE_CONTROL_H, PERCENT_W, READOUT_GAP, section_label,
     },
     kit::ActiveTheme as _,
     lobbies::Lobbies,
@@ -33,16 +36,20 @@ use crate::{
 
 /// The rows keep to a readable column on a wide window.
 const COLUMN_MAX_W: f32 = 520.;
-const HEADER_H: f32 = PAGE_CONTROL_H + 4.;
+/// Left navigation rail width when the window is wide enough for side-by-side layout.
+const NAV_W: f32 = 152.;
+/// Edge inset for the left navigation rail on wide windows.
+const NAV_INSET: f32 = 16.;
+/// Gap between the navigation rail and the centered content column's container.
+const NAV_GAP: f32 = 12.;
+/// Below this viewport width (including 480×400), section tabs sit in a compact top bar.
+const SIDE_NAV_FROM: f32 = 700.;
 const SECTION_TITLE_SIZE: f32 = 16.;
 const SECTION_TITLE_LINE: f32 = 22.;
 const CLOSE_TO_TRAY: &str = "Keep Lobby running in the tray when the window closes";
-/// The air left of the Back arrow in its square button, which the header takes back so the
-/// arrow, not its hover box, lines up with the section labels: (36 - 16) / 2.
-const BACK_INSET: f32 = (PAGE_CONTROL_H - ICON_MD) / 2.;
 /// Sections stand well apart, and each heading sits close to what it names.
-pub(crate) const SECTION_GAP: f32 = 32.;
-pub(crate) const HEADING_GAP: f32 = 12.;
+pub(crate) const SECTION_GAP: f32 = 56.;
+pub(crate) const HEADING_GAP: f32 = 14.;
 /// Groups inside a section stand apart by less, rows inside a group by less still.
 pub(crate) const GROUP_GAP: f32 = 24.;
 pub(crate) const LABEL_GAP: f32 = 8.;
@@ -52,6 +59,54 @@ const ROW_H: f32 = PAGE_CONTROL_H;
 /// What sits beside a row's label, and under it when they do not fit on one line.
 const ROW_SIDE_GAP: f32 = 12.;
 const ROW_WRAP_GAP: f32 = 6.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Voice,
+    Window,
+    Keys,
+    Updates,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 4] = [Self::Voice, Self::Window, Self::Keys, Self::Updates];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Voice => 0,
+            Self::Window => 1,
+            Self::Keys => 2,
+            Self::Updates => 3,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Voice => "settings-tab-voice",
+            Self::Window => "settings-tab-window",
+            Self::Keys => "settings-tab-keys",
+            Self::Updates => "settings-tab-updates",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Voice => "Voice",
+            Self::Window => "Window",
+            Self::Keys => "Keys",
+            Self::Updates => copy::UPDATES,
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Voice => IconName::Mic,
+            Self::Window => IconName::AppWindow,
+            Self::Keys => IconName::FolderOpen,
+            Self::Updates => IconName::RefreshCw,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsEvent {
@@ -75,6 +130,10 @@ pub struct SettingsView {
     _updates_seen: Option<Subscription>,
     /// The page's own: the overlay scrollbar reads where the body is scrolled to.
     scroll: ScrollHandle,
+    /// Section highlighted in the side navigation and jumped to on click.
+    active: SettingsSection,
+    /// Painted vertical positions of each section wrapper, used to scroll directly to a tab.
+    section_tops: Rc<RefCell<[Pixels; 4]>>,
     focus: FocusHandle,
 }
 
@@ -101,6 +160,8 @@ impl SettingsView {
             updates,
             _updates_seen,
             scroll: ScrollHandle::new(),
+            active: SettingsSection::Voice,
+            section_tops: Rc::new(RefCell::new([Pixels::ZERO; 4])),
             focus: cx.focus_handle(),
         }
     }
@@ -128,6 +189,14 @@ impl SettingsView {
             cx.stop_propagation();
             cx.emit(SettingsEvent::Close);
         }
+    }
+
+    fn jump_to(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.active = section;
+        let tops = self.section_tops.borrow();
+        let offset = (tops[section.index()] - tops[0]).max(Pixels::ZERO);
+        self.scroll.set_offset(point(px(0.), -offset)); // px: zero horizontal scroll offset
+        cx.notify();
     }
 
     /// What the updater is doing, in one line. Downloading, the title bar shows the progress too;
@@ -393,12 +462,163 @@ impl Render for SettingsView {
             self.voice =
                 Some(cx.new(|cx| VoiceSettingsView::new(lobbies, devices, session, window, cx)));
         }
+        let viewport_w = design_viewport(window).0;
+        let wide = viewport_w >= SIDE_NAV_FROM;
+        let theme = cx.theme();
+        let (border, fg, muted) = (theme.border, theme.foreground, theme.muted_foreground);
         let window_section = self.window_section(cx);
         let custom_section = self.custom_section(cx);
         let updates_section = self.updates_section(cx);
+        let nav_button = |id: &'static str, icon: IconName, label: &'static str| {
+            let inner = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(ui::Icon::new(icon).size(u(ui::ICON_SM)).flex_shrink_0())
+                .child(div().min_w_0().truncate().child(label));
+            ui::Button::new(id)
+                .debug_selector(move || id.into())
+                .accessibility_label(label)
+                .size(ui::Size::Bar)
+                .when(wide, |b| b.w_full().px_2p5())
+                .child(inner)
+        };
+        let back = nav_button("settings-back", IconName::ArrowLeft, "Back")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)));
+        let active = self.active;
+        let nav_items = SettingsSection::ALL.into_iter().map(|section| {
+            let selected = active == section;
+            nav_button(section.id(), section.icon(), section.label())
+                .selected(selected)
+                .text_color(if selected { fg } else { muted })
+                .on_click(cx.listener(move |this, _, _, cx| this.jump_to(section, cx)))
+        });
+        let section_box = |section: SettingsSection, content: gpui_kit::AnyElement| {
+            let tops = self.section_tops.clone();
+            let ix = section.index();
+            div()
+                .id(SharedString::from(format!("settings-section-{ix}")))
+                .on_prepaint(move |bounds, _, _| {
+                    tops.borrow_mut()[ix] = bounds.origin.y;
+                })
+                .child(content)
+        };
+        let voice_block = self
+            .voice
+            .clone()
+            .map(IntoElement::into_any_element)
+            .unwrap_or_else(|| div().into_any_element());
+        // Keep the navigation rail stuck beside the centered content column so resizing the
+        // window moves both together, clamping only once the rail reaches the left edge inset.
+        let content_left = ((viewport_w - COLUMN_MAX_W) / 2.).max(0.);
+        let nav_left = (content_left - NAV_W - NAV_GAP).max(NAV_INSET);
+        let rail_w = nav_left + NAV_W + NAV_GAP;
+        let right_balance = if wide {
+            (viewport_w - rail_w - COLUMN_MAX_W).clamp(0., rail_w)
+        } else {
+            0.
+        };
+        let body = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .child(
+                div()
+                    .id("settings-body")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        div().w_full().pr(u(right_balance)).child(
+                            column()
+                                .pt(u(if wide { 20. } else { 14. }))
+                                .pb(u(SECTION_GAP))
+                                .flex()
+                                .flex_col()
+                                .gap(u(SECTION_GAP))
+                                .child(section_box(SettingsSection::Voice, voice_block))
+                                .child(section_box(
+                                    SettingsSection::Window,
+                                    window_section.into_any_element(),
+                                ))
+                                .child(section_box(
+                                    SettingsSection::Keys,
+                                    custom_section.into_any_element(),
+                                ))
+                                .child(section_box(
+                                    SettingsSection::Updates,
+                                    updates_section.into_any_element(),
+                                )),
+                        ),
+                    )
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .right(u(2.))
+                    .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
+            );
+        let layout: gpui_kit::AnyElement = if wide {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .child(
+                    div()
+                        .id("settings-nav")
+                        .debug_selector(|| "settings-nav".into())
+                        .w(u(rail_w))
+                        .flex_shrink_0()
+                        .h_full()
+                        .pl(u(nav_left))
+                        .pr(u(NAV_GAP))
+                        .pt(u(16.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().pb_3().child(back))
+                        .children(nav_items)
+                        .test_support(),
+                )
+                .child(body)
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("settings-nav")
+                        .debug_selector(|| "settings-nav".into())
+                        .flex_shrink_0()
+                        .px(u(ui::PAGE_INSET))
+                        .py(u(8.))
+                        .border_b_1()
+                        .border_color(border.opacity(0.6))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(div().pr_2().child(back))
+                        .children(nav_items)
+                        .test_support(),
+                )
+                .child(body)
+                .into_any_element()
+        };
         let focus = self.focus.clone();
         div()
             .id("settings")
+            .test_support()
             .role(gpui_kit::Role::Region)
             .aria_label("Settings")
             .debug_selector(|| "settings".into())
@@ -414,54 +634,7 @@ impl Render for SettingsView {
             .flex_col()
             .text_size(u(BODY_TEXT_SIZE))
             .line_height(u(BODY_LINE_HEIGHT))
-            .text_color(cx.theme().foreground)
-            .child(
-                div().h(u(HEADER_H)).flex_shrink_0().child(
-                    column().h_full().flex().items_center().child(
-                        div().ml(u(-BACK_INSET)).flex_shrink_0().child(
-                            ui::Button::new("settings-back")
-                                .debug_selector(|| "settings-back".into())
-                                .size(ui::Size::Page)
-                                .icon(IconName::ArrowLeft)
-                                .accessibility_label("Back")
-                                .tooltip("Back")
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close))),
-                        ),
-                    ),
-                ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        div()
-                            .id("settings-body")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .child(
-                                column()
-                                    .pb(u(ui::PAGE_INSET))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(u(SECTION_GAP))
-                                    .children(self.voice.clone())
-                                    .child(window_section)
-                                    .child(custom_section)
-                                    .child(updates_section),
-                            )
-                            .test_support(),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .right(u(2.))
-                            .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
-                    ),
-            )
-            .test_support()
+            .text_color(fg)
+            .child(layout)
     }
 }

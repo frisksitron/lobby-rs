@@ -28,17 +28,17 @@ use image::{Frame as ImageFrame, RgbaImage};
 use lobby_client::{ScreenSource, SourceId, SourceKind, Thumbnail, copy};
 use lobby_protocol::{Quality, encoder::QUALITIES};
 
-use super::{page_select, section_label, truncated_text};
+use super::{IconDisc, page_select, section_label, truncated_text};
 use crate::kit::{
     ActiveTheme as _,
     searchable_list::{SearchableListItem, SearchableVec},
     select::SelectState,
 };
 use crate::scale::{design_viewport, u};
-use crate::ui::{self, Icon, Spinner};
+use crate::ui::{self, Spinner};
 
 /// The dialog's width in design pixels; the window's margins can make it narrower.
-pub const PICKER_W: f32 = 620.;
+pub const PICKER_W: f32 = 580.;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerModel {
@@ -257,23 +257,22 @@ fn entries<'a>(
 
 /// The tile is a control; its visible picture keeps at least the small corner tier.
 const THUMB_RADIUS: f32 = ui::filled_radius(crate::scale::CONTROL_RADIUS, ITEM_INSET);
-/// A tile's border is 1 px and clear until it has the focus, so the focus moves nothing.
-const TILE_PAD: f32 = 7.;
-/// A pickable tile's picture and name sit this far in from its edge, and so do the section labels,
-/// so everything in the list has one left edge.
+/// A tile's border is 1 px, so focus and hover tint it without shifting layout.
+const TILE_PAD: f32 = 6.;
+/// Keeps the thumbnail corner inset matched to the tile padding + hairline border.
 const ITEM_INSET: f32 = 8.;
 
 const TILE_GAP: f32 = 8.;
 /// The picture and the name in a tile.
 const TILE_INNER_GAP: f32 = 6.;
-const PREVIEW_ICON: f32 = 32.;
+const PREVIEW_DISC: f32 = 36.;
 /// A name's line. Fixed, so a blocked source's line, which clips to it, is as tall as the rest.
-const NAME_LINE_H: f32 = 20.;
-/// A label over its tiles, which stand a further 4 to 8 px in from their wash.
-const LABEL_GAP: f32 = 4.;
-const SECTION_GAP: f32 = 12.;
+const NAME_LINE_H: f32 = 18.;
+/// Gap between a section label and its grid of tiles.
+const LABEL_GAP: f32 = 6.;
+const SECTION_GAP: f32 = 14.;
 /// The narrowest a tile goes before the grid drops a column.
-const MIN_TILE_W: f32 = 176.;
+const MIN_TILE_W: f32 = 160.;
 /// A screen's picture is a whole desktop, which needs more room to read than a window's does.
 const SCREEN_MAX_COLUMNS: usize = 2;
 
@@ -281,8 +280,8 @@ const SCREEN_MAX_COLUMNS: usize = 2;
 /// thumbnail covers it when it arrives. `hook` names the picture, which exists only once it does.
 fn preview(hook: ElementId, image: Option<&Arc<RenderImage>>, kind: SourceKind, cx: &App) -> Div {
     let theme = cx.theme();
-    let glyph = theme.muted_foreground;
     div()
+        .relative()
         .rounded(u(THUMB_RADIUS))
         .overflow_hidden()
         .flex()
@@ -306,12 +305,16 @@ fn preview(hook: ElementId, image: Option<&Arc<RenderImage>>, kind: SourceKind, 
                     )
                     .test_support(),
             ),
-            None => d.child(
-                Icon::new(icon_for(kind))
-                    .size(u(PREVIEW_ICON))
-                    .text_color(glyph),
-            ),
+            None => d.child(IconDisc::new(icon_for(kind), PREVIEW_DISC)),
         })
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(u(THUMB_RADIUS))
+                .border_1()
+                .border_color(theme.border.opacity(0.45)),
+        )
 }
 
 /// The one line a source is named by, cut with an ellipsis (and the whole name in a tooltip) when
@@ -364,16 +367,23 @@ fn caption(ids: &Ids, e: &Entry, cx: &App) -> AnyElement {
 /// ringed on keyboard focus. A blocked source keeps its explanation legible.
 fn item(ids: &Ids, e: &Entry, on_pick: &Pick, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
-    let (hover, ring, press) = (theme.accent, theme.ring, theme.secondary_active);
+    let (rest, hover, ring, press, border) = (
+        theme.secondary.opacity(0.4),
+        theme.accent,
+        theme.ring,
+        theme.secondary_active,
+        theme.border.opacity(0.65),
+    );
     let base = div()
         .id((ids.item, e.n))
         .flex()
+        .bg(rest)
         .border_1()
-        .border_color(theme.transparent)
+        .border_color(border)
         .rounded(u(crate::scale::CONTROL_RADIUS))
         .p(u(TILE_PAD));
     if e.source.blocked {
-        return base;
+        return base.opacity(0.65);
     }
     let (pick, chosen) = (on_pick.clone(), e.source.clone());
     let (key_pick, key_chosen) = (on_pick.clone(), e.source.clone());
@@ -387,8 +397,8 @@ fn item(ids: &Ids, e: &Entry, on_pick: &Pick, cx: &App) -> Stateful<Div> {
             }
         })
         .focus_visible(move |s| s.bg(hover).border_color(ring))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
+        .cursor_default()
+        .hover(move |s| s.bg(hover).border_color(ring.opacity(0.7)))
         .active(move |s| s.bg(press))
         .on_click(move |_, window, cx| pick(&chosen, window, cx))
 }
@@ -439,26 +449,27 @@ fn section(label: &'static str, body: impl IntoElement, cx: &App) -> AnyElement 
         .flex()
         .flex_col()
         .gap(u(LABEL_GAP))
-        .child(section_label(label, cx).px(u(ITEM_INSET)))
+        .child(section_label(label, cx))
         .child(body)
         .into_any_element()
 }
 
-/// What the dialog keeps around its list besides the header: its own padding and the window's
-/// margins, and the lane the list leaves for its scrollbar.
+/// What the dialog keeps around its list besides the header and footer.
 const DIALOG_MARGIN: f32 = 16.;
-const DIALOG_PAD: f32 = 16.;
+const BODY_PAD_X: f32 = 16.;
+const BODY_PAD_Y: f32 = 14.;
+const HEADER_H: f32 = 44.;
+const FOOTER_H: f32 = 48.;
 const SCROLL_LANE: f32 = 8.;
 
 /// Tiles a row holds: as many as fit side by side in the dialog at the narrowest tile.
 fn columns(viewport_w: f32) -> usize {
-    let list_w = PICKER_W.min(viewport_w - DIALOG_MARGIN * 2.) - DIALOG_PAD * 2. - SCROLL_LANE;
+    let list_w = PICKER_W.min(viewport_w - DIALOG_MARGIN * 2.) - BODY_PAD_X * 2. - SCROLL_LANE;
     (((list_w + TILE_GAP) / (MIN_TILE_W + TILE_GAP)) as usize).max(1)
 }
 
-/// What the dialog's margins, its padding and the picker's header take from the window's height,
-/// besides the list.
-const LIST_CHROME: f32 = 160.;
+/// What the window margins, header, and footer take from the window's height besides the list.
+const LIST_CHROME: f32 = DIALOG_MARGIN * 2. + HEADER_H + FOOTER_H + 32.;
 
 const QUALITY_W: f32 = 104.;
 const QUALITY_MENU_W: f32 = 232.;
@@ -477,7 +488,13 @@ impl Render for PickerView {
             }
         });
         let theme = cx.theme();
-        let (muted, fg, danger) = (theme.muted_foreground, theme.foreground, theme.danger);
+        let (muted, fg, danger, border, footer_bg) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.danger,
+            theme.border,
+            theme.secondary.opacity(0.25),
+        );
         let mut body: Vec<AnyElement> = Vec::new();
         match &self.model {
             PickerModel::Loading => body.push(
@@ -540,43 +557,35 @@ impl Render for PickerView {
                 }
             }
         }
+        let show_hint = viewport_w >= 500.;
         div()
             .id("source-picker")
             .flex()
             .flex_col()
-            .gap_4()
             .child(
                 div()
+                    .h(u(HEADER_H))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .pl(u(ITEM_INSET))
-                    .pr(u(SCROLL_LANE))
+                    .px(u(BODY_PAD_X))
+                    .border_b_1()
+                    .border_color(border)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_lg()
+                            .text_sm()
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(fg)
                             .child("Share your screen"),
                     )
                     .child(
-                        div()
-                            .id("share-quality")
-                            .w(u(QUALITY_W))
-                            .flex_shrink_0()
-                            .child(
-                                page_select(&self.quality, "Quality", cx)
-                                    .menu_width(u(QUALITY_MENU_W)),
-                            )
-                            .test_support(),
-                    )
-                    .child(
                         ui::Button::new("picker-close")
                             .debug_selector(|| "picker-close".into())
-                            .size(ui::Size::Page)
+                            .size(ui::Size::Bar)
                             .icon(IconName::Close)
                             .accessibility_label("Close")
                             .tooltip("Close")
@@ -592,7 +601,9 @@ impl Render for PickerView {
                             .max_h(u(list_max))
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .pr(u(SCROLL_LANE))
+                            .pl(u(BODY_PAD_X))
+                            .pr(u(BODY_PAD_X - SCROLL_LANE))
+                            .py(u(BODY_PAD_Y))
                             .child(div().flex().flex_col().gap(u(SECTION_GAP)).children(body))
                             .test_support(),
                     )
@@ -602,6 +613,51 @@ impl Render for PickerView {
                             .inset_0()
                             .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
                     ),
+            )
+            .child(
+                div()
+                    .h(u(FOOTER_H))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px(u(BODY_PAD_X))
+                    .border_t_1()
+                    .border_color(border)
+                    .bg(footer_bg)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(muted)
+                                    .child("Quality"),
+                            )
+                            .child(
+                                div()
+                                    .id("share-quality")
+                                    .w(u(QUALITY_W))
+                                    .flex_shrink_0()
+                                    .child(
+                                        page_select(&self.quality, "Quality", cx)
+                                            .menu_width(u(QUALITY_MENU_W)),
+                                    )
+                                    .test_support(),
+                            ),
+                    )
+                    .when(show_hint, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child("Enter to share · Esc to close"),
+                        )
+                    }),
             )
             .test_support()
     }

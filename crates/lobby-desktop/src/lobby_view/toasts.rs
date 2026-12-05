@@ -1,10 +1,9 @@
-//! The toasts of notifications, in the Notification Center's one layout: the title in full, the
-//! detail on hover (an Ask to Join's email always), the actions under them, a click opening the
-//! Center.
+//! The toasts of notifications, in the Notification Center's one layout: the title, the
+//! detail, and the actions under them, with a click opening the Center.
 
 use gpui_kit::{
     AnyElement, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window, div,
+    Styled as _, TestSupportExt as _, WeakEntity, Window, div,
 };
 use lobby_client::{Issue, Severity, Source, copy};
 use lobby_protocol::AccessRequest;
@@ -206,7 +205,7 @@ struct ToastSpec {
 fn toast_body(
     spec: &ToastSpec,
     actions: Vec<ui::Button>,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut gpui_kit::App,
 ) -> AnyElement {
     let ToastSpec {
@@ -215,23 +214,14 @@ fn toast_body(
         ref title,
         ref detail,
     } = *spec;
-    // Hover is state, not a hover style: an element must not appear or vanish (`display`) in a
-    // style that only applies at paint time.
-    let hovered = window.use_keyed_state(
-        SharedString::from(format!("toast-hover-{code}")),
-        cx,
-        |_, _| false,
-    );
-    let expanded = *hovered.read(cx);
     let (lead, detail) = match who {
-        // Who asks is the point, so the email is always there, on one line.
         Who::Member(name) => (
             Lead::Member(name.clone()),
             Some(Detail::Line(detail.clone())),
         ),
         Who::Icon(severity, source) => (
             Lead::Icon(notification_icon(*severity, *source, cx)),
-            expanded.then(|| Detail::Wrapped(detail.clone())),
+            Some(Detail::Wrapped(detail.clone())),
         ),
     };
     let entry = actions.into_iter().fold(
@@ -242,14 +232,6 @@ fn toast_body(
     );
     div()
         .id(SharedString::from(format!("toast-{code}")))
-        .on_hover(move |over, _, cx| {
-            hovered.update(cx, |h, cx| {
-                if *h != *over {
-                    *h = *over;
-                    cx.notify();
-                }
-            });
-        })
         .w_full()
         .pb_1()
         .child(entry)

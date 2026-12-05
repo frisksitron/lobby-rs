@@ -741,7 +741,7 @@ pub const NOISE_SUPPRESSION: &str = "Reduce background noise";
 pub const ECHO_CANCELLATION: &str = "Cancel echo from speakers";
 pub const COMPRESSOR: &str = "Even out loud and quiet speech";
 /// It is the microphone's level in Windows, so it changes what every app hears.
-pub const MIC_GAIN: &str = "Mic volume, for every app";
+pub const MIC_GAIN: &str = "Mic volume";
 pub const MONITOR: &str = "Hear yourself";
 /// Under the meter while Monitor is on: speakers would feed the voice back.
 pub const MONITOR_HEADPHONES: &str = "Use headphones to avoid feedback.";

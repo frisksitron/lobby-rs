@@ -28,7 +28,7 @@ use lobby_protocol::{AccessRequestId, UnixMs};
 use crate::kit::ActiveTheme as _;
 use crate::scale::{design_viewport, u};
 use crate::ui::{
-    self, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, Icon,
+    self, Icon,
     motion::{Reveal, Side},
 };
 use crate::{
@@ -659,29 +659,31 @@ pub fn render_list(
     } else if rows.is_empty() {
         div()
             .id("notifications-empty")
-            .py_6()
+            .px(u(ENTRY_PAD))
+            .py(u(10.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(IconDisc::new(IconName::BellOff, LEAD_SIZE))
             .child(
-                Empty::new().p_0().gap_0().header(
-                    EmptyHeader::new()
-                        .media(
-                            EmptyMedia::new()
-                                .mb_0()
-                                .child(IconDisc::new(IconName::BellOff, 36.)),
-                        )
-                        .title(
-                            EmptyTitle::new()
-                                .font_weight(gpui_kit::FontWeight::NORMAL)
-                                .child("You're all caught up"),
-                        )
-                        .description(
-                            EmptyDescription::new()
-                                .text_xs()
-                                .line_height(relative(1.4))
-                                .child(
-                                    "Requests to join and anything that goes wrong show up here.",
-                                ),
-                        ),
-                ),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child("You're all caught up"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(relative(1.35))
+                            .text_color(theme.muted_foreground)
+                            .child("Requests to join and anything that goes wrong show up here."),
+                    ),
             )
             .into_any_element()
     } else {
@@ -769,6 +771,8 @@ pub fn render_list(
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .pl(u(4.))
+                .py(u(4.))
                 .pr_2()
                 .overflow_y_scroll()
                 .track_scroll(scroll)
