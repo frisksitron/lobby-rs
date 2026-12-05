@@ -19,6 +19,8 @@ use lobby_protocol::{
     Username, parse_seventv_reaction,
 };
 
+use super::super::emote_images::{SnippetPart, snippet_parts};
+
 pub const GROUP_WITHIN_MS: i64 = 5 * 60 * 1000;
 /// A group ends once a Message comes this long after its first, however steady the trickle: one
 /// time then stands for at most ten minutes, long enough for a burst and short enough to place
@@ -42,6 +44,42 @@ pub struct ReactionRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyRow {
+    pub id: MessageId,
+    pub author: SharedString,
+    pub deleted: bool,
+    pub snippet: Vec<SnippetPart>,
+}
+
+impl ReplyRow {
+    fn of(reply: &ReplyRef, emotes: &EmoteMap) -> Self {
+        let author: SharedString = reply
+            .author
+            .as_ref()
+            .map(|a| a.username.as_str())
+            .unwrap_or("Member")
+            .to_owned()
+            .into();
+        let snippet = if reply.deleted {
+            Vec::new()
+        } else {
+            let text = reply
+                .content
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Attachment");
+            snippet_parts(text, emotes)
+        };
+        Self {
+            id: reply.id,
+            author,
+            deleted: reply.deleted,
+            snippet,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageRow {
     pub key: SharedString,
     /// `None` while it is on its way.
@@ -62,7 +100,7 @@ pub struct MessageRow {
     pub edited: bool,
     pub deactivated: bool,
     pub attachments: Vec<Attachment>,
-    pub reply_to: Option<Box<ReplyRef>>,
+    pub reply_to: Option<Box<ReplyRow>>,
     pub reactions: Vec<ReactionRow>,
 }
 
@@ -178,7 +216,7 @@ struct RowItem<'a> {
     edited: bool,
     deactivated: bool,
     attachments: Vec<Attachment>,
-    reply_to: Option<Box<ReplyRef>>,
+    reply_to: Option<Box<ReplyRow>>,
     reactions: Vec<ReactionRow>,
 }
 
@@ -274,7 +312,10 @@ fn confirmed_item<'a>(
         edited: m.edited_at.is_some(),
         deactivated: m.author.deactivated,
         attachments: m.attachments.clone(),
-        reply_to: m.reply_to.clone(),
+        reply_to: m
+            .reply_to
+            .as_deref()
+            .map(|r| Box::new(ReplyRow::of(r, emotes))),
         reactions: m
             .reactions
             .iter()
@@ -353,7 +394,10 @@ fn push_pending_rows(
                 .iter()
                 .filter_map(|d| d.attachment().cloned())
                 .collect(),
-            reply_to: p.reply_to.clone().map(Box::new),
+            reply_to: p
+                .reply_to
+                .as_ref()
+                .map(|r| Box::new(ReplyRow::of(r, emotes))),
             reactions: Vec::new(),
         };
         push_row_item(rows, item, me, today, group);

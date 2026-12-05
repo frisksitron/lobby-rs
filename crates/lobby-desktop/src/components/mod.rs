@@ -82,8 +82,8 @@ pub use controls::{confirm_alert, page_select, step_input};
 pub use draft_strip::{DRAFT_STRIP_H, draft_strip};
 pub use emote_dialog::open_emote_manager;
 pub use emote_images::{
-    EmoteImages, EmotePictureOf, EmoteSlot, EmoteTexture, emote_box, emote_pictures,
-    synced_emote_img,
+    EmoteImages, EmotePictureOf, EmoteSlot, EmoteTexture, REPLY_EMOTE_HEIGHT, SnippetPart,
+    emote_box, emote_pictures, render_emote_snippet, snippet_parts, synced_emote_img,
 };
 pub use emote_menu::emote_menu;
 pub use emote_picker::{EmotePickAction, open_emote_picker};

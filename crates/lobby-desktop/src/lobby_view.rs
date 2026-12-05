@@ -744,14 +744,7 @@ impl LobbyView {
                     .state()
                     .and_then(|s| s.chat.get(&id))
                     .map(|m| {
-                        let snippet: String = m
-                            .content
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                            .chars()
-                            .take(120)
-                            .collect();
+                        let snippet = m.content.split_whitespace().collect::<Vec<_>>().join(" ");
                         (m.author.username.clone(), snippet)
                     });
                 if let Some((author, snippet)) = target {

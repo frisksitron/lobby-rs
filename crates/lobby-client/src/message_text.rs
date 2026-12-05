@@ -67,12 +67,88 @@ impl EmoteMap {
     pub fn get(&self, name: &str) -> Option<&EmoteEntry> {
         self.0.get(&name.to_lowercase())
     }
+
+    /// True if any emote in the map starts with `prefix` (case-insensitive).
+    pub fn has_prefix(&self, prefix: &str) -> bool {
+        let lower = prefix.to_lowercase();
+        self.0.keys().any(|k| k.starts_with(&lower))
+    }
 }
 
 /// A `:name:` emote token in plain text that [`EmoteMap`] resolves.
 pub(crate) struct EmoteMatch<'a> {
     pub range: Range<usize>,
     pub entry: &'a EmoteEntry,
+}
+
+/// One piece of plain text split around `:name:` emotes (used for single-line reply previews).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmoteSegment<'a> {
+    Text(&'a str),
+    Emote(&'a EmoteEntry),
+}
+
+/// Splits `text` into alternating plain-text slices and resolved `:name:` emotes, rendering at
+/// most `max_emotes` emotes. Truncated emote tokens at the end of a preview (`:peepoGigg…`) and
+/// emotes past `max_emotes` collapse to `"…"` instead of leaking raw `:name:` text.
+pub fn split_emotes<'a>(
+    text: &'a str,
+    emotes: &'a EmoteMap,
+    max_emotes: usize,
+) -> Vec<EmoteSegment<'a>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if emotes.is_empty() || max_emotes == 0 || !text.contains(':') {
+        return vec![EmoteSegment::Text(text)];
+    }
+    let mut parts = Vec::new();
+    let mut cursor = 0;
+    for (count, found) in emotes_in(text, emotes).enumerate() {
+        if count >= max_emotes {
+            let before = text[cursor..found.range.start].trim_end();
+            if !before.is_empty() {
+                parts.push(EmoteSegment::Text(before));
+            }
+            parts.push(EmoteSegment::Text("…"));
+            return parts;
+        }
+        if found.range.start > cursor {
+            parts.push(EmoteSegment::Text(&text[cursor..found.range.start]));
+        }
+        parts.push(EmoteSegment::Emote(found.entry));
+        cursor = found.range.end;
+    }
+    if cursor < text.len() {
+        let tail = &text[cursor..];
+        if let Some(clean) = strip_truncated_emote_tail(tail, emotes) {
+            if !clean.is_empty() {
+                parts.push(EmoteSegment::Text(clean));
+            }
+            parts.push(EmoteSegment::Text("…"));
+        } else {
+            parts.push(EmoteSegment::Text(tail));
+        }
+    }
+    parts
+}
+
+/// If `tail` ends with a snippet ellipsis right after an unclosed `:<prefix>` that begins an
+/// emote in `emotes`, returns the text before that partial token (trimmed of trailing spaces).
+fn strip_truncated_emote_tail<'a>(tail: &'a str, emotes: &EmoteMap) -> Option<&'a str> {
+    let before_dots = tail
+        .strip_suffix('…')
+        .or_else(|| tail.strip_suffix("..."))?;
+    let colon = before_dots.rfind(':')?;
+    let prefix = &before_dots[colon + 1..];
+    if !prefix.chars().all(is_name_char) {
+        return None;
+    }
+    if prefix.is_empty() || emotes.has_prefix(prefix) {
+        Some(before_dots[..colon].trim_end())
+    } else {
+        None
+    }
 }
 
 /// All `:name:` emote tokens in `value`, in order.
@@ -884,5 +960,26 @@ mod tests {
             assert_eq!(t.markdown.matches(EMOTE_SCHEME).count(), 0, "{none:?}");
             assert!(!t.is_emote_only(), "{none:?}");
         }
+
+        let parts = split_emotes("hi :catJAM: :catjam: :catJAM: bye", &emotes, 2);
+        assert_eq!(parts.len(), 5);
+        assert!(matches!(parts[0], EmoteSegment::Text("hi ")));
+        assert!(matches!(parts[1], EmoteSegment::Emote(_)));
+        assert!(matches!(parts[2], EmoteSegment::Text(" ")));
+        assert!(matches!(parts[3], EmoteSegment::Emote(_)));
+        assert!(matches!(parts[4], EmoteSegment::Text("…")));
+
+        let cut = split_emotes(":catJAM: :catJ…", &emotes, 16);
+        assert_eq!(cut.len(), 2);
+        assert!(matches!(cut[0], EmoteSegment::Emote(_)));
+        assert!(matches!(cut[1], EmoteSegment::Text("…")));
+
+        let cut_after_text = split_emotes("nice :catJ…", &emotes, 16);
+        assert_eq!(cut_after_text.len(), 2);
+        assert!(matches!(cut_after_text[0], EmoteSegment::Text("nice")));
+        assert!(matches!(cut_after_text[1], EmoteSegment::Text("…")));
+
+        let not_emote = split_emotes("meet at 10:30", &emotes, 16);
+        assert_eq!(not_emote, vec![EmoteSegment::Text("meet at 10:30")]);
     }
 }

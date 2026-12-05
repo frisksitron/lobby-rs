@@ -49,7 +49,9 @@ use super::{
     banner::{banner_rim, right_fade_banner},
     context_menu::{menu_frame, menu_item},
     emote_chip::EmoteChip,
-    emote_images::{EmoteSlot, emote_box, synced_emote_img},
+    emote_images::{
+        EmoteSlot, REPLY_EMOTE_HEIGHT, emote_box, render_emote_snippet, synced_emote_img,
+    },
     mention_chip::MentionChip,
     meta_room::MetaRoom,
 };
@@ -87,6 +89,8 @@ use super::tokens::{BODY_LINE_HEIGHT, BODY_TEXT_SIZE};
 /// Only a Message still on its way after this long gets a spinner; before that
 /// its colour says it, so a quick send never flickers.
 pub const SENDING_MARK_AFTER: Duration = Duration::from_secs(1);
+/// How long a jumped-to Message softly pulses so the eye finds it even when no scroll happened.
+const JUMP_HIGHLIGHT: Duration = Duration::from_millis(900);
 /// Load Older, Loading and Beginning share one height, so the feed never shifts.
 pub const HISTORY_ROW: f32 = 44.;
 /// The longest line of a Message.
@@ -188,6 +192,8 @@ pub struct Feed {
     /// When each Message that came in while the feed followed its end arrived, by row key, until
     /// its row has risen into place.
     arrivals: HashMap<SharedString, Instant>,
+    /// The Message jumped to from a reply quote or search result, while its highlight pulse fades.
+    highlighted: Option<(MessageId, Instant)>,
     /// The rows or the window changed: the blank row grows back while the feed follows the tail,
     /// then is trimmed to what the rows leave free.
     refill: bool,
@@ -229,6 +235,7 @@ impl Feed {
             seen_before,
             spacer: Rc::new(Cell::new(0.)),
             arrivals: HashMap::new(),
+            highlighted: None,
             refill: true,
             window_h: 0.,
             rem: 0.,
@@ -276,8 +283,23 @@ impl Feed {
         else {
             return false;
         };
-        self.scroller
-            .update(cx, |s, cx| s.scroll_to_item(ix + 1, cx));
+        let target = ix + 1;
+        let already_visible = {
+            let s = self.scroller.read(cx);
+            let top = s.logical_scroll_top();
+            // When at the bottom, every row at or below `top` is already visible. Calling
+            // `scroll_to_item` on one would drop tail-following for one frame and flash "Jump to
+            // latest" before layout clamps it back.
+            !s.is_scrolled_up()
+                && top.item_ix < s.item_count()
+                && (target > top.item_ix
+                    || (target == top.item_ix && top.offset_in_item <= gpui_kit::Pixels::ZERO))
+        };
+        if !already_visible {
+            self.scroller
+                .update(cx, |s, cx| s.scroll_to_item(target, cx));
+        }
+        self.highlighted = Some((id, cx.background_executor().now()));
         true
     }
 
@@ -676,7 +698,21 @@ impl Feed {
             })
             .collect();
         self.arrivals.retain(|key, _| rising.contains_key(key));
-        if !rising.is_empty() {
+        let highlight = self.highlighted.and_then(|(id, at)| {
+            if cx.reduce_motion() {
+                return None;
+            }
+            let elapsed = now.saturating_duration_since(at);
+            if elapsed >= JUMP_HIGHLIGHT {
+                return None;
+            }
+            let t = elapsed.as_secs_f32() / JUMP_HIGHLIGHT.as_secs_f32();
+            Some((id, 1. - motion::ease_out(t)))
+        });
+        if highlight.is_none() {
+            self.highlighted = None;
+        }
+        if !rising.is_empty() || highlight.is_some() {
             window.request_animation_frame();
         }
         // The room above and below is in the first and last rows, not the list's padding: the
@@ -693,6 +729,15 @@ impl Feed {
                     let row = div()
                         .pl(u(column.visible_inset() - ROW_INSET))
                         .pr(u(scrollbar_lane(column)))
+                        .when_some(
+                            highlight.filter(|(hid, _)| {
+                                rows[ix].as_message().is_some_and(|m| m.id == Some(*hid))
+                            }),
+                            |d, (_, strength)| {
+                                d.rounded(u(BUBBLE_RADIUS))
+                                    .bg(cx.theme().primary.opacity(0.14 * strength))
+                            },
+                        )
                         .child(row);
                     if ix + 1 == rows.len() {
                         row.pb(u(column.foot_room())).into_any_element()
@@ -1165,21 +1210,16 @@ fn message_row(
                 .child("Original message was deleted")
                 .into_any_element()
         } else {
-            let who = reply
-                .author
-                .as_ref()
-                .map(|a| a.username.as_str())
-                .unwrap_or("Member")
-                .to_owned();
-            let snippet = reply
-                .content
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Attachment")
-                .to_owned();
+            let snippet = render_emote_snippet(
+                &reply.snippet,
+                cards.emotes.as_ref(),
+                REPLY_EMOTE_HEIGHT,
+                quote_fg,
+                cx,
+            );
             div()
                 .flex()
-                .items_baseline()
+                .items_center()
                 .gap(u(6.))
                 .min_w_0()
                 .child(
@@ -1188,17 +1228,9 @@ fn message_row(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg)
-                        .child(who),
+                        .child(reply.author.clone()),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .text_xs()
-                        .text_color(quote_fg)
-                        .truncate()
-                        .child(snippet),
-                )
+                .child(snippet)
                 .into_any_element()
         };
         div()

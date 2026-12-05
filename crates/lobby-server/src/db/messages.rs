@@ -503,8 +503,30 @@ fn truncate_snippet(text: &str, max_chars: usize) -> String {
     let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = single_line.chars();
     let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
+    let rest: &str = chars.as_str();
+    if rest.is_empty() {
+        return head;
+    }
+    let clean = trim_split_emote(&head, rest);
+    format!("{clean}…")
+}
+
+/// If a character cap landed inside a `:name:` emote token, backs up to before the opening `:` so
+/// reply previews never show a half-cut `:peepoGigg…`.
+fn trim_split_emote<'a>(head: &'a str, rest: &str) -> &'a str {
+    let is_emote_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let Some(colon) = head.rfind(':') else {
+        return head;
+    };
+    let head_tail = &head[colon + 1..];
+    if !head_tail.chars().all(is_emote_char) {
+        return head;
+    }
+    let rest_len = rest.find(|c| !is_emote_char(c)).unwrap_or(rest.len());
+    let closes_emote =
+        rest.as_bytes().get(rest_len) == Some(&b':') && (!head_tail.is_empty() || rest_len > 0);
+    if closes_emote {
+        head[..colon].trim_end()
     } else {
         head
     }

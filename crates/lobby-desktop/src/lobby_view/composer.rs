@@ -37,10 +37,10 @@ use crate::ui::Surface;
 use crate::{
     components::{
         BODY_TEXT_SIZE, BORDER, COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, EmoteImages,
-        EmotePictureOf, EmoteSlot, FormatBar, MediaImages, composer_key,
+        EmotePictureOf, EmoteSlot, FormatBar, MediaImages, REPLY_EMOTE_HEIGHT, composer_key,
         context_menu::{menu_frame, menu_item},
         draft_strip, emote_box, emote_menu, emote_pictures, mention_chip, mention_menu,
-        synced_emote_img,
+        render_emote_snippet, snippet_parts, synced_emote_img,
     },
     kit::{
         ActiveTheme as _,
@@ -1322,8 +1322,14 @@ impl Render for ComposerView {
             .focus_handle(cx)
             .contains_focused(window, cx);
         let theme = cx.theme();
-        let (ring, muted) = (theme.ring, theme.muted_foreground);
+        let (ring, muted, fg, accent) = (
+            theme.ring,
+            theme.muted_foreground,
+            theme.foreground,
+            theme.primary,
+        );
         let corners = Corners::all(crate::scale::CONTROL_RADIUS);
+        let pad = COMPOSER_KEY_INSET - BORDER / window_scale(window);
         // The attachments waiting to go are not part of the edit: they show again after it.
         let hint = if self.editing.is_some() {
             Some(
@@ -1341,46 +1347,69 @@ impl Render for ComposerView {
         } else {
             self.replying.as_ref().map(|r| {
                 let snippet = if r.snippet.trim().is_empty() {
-                    "Attachment".to_owned()
+                    "Attachment"
                 } else {
-                    r.snippet.clone()
+                    r.snippet.as_str()
                 };
+                let emote_map = self
+                    .session
+                    .read(cx)
+                    .state()
+                    .map(|s| lobby_client::message_text::EmoteMap::of(s.emotes.values()))
+                    .unwrap_or_default();
+                let parts = snippet_parts(snippet, &emote_map);
+                let emotes = emote_pictures(self.emotes.clone());
+                let preview =
+                    render_emote_snippet(&parts, Some(&emotes), REPLY_EMOTE_HEIGHT, muted, cx);
+                let radius = ui::nested_radius(crate::scale::CONTROL_RADIUS, COMPOSER_KEY_INSET);
                 div()
-                    .id("composer-replying")
-                    .debug_selector(|| "composer-replying".into())
-                    .pt(u(6.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(u(8.))
-                    .min_w_0()
+                    .pt(u(pad))
+                    .w_full()
                     .child(
                         div()
+                            .id("composer-replying")
+                            .debug_selector(|| "composer-replying".into())
+                            .pl(u(8.))
+                            .pr(u(4.))
+                            .py(u(3.))
+                            .rounded(u(radius))
+                            .border_l_2()
+                            .border_color(accent)
+                            .bg(fg.opacity(0.05))
                             .flex()
-                            .items_baseline()
-                            .gap(u(6.))
+                            .items_center()
+                            .justify_between()
+                            .gap(u(8.))
                             .min_w_0()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(muted)
+                            .w_full()
                             .child(
                                 div()
-                                    .flex_shrink_0()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(format!("Replying to {}", r.author)),
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(6.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(fg)
+                                            .child(r.author.clone()),
+                                    )
+                                    .child(preview),
                             )
-                            .child(div().min_w_0().flex_1().truncate().child(snippet)),
+                            .child(
+                                ui::Button::new("composer-reply-cancel")
+                                    .debug_selector(|| "composer-reply-cancel".into())
+                                    .size(ui::Size::Bar)
+                                    .icon(IconName::X)
+                                    .accessibility_label("Cancel reply")
+                                    .tooltip("Cancel reply (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_reply(cx))),
+                            )
+                            .test_support(),
                     )
-                    .child(
-                        ui::Button::new("composer-reply-cancel")
-                            .debug_selector(|| "composer-reply-cancel".into())
-                            .size(ui::Size::Bar)
-                            .icon(IconName::X)
-                            .accessibility_label("Cancel reply")
-                            .tooltip("Cancel reply (Esc)")
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_reply(cx))),
-                    )
-                    .test_support()
                     .into_any_element()
             })
         };
@@ -1393,7 +1422,6 @@ impl Render for ComposerView {
             });
             draft_strip(&drafts, &self.images, retry, remove, window, cx)
         });
-        let pad = COMPOSER_KEY_INSET - BORDER / window_scale(window);
         let controls = self.controls(&value, pad, cx);
         let mention_offer = self.mention_offer(cx);
         self.mention_open = mention_offer.is_some();

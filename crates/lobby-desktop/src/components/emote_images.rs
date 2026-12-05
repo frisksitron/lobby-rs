@@ -12,17 +12,29 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Context, Corners, Entity, EntityId, Global, IntoElement, ObjectFit, RenderImage,
-    Styled as _, Task, Window, canvas,
+    AnyElement, App, Context, Corners, Entity, EntityId, Global, Hsla, IntoElement, ObjectFit,
+    ParentElement as _, RenderImage, SharedString, Styled as _, Task, Window, canvas, div,
 };
 use image::{Delay, Frame, RgbaImage};
-use lobby_client::{DecodedEmote, EmoteCache, EmoteCacheError, Lru};
+use lobby_client::{
+    DecodedEmote, EmoteCache, EmoteCacheError, Lru,
+    message_text::{EmoteMap, EmoteSegment, split_emotes},
+};
 use lobby_protocol::SevenTvId;
+
+use crate::kit::ActiveTheme as _;
+use crate::scale::u;
+use crate::ui;
 
 /// Decoded emote frames in GPU memory (animated emotes hold multiple frames).
 const EMOTE_DECODED_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 /// Minimum coalesced wake-up interval (~60 FPS ceiling even if many emotes are offset in phase).
 const MIN_TICK_MS: u64 = 16;
+/// Max emotes expanded inside a single-line reply preview snippet.
+const SNIPPET_EMOTES_MAX: usize = 16;
+/// Height in design pixels of emotes rendered inside single-line reply previews.
+pub const REPLY_EMOTE_HEIGHT: f32 = 16.;
+const SNIPPET_PLACEHOLDER_RADIUS: f32 = ui::nested_radius(crate::scale::CONTROL_RADIUS, 3.);
 
 /// One decoded 7TV emote ready for GPU rendering, with precomputed cumulative frame timings so
 /// synced frame lookup is O(log F) with zero allocations.
@@ -80,6 +92,123 @@ pub fn emote_box(width: u16, height: u16, target_h: f32) -> (f32, f32) {
     let h = f32::from(height.max(1));
     let scaled_w = (target_h * (w / h)).clamp(target_h * 0.5, target_h * 3.0);
     (scaled_w.round(), target_h)
+}
+
+/// One piece of a single-line reply preview snippet, pre-resolved against the Lobby's emotes so
+/// feed animation ticks never re-parse reply text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnippetPart {
+    Text(SharedString),
+    Emote {
+        id: SevenTvId,
+        name: SharedString,
+        width: u16,
+        height: u16,
+    },
+}
+
+/// Collapses newlines in `text` to spaces and resolves `:name:` tokens against `emotes`.
+pub fn snippet_parts(text: &str, emotes: &EmoteMap) -> Vec<SnippetPart> {
+    let single_line: String = text
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    split_emotes(&single_line, emotes, SNIPPET_EMOTES_MAX)
+        .into_iter()
+        .map(|seg| match seg {
+            EmoteSegment::Text(s) => SnippetPart::Text(SharedString::from(s.to_owned())),
+            EmoteSegment::Emote(e) => SnippetPart::Emote {
+                id: e.id.clone(),
+                name: SharedString::from(format!(":{}:", e.name)),
+                width: e.width,
+                height: e.height,
+            },
+        })
+        .collect()
+}
+
+/// Renders a single-line preview snippet (reply quote or composer reply bar) with live synced
+/// 7TV emotes, falling back to standard truncated text when the snippet contains no emotes.
+pub fn render_emote_snippet(
+    parts: &[SnippetPart],
+    emotes: Option<&EmotePictureOf>,
+    height: f32,
+    text_color: Hsla,
+    cx: &mut App,
+) -> AnyElement {
+    let has_emote = parts.iter().any(|p| matches!(p, SnippetPart::Emote { .. }));
+    if !has_emote {
+        let plain = match parts {
+            [] => SharedString::default(),
+            [SnippetPart::Text(s)] => s.clone(),
+            many => {
+                let mut combined = String::new();
+                for part in many {
+                    if let SnippetPart::Text(s) = part {
+                        combined.push_str(s);
+                    }
+                }
+                SharedString::from(combined)
+            }
+        };
+        return div()
+            .min_w_0()
+            .flex_1()
+            .text_xs()
+            .text_color(text_color)
+            .truncate()
+            .child(plain)
+            .into_any_element();
+    }
+    let placeholder = cx.theme().secondary.opacity(0.45);
+    let mut row = div()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_xs()
+        .text_color(text_color);
+    for part in parts {
+        match part {
+            SnippetPart::Text(s) => {
+                row = row.child(div().whitespace_nowrap().child(s.clone()));
+            }
+            SnippetPart::Emote {
+                id,
+                name,
+                width,
+                height: ih,
+            } => {
+                let (w, h) = emote_box(*width, *ih, height);
+                let cell = match emotes.map(|load| load(id, cx)) {
+                    Some(EmoteSlot::Ready(texture)) => div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(u(w))
+                        .h(u(h))
+                        .mx(u(1.))
+                        .child(synced_emote_img(texture)),
+                    Some(EmoteSlot::Loading) => div()
+                        .flex_shrink_0()
+                        .w(u(w))
+                        .h(u(h))
+                        .mx(u(1.))
+                        .rounded(u(SNIPPET_PLACEHOLDER_RADIUS))
+                        .bg(placeholder),
+                    Some(EmoteSlot::Failed) | None => div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .child(name.clone()),
+                };
+                row = row.child(cell);
+            }
+        }
+    }
+    row.into_any_element()
 }
 
 fn animation_epoch() -> Instant {
