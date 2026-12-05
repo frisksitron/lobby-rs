@@ -99,6 +99,27 @@ impl LobbyView {
         shown.view.update(cx, |v, _| v.set_ink(layer));
     }
 
+    pub(super) fn cached_ink_authors(
+        &self,
+        state: &LobbyState,
+    ) -> crate::components::ink::InkAuthors {
+        let members_ptr = state.members.downgrade();
+        let mut cache = self.ink_authors_cache.borrow_mut();
+        if let Some((cached_ptr, cached_authors)) = cache.as_ref()
+            && cached_ptr.ptr_eq(&members_ptr)
+        {
+            return cached_authors.clone();
+        }
+        let built = ink_authors(
+            state
+                .members
+                .iter()
+                .map(|(id, m)| (id, m.username.as_str())),
+        );
+        *cache = Some((members_ptr, built.clone()));
+        built
+    }
+
     fn ink_layer(&self, shown: &Shown, cx: &Context<Self>) -> Option<InkLayer> {
         let state = self.session.read(cx).state()?;
         let whose = shown.whose(state)?;
@@ -113,12 +134,7 @@ impl LobbyView {
             board: (home == InkHome::Canvas)
                 .then(|| state.ink.get(&share.share_id).cloned())
                 .flatten(),
-            authors: ink_authors(
-                state
-                    .members
-                    .iter()
-                    .map(|(id, m)| (id, m.username.as_str())),
-            ),
+            authors: self.cached_ink_authors(state),
             me: state.me.clone(),
             pen,
             at: None,

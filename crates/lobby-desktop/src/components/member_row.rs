@@ -1,15 +1,15 @@
 //! One Member's row in the member list. The name starts at the same place as marks come and go.
 //! A right-click opens their Member Card at the pointer.
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    AnyElement, App, ElementId, FontWeight, Hsla, ImageSource, InteractiveElement as _,
+    AnyElement, App, Bounds, ElementId, FontWeight, Hsla, ImageSource, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     assets::IconName,
-    base::{Transition, transition},
-    div,
+    base::{ElementExt as _, Transition, transition},
+    div, point,
     prelude::FluentBuilder as _,
 };
 use lobby_protocol::{BlobId, Presence, UserId, VoiceState};
@@ -111,7 +111,7 @@ pub struct MemberRowActions {
     pub stop_watching: Callback<()>,
 }
 
-fn row_button(id: &'static str, radius: f32) -> ui::Button {
+fn row_button(id: impl Into<ElementId>, radius: f32) -> ui::Button {
     ui::Button::new(id)
         .rounded(u(radius))
         .w_full()
@@ -296,13 +296,22 @@ impl RenderOnce for MemberRow {
             }
         });
         let name_id = SharedString::from(format!("name-{key}"));
+        let has_tile = tile.is_some();
+        let trailing_pad = if self.beside_page || has_tile {
+            MEMBER_TRAILING_INSET - ui::SURFACE_PAD
+        } else {
+            COMPACT_ROW_PAD
+        };
+        let tile_spacer = has_tile.then(|| div().w(u(ui::BAR_CONTROL_H)).flex_shrink_0());
+        let status_width = (usize::from(deafened.is_some()) + usize::from(mic.is_some())) as f32
+            * (ICON_MD + MARK_GAP);
         let content = div()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
             .px(u(COMPACT_ROW_PAD))
-            .when(self.beside_page || tile.is_some(), |d| {
+            .when(self.beside_page || has_tile, |d| {
                 d.pr(u(MEMBER_TRAILING_INSET - ui::SURFACE_PAD))
             })
             .child(
@@ -338,7 +347,7 @@ impl RenderOnce for MemberRow {
                         move || format!("member-name-{name}")
                     })),
             )
-            .when(tile.is_some() || has_status, |d| {
+            .when(has_tile || has_status, |d| {
                 d.child(
                     div()
                         .flex()
@@ -346,29 +355,62 @@ impl RenderOnce for MemberRow {
                         .items_center()
                         .gap(u(MARK_GAP))
                         .ml(u(MARK_GAP))
-                        .children(tile)
+                        .children(tile_spacer)
                         .children(deafened)
                         .children(mic),
                 )
             });
+        // WatchTile sits as a sibling of the row button (never nested inside it) so ARIA roles
+        // stay valid and keyboard activation of Watch never opens the Member Card.
+        let tile_overlay = tile.map(|tile| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(u(trailing_pad + status_width))
+                .flex()
+                .items_center()
+                .child(tile)
+        });
         let name = row.name.clone();
-        let trigger = row_button("row", self.radius)
-            .tab_stop(!row.is_me)
-            .accessibility_label(if row.is_me {
-                format!("{name} (you)")
-            } else {
-                name.to_string()
-            })
-            .when(self.open, |b| b.bg(fg.opacity(0.09)))
-            .selected(self.open)
-            .child(content);
         let id = row.id.clone();
+        let drawn = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let trigger = row_button(
+            SharedString::from(format!("member-row-btn-{key}")),
+            self.radius,
+        )
+        .accessibility_label(if row.is_me {
+            format!("{name} (you)")
+        } else {
+            name.to_string()
+        })
+        .when(self.open, |b| b.bg(fg.opacity(0.09)))
+        .selected(self.open)
+        .when_some(self.actions.as_ref(), |b, actions| {
+            let open = actions.open.clone();
+            let id = id.clone();
+            let drawn = drawn.clone();
+            b.on_click(move |ev, window, cx| {
+                let at = if ev.is_keyboard() {
+                    let b = drawn.get();
+                    point(b.right(), b.center().y)
+                } else {
+                    ev.position()
+                };
+                open((id.clone(), at), window, cx);
+            })
+        })
+        .child(content);
+        let prepaint_bounds = drawn.clone();
         div()
             .id(SharedString::from(format!("member-{name}")))
             .debug_selector(move || format!("member-row-{name}"))
+            .relative()
             .w_full()
             .flex_shrink_0()
+            .on_prepaint(move |bounds, _, _| prepaint_bounds.set(bounds))
             .child(trigger)
+            .children(tile_overlay)
             .when_some(self.actions, |d, actions| {
                 d.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                     (actions.open)((id.clone(), ev.position), window, cx)

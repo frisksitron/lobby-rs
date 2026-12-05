@@ -170,27 +170,70 @@ const INK_WIDTH_MAX: f32 = 7.;
 const INK_RIM: f32 = 1.;
 const RIM_ALPHA: f32 = 0.45;
 
-fn paint_stroke(stroke: &InkStroke, bounds: Bounds<Pixels>, window: &mut Window) {
+fn build_stroke_paths(stroke: &InkStroke, bounds: Bounds<Pixels>) -> (Vec<Path>, Vec<Path>) {
     let width = (f32::from(bounds.size.width) * INK_WIDTH).clamp(INK_WIDTH_MIN, INK_WIDTH_MAX);
+    let rim_width = width + 2. * INK_RIM;
     let at = |p: &Point<f32>| {
         point(
             bounds.origin.x + bounds.size.width * p.x,
             bounds.origin.y + bounds.size.height * p.y,
         )
     };
+    let mut rim = Vec::with_capacity(stroke.runs.len());
+    let mut fill = Vec::with_capacity(stroke.runs.len());
+    let mut points = Vec::new();
+    for run in &stroke.runs {
+        points.clear();
+        points.extend(run.iter().map(at));
+        if let Some(path) = ink_path(&points, rim_width) {
+            rim.push(path);
+        }
+        if let Some(path) = ink_path(&points, width) {
+            fill.push(path);
+        }
+    }
+    (rim, fill)
+}
+
+fn paint_stroke(
+    stroke: &InkStroke,
+    bounds: Bounds<Pixels>,
+    cache: &mut HashMap<StrokeKey, CachedPaths>,
+    window: &mut Window,
+) {
+    let entry = cache.entry(stroke.key.clone());
+    let cached = match entry {
+        std::collections::hash_map::Entry::Occupied(mut o) => {
+            if o.get().bounds != bounds || o.get().runs != stroke.runs {
+                let (rim, fill) = build_stroke_paths(stroke, bounds);
+                o.insert(CachedPaths {
+                    bounds,
+                    runs: stroke.runs.clone(),
+                    rim,
+                    fill,
+                });
+            }
+            o.into_mut()
+        }
+        std::collections::hash_map::Entry::Vacant(v) => {
+            let (rim, fill) = build_stroke_paths(stroke, bounds);
+            v.insert(CachedPaths {
+                bounds,
+                runs: stroke.runs.clone(),
+                rim,
+                fill,
+            })
+        }
+    };
     // The rim shows through the fading colour, so it fades faster: else the line darkens as it
     // goes instead of fading.
-    let rim = hsla(0., 0., 0., RIM_ALPHA * stroke.opacity * stroke.opacity);
-    for (w, color) in [
-        (width + 2. * INK_RIM, rim),
-        (width, stroke.color.opacity(stroke.opacity)),
-    ] {
-        for run in &stroke.runs {
-            let points: Vec<Point<Pixels>> = run.iter().map(at).collect();
-            if let Some(path) = ink_path(&points, w) {
-                window.paint_path(path, color);
-            }
-        }
+    let rim_color = hsla(0., 0., 0., RIM_ALPHA * stroke.opacity * stroke.opacity);
+    let fill_color = stroke.color.opacity(stroke.opacity);
+    for path in &cached.rim {
+        window.paint_path(path.clone(), rim_color);
+    }
+    for path in &cached.fill {
+        window.paint_path(path.clone(), fill_color);
     }
 }
 
@@ -251,9 +294,20 @@ fn ink_path(points: &[Point<Pixels>], width: f32) -> Option<Path> {
     path.build().ok()
 }
 
-/// Where the name tags on one canvas hang, kept from frame to frame so a tag holds its side.
+/// Per-canvas state kept across frames: where name tags hang, and tessellated stroke paths so
+/// fading strokes do not re-tessellate on every animation frame.
 #[derive(Clone, Default)]
-pub struct InkTags(Rc<RefCell<HashMap<StrokeKey, Tag>>>);
+pub struct InkTags {
+    tags: Rc<RefCell<HashMap<StrokeKey, Tag>>>,
+    paths: Rc<RefCell<HashMap<StrokeKey, CachedPaths>>>,
+}
+
+struct CachedPaths {
+    bounds: Bounds<Pixels>,
+    runs: Vec<Vec<Point<f32>>>,
+    rim: Vec<Path>,
+    fill: Vec<Path>,
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Tag {
@@ -284,7 +338,7 @@ fn name_tag(
         .collect();
     let tip = *run.last()?;
     let (at, shown) = {
-        let mut all = tags.0.borrow_mut();
+        let mut all = tags.tags.borrow_mut();
         let tag = all.entry(stroke.key.clone()).or_default();
         let leant = lean(tag.lean, heading(&run), tip, (w, h));
         if leant != tag.lean {
@@ -306,7 +360,7 @@ fn name_tag(
     let (tags, key) = (tags.clone(), stroke.key.clone());
     let measure = canvas(
         move |bounds, _, _| {
-            if let Some(tag) = tags.0.borrow_mut().get_mut(&key) {
+            if let Some(tag) = tags.tags.borrow_mut().get_mut(&key) {
                 tag.size = Some(bounds.size);
             }
         },
@@ -423,9 +477,13 @@ pub fn ink_canvas(
     tags: &InkTags,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    tags.0
+    tags.tags
         .borrow_mut()
         .retain(|key, _| strokes.iter().any(|s| s.tagged && &s.key == key));
+    tags.paths
+        .borrow_mut()
+        .retain(|key, _| strokes.iter().any(|s| &s.key == key));
+    let paths_cache = tags.paths.clone();
     let mut hidden = false;
     let tags: Vec<_> = strokes
         .iter()
@@ -449,8 +507,9 @@ pub fn ink_canvas(
             drawing.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
         },
         move |bounds, hitbox: Option<Hitbox>, window, _| {
+            let mut cache = paths_cache.borrow_mut();
             for stroke in &strokes {
-                paint_stroke(stroke, bounds, window);
+                paint_stroke(stroke, bounds, &mut cache, window);
             }
             if let (Some(pen), Some(hitbox)) = (pen, hitbox) {
                 listen(pen, pressing, bounds, hitbox, window);

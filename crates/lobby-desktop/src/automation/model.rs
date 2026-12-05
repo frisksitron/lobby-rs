@@ -258,7 +258,7 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
         .feed
         .rows()
         .iter()
-        .filter_map(FeedRow::as_message)
+        .filter_map(|r| r.as_message())
         .map(|m| {
             json!({"author": m.author.as_ref(), "text": m.text.as_ref(), "pending": m.pending.is_some()})
         })
@@ -501,7 +501,7 @@ fn chat(v: &LobbyView, state: &lobby_client::LobbyState, cx: &App) -> Value {
     let rows: Vec<Value> = feed
         .rows()
         .iter()
-        .map(|r| match r {
+        .map(|r| match r.as_ref() {
             FeedRow::History => json!({"kind": "history"}),
             FeedRow::Day { label, .. } => json!({"kind": "day", "label": label.as_ref()}),
             FeedRow::New => json!({"kind": "new"}),

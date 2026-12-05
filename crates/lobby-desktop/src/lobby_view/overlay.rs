@@ -12,7 +12,7 @@ use super::{
 use crate::{
     components::{
         Whose,
-        ink::{InkLayer, ink_authors},
+        ink::InkLayer,
         ink_overlay::{InkOverlay, InkSpot, OverlayPane, PaneAt},
     },
     host::OverlayTarget,
@@ -155,12 +155,7 @@ impl LobbyView {
         let capture = self.capture(state);
         let layer = |share: lobby_protocol::ScreenShare| InkLayer {
             board: state.ink.get(&share.share_id).cloned(),
-            authors: ink_authors(
-                state
-                    .members
-                    .iter()
-                    .map(|(id, m)| (id, m.username.as_str())),
-            ),
+            authors: self.cached_ink_authors(state),
             me: state.me.clone(),
             pen: None,
             at: None,

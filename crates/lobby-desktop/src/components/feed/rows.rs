@@ -2,17 +2,19 @@
 //! day dividers and the New divider. The scroller view diffs them frame to frame.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ops::{Bound, Range},
+    rc::Rc,
+    sync::{Arc, Weak},
 };
 
 use chrono::NaiveDate;
 use gpui_kit::SharedString;
 use lobby_client::{
-    LobbyState, Older, Phase, day_label, full_time, local_day, local_time,
+    LobbyState, Older, Phase, day_label, local_stamp,
     message_text::{MentionNames, MessageText},
 };
-use lobby_protocol::{Attachment, BlobId, MessageId, UnixMs, UserId, Username};
+use lobby_protocol::{Attachment, BlobId, Member, Message, MessageId, UnixMs, UserId, Username};
 
 pub const GROUP_WITHIN_MS: i64 = 5 * 60 * 1000;
 /// A group ends once a Message comes this long after its first, however steady the trickle: one
@@ -99,15 +101,16 @@ impl Converted {
         if inline_meta {
             markdown.push_str(super::super::meta_room::MARKER);
         }
+        let (day, time, full_time) = local_stamp(at);
         Self {
             key,
             mentions_me: mentioned.is_some_and(|me| text.mentions(me)),
             markdown: markdown.into(),
             inline_meta,
             text: text.plain.into(),
-            day: local_day(at),
-            time: local_time(at).into(),
-            full_time: full_time(at).into(),
+            day,
+            time: time.into(),
+            full_time: full_time.into(),
         }
     }
 }
@@ -115,58 +118,152 @@ impl Converted {
 /// Each Message's [`Converted`], by its id and when it was last edited.
 pub(super) type Conversions = HashMap<(MessageId, Option<UnixMs>), Converted>;
 
-pub fn feed_rows(state: &LobbyState, today: NaiveDate, cache: &mut Conversions) -> Vec<FeedRow> {
-    struct Item<'a> {
-        id: Option<MessageId>,
-        author_id: Option<&'a UserId>,
-        author: SharedString,
-        avatar: Option<BlobId>,
-        at: UnixMs,
-        converted: Converted,
-        pending: Option<Pending>,
-        edited: bool,
-        deactivated: bool,
-        attachments: Vec<Attachment>,
+/// Grouping state right after the last confirmed Message, so live tail appends and pending-row
+/// updates rebuild only the tail instead of walking every loaded Message.
+#[derive(Clone)]
+pub(super) struct TailGroup {
+    pub(super) last_confirmed_id: Option<MessageId>,
+    pub(super) confirmed_len: usize,
+    pub(super) confirmed_row_end: usize,
+    author_id: Option<UserId>,
+    at: UnixMs,
+    day: Option<NaiveDate>,
+    group_start: UnixMs,
+    has_prev: bool,
+}
+
+impl TailGroup {
+    fn empty() -> Self {
+        Self {
+            last_confirmed_id: None,
+            confirmed_len: 0,
+            confirmed_row_end: 0,
+            author_id: None,
+            at: UnixMs(0),
+            day: None,
+            group_start: UnixMs(0),
+            has_prev: false,
+        }
     }
-    cache.retain(|(id, edited_at), _| {
-        state
-            .chat
-            .get(id)
-            .is_some_and(|m| m.edited_at == *edited_at)
-    });
+}
+
+struct RowItem<'a> {
+    id: Option<MessageId>,
+    author_id: Option<&'a UserId>,
+    author: SharedString,
+    avatar: Option<BlobId>,
+    at: UnixMs,
+    converted: Converted,
+    pending: Option<Pending>,
+    edited: bool,
+    deactivated: bool,
+    attachments: Vec<Attachment>,
+}
+
+fn push_row_item(
+    rows: &mut Vec<Rc<FeedRow>>,
+    item: RowItem<'_>,
+    me: Option<&UserId>,
+    today: NaiveDate,
+    group: &mut TailGroup,
+) {
+    let Converted {
+        key,
+        markdown,
+        inline_meta,
+        text,
+        mentions_me,
+        day,
+        time,
+        full_time,
+    } = item.converted;
+    let new_day = !group.has_prev || group.day != day;
+    if new_day && let Some(d) = day {
+        rows.push(Rc::new(FeedRow::Day {
+            key: format!("d{d}").into(),
+            label: day_label(d, today).into(),
+        }));
+    }
+    let first = if group.has_prev {
+        new_day
+            || group.author_id.as_ref() != item.author_id
+            || item.author_id.is_none()
+            || item.at.0 < group.at.0
+            || item.at.0 - group.at.0 >= GROUP_WITHIN_MS
+            || item.at.0 - group.group_start.0 >= GROUP_SPAN_MS
+    } else {
+        true
+    };
+    if first {
+        group.group_start = item.at;
+    }
+    group.has_prev = true;
+    group.author_id = item.author_id.cloned();
+    group.at = item.at;
+    group.day = day;
+    rows.push(Rc::new(FeedRow::Message(MessageRow {
+        key,
+        id: item.id,
+        mine: item.author_id.is_some() && item.author_id == me,
+        author: item.author,
+        avatar: item.avatar,
+        first,
+        time,
+        full_time,
+        markdown,
+        inline_meta,
+        text,
+        mentions_me,
+        pending: item.pending,
+        edited: item.edited,
+        deactivated: item.deactivated,
+        attachments: item.attachments,
+    })));
+}
+
+fn confirmed_item<'a>(
+    m: &'a Message,
+    state: &'a LobbyState,
+    names: &MentionNames,
+    cache: &mut Conversions,
+) -> RowItem<'a> {
+    RowItem {
+        id: Some(m.id),
+        author_id: Some(&m.author.id),
+        author: m.author.username.clone().into(),
+        avatar: m.author.avatar.clone(),
+        at: m.created_at,
+        converted: cache
+            .entry((m.id, m.edited_at))
+            .or_insert_with(|| {
+                let mentioned = state
+                    .my_username()
+                    .filter(|_| Some(&m.author.id) != state.me.as_ref());
+                let key = message_key(m.id);
+                Converted::of(key, &m.content, m.created_at, names, mentioned)
+            })
+            .clone(),
+        pending: None,
+        edited: m.edited_at.is_some(),
+        deactivated: m.author.deactivated,
+        attachments: m.attachments.clone(),
+    }
+}
+
+fn push_pending_rows(
+    rows: &mut Vec<Rc<FeedRow>>,
+    state: &LobbyState,
+    names: &MentionNames,
+    today: NaiveDate,
+    group: &mut TailGroup,
+) {
     let me = state.me.as_ref();
     let connected = state.phase == Phase::Connected;
-    let names = state.mention_names();
-    let mut items: Vec<Item<'_>> = state
-        .chat
-        .values()
-        .map(|m| Item {
-            id: Some(m.id),
-            author_id: Some(&m.author.id),
-            author: m.author.username.clone().into(),
-            avatar: m.author.avatar.clone(),
-            at: m.created_at,
-            converted: cache
-                .entry((m.id, m.edited_at))
-                .or_insert_with(|| {
-                    let mentioned = state
-                        .my_username()
-                        .filter(|_| Some(&m.author.id) != state.me.as_ref());
-                    let key = message_key(m.id);
-                    Converted::of(key, &m.content, m.created_at, &names, mentioned)
-                })
-                .clone(),
-            pending: None,
-            edited: m.edited_at.is_some(),
-            deactivated: m.author.deactivated,
-            attachments: m.attachments.clone(),
-        })
-        .collect();
-    items.extend(state.pending.iter().map(|p| {
+    for p in &state.pending {
         let key = format!("p{}", p.nonce).into();
-        let mut converted = Converted::of(key, &p.content, p.at, &names, None);
+        let mut converted = Converted::of(key, &p.content, p.at, names, None);
         converted.text = p.draft.trim().to_owned().into();
-        Item {
+        let item = RowItem {
             id: None,
             author_id: me,
             author: state
@@ -191,67 +288,95 @@ pub fn feed_rows(state: &LobbyState, today: NaiveDate, cache: &mut Conversions) 
                 .iter()
                 .filter_map(|d| d.attachment().cloned())
                 .collect(),
-        }
-    }));
-    let mut rows = Vec::with_capacity(items.len() + 8);
-    if !items.is_empty() && state.older != Older::Unknown {
-        rows.push(FeedRow::History);
-    }
-    let mut prev: Option<(Option<&UserId>, UnixMs, Option<NaiveDate>)> = None;
-    let mut group_start = UnixMs(0);
-    for item in items {
-        let Converted {
-            key,
-            markdown,
-            inline_meta,
-            text,
-            mentions_me,
-            day,
-            time,
-            full_time,
-        } = item.converted;
-        let new_day = prev.as_ref().is_none_or(|(_, _, d)| *d != day);
-        if new_day && let Some(d) = day {
-            rows.push(FeedRow::Day {
-                key: format!("d{d}").into(),
-                label: day_label(d, today).into(),
-            });
-        }
-        let first = match &prev {
-            Some((author, at, _)) => {
-                new_day
-                    || *author != item.author_id
-                    || item.author_id.is_none()
-                    || item.at.0 < at.0
-                    || item.at.0 - at.0 >= GROUP_WITHIN_MS
-                    || item.at.0 - group_start.0 >= GROUP_SPAN_MS
-            }
-            None => true,
         };
-        if first {
-            group_start = item.at;
-        }
-        prev = Some((item.author_id, item.at, day));
-        rows.push(FeedRow::Message(MessageRow {
-            key,
-            id: item.id,
-            mine: item.author_id.is_some() && item.author_id == me,
-            author: item.author,
-            avatar: item.avatar,
-            first,
-            time,
-            full_time,
-            markdown,
-            inline_meta,
-            text,
-            mentions_me,
-            pending: item.pending,
-            edited: item.edited,
-            deactivated: item.deactivated,
-            attachments: item.attachments,
-        }));
+        push_row_item(rows, item, me, today, group);
     }
-    rows
+}
+
+pub(super) fn feed_rows_shared(
+    state: &LobbyState,
+    today: NaiveDate,
+    names: &MentionNames,
+    new_divider: Option<MessageId>,
+    cache: &mut Conversions,
+) -> (Vec<Rc<FeedRow>>, TailGroup) {
+    cache.retain(|(id, edited_at), _| {
+        state
+            .chat
+            .get(id)
+            .is_some_and(|m| m.edited_at == *edited_at)
+    });
+    let me = state.me.as_ref();
+    let total = state.chat.len() + state.pending.len();
+    let mut rows = Vec::with_capacity(total + 8);
+    if total > 0 && state.older != Older::Unknown {
+        rows.push(Rc::new(FeedRow::History));
+    }
+    let mut group = TailGroup::empty();
+    for m in state.chat.values() {
+        let item = confirmed_item(m, state, names, cache);
+        push_row_item(&mut rows, item, me, today, &mut group);
+        group.last_confirmed_id = Some(m.id);
+    }
+    group.confirmed_len = state.chat.len();
+    group.confirmed_row_end = rows.len();
+    let mut tail_group = group.clone();
+    push_pending_rows(&mut rows, state, names, today, &mut group);
+    if let Some(ix) = new_divider_index(&rows, new_divider) {
+        if let FeedRow::Message(m) = Rc::make_mut(&mut rows[ix]) {
+            m.first = true;
+        }
+        rows.insert(ix, Rc::new(FeedRow::New));
+        if ix <= tail_group.confirmed_row_end {
+            tail_group.confirmed_row_end += 1;
+        }
+    }
+    (rows, tail_group)
+}
+
+/// Appends confirmed Messages strictly after `prev.last_confirmed_id` plus current pending rows
+/// onto `rows` truncated at `prev.confirmed_row_end`.
+pub(super) fn append_tail_rows(
+    rows: &mut Vec<Rc<FeedRow>>,
+    state: &LobbyState,
+    today: NaiveDate,
+    names: &MentionNames,
+    cache: &mut Conversions,
+    prev: &TailGroup,
+) -> TailGroup {
+    rows.truncate(prev.confirmed_row_end);
+    let me = state.me.as_ref();
+    let mut group = prev.clone();
+    if let Some(last_id) = prev.last_confirmed_id {
+        for (_, m) in state
+            .chat
+            .range((Bound::Excluded(last_id), Bound::Unbounded))
+        {
+            let item = confirmed_item(m, state, names, cache);
+            push_row_item(rows, item, me, today, &mut group);
+            group.last_confirmed_id = Some(m.id);
+        }
+    }
+    group.confirmed_len = state.chat.len();
+    group.confirmed_row_end = rows.len();
+    let tail_group = group.clone();
+    push_pending_rows(rows, state, names, today, &mut group);
+    tail_group
+}
+
+fn new_divider_index(rows: &[Rc<FeedRow>], from: Option<MessageId>) -> Option<usize> {
+    from.and_then(|from| {
+        rows.iter().position(|r| {
+            r.as_message()
+                .is_some_and(|m| !m.mine && m.id.is_some_and(|id| id >= from))
+        })
+    })
+}
+
+pub fn feed_rows(state: &LobbyState, today: NaiveDate, cache: &mut Conversions) -> Vec<FeedRow> {
+    let names = state.mention_names();
+    let (rows, _) = feed_rows_shared(state, today, &names, None, cache);
+    rows.into_iter().map(|r| (*r).clone()).collect()
 }
 
 fn message_key(id: MessageId) -> SharedString {
@@ -294,43 +419,100 @@ pub fn with_new_divider(mut rows: Vec<FeedRow>, from: Option<MessageId>) -> Vec<
     rows
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Fingerprint {
-    len: usize,
-    first: Option<MessageId>,
-    last: Option<MessageId>,
+/// O(1) guard checked before walking `state.chat` or rebuilding `MentionNames`.
+pub(super) struct FastPrint {
+    chat: Weak<BTreeMap<MessageId, Arc<Message>>>,
+    members: Weak<BTreeMap<UserId, Member>>,
     pending: Vec<(String, bool, Vec<BlobId>)>,
-    attachments: usize,
-    deactivated: usize,
     author_changes: u64,
     chat_changes: u64,
     connected: bool,
     history: bool,
     today: NaiveDate,
-    pub(super) me: Option<UserId>,
-    /// The names a mention resolves against: rows built with other ones are built again.
-    pub(super) names: MentionNames,
+    me: Option<UserId>,
     new_divider: Option<MessageId>,
 }
 
-impl Fingerprint {
+pub(super) fn pending_key(state: &LobbyState) -> Vec<(String, bool, Vec<BlobId>)> {
+    state
+        .pending
+        .iter()
+        .map(|p| {
+            let ids = p
+                .attachments
+                .iter()
+                .filter_map(|d| d.attachment().map(|a| a.id.clone()))
+                .collect();
+            (p.nonce.clone(), p.queued, ids)
+        })
+        .collect()
+}
+
+impl FastPrint {
     pub(super) fn of(state: &LobbyState, today: NaiveDate, new_divider: Option<MessageId>) -> Self {
+        Self {
+            chat: state.chat.downgrade(),
+            members: state.members.downgrade(),
+            pending: pending_key(state),
+            author_changes: state.author_changes,
+            chat_changes: state.chat_changes,
+            connected: state.phase == Phase::Connected,
+            history: state.older != Older::Unknown,
+            today,
+            me: state.me.clone(),
+            new_divider,
+        }
+    }
+
+    pub(super) fn same(&self, other: &Self) -> bool {
+        self.chat.ptr_eq(&other.chat)
+            && self.members.ptr_eq(&other.members)
+            && self.pending == other.pending
+            && self.author_changes == other.author_changes
+            && self.chat_changes == other.chat_changes
+            && self.connected == other.connected
+            && self.history == other.history
+            && self.today == other.today
+            && self.me == other.me
+            && self.new_divider == other.new_divider
+    }
+
+    pub(super) fn same_chat(&self, other: &Self) -> bool {
+        self.chat.ptr_eq(&other.chat)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Fingerprint {
+    pub(super) len: usize,
+    pub(super) first: Option<MessageId>,
+    pub(super) last: Option<MessageId>,
+    pub(super) pending: Vec<(String, bool, Vec<BlobId>)>,
+    pub(super) attachments: usize,
+    pub(super) deactivated: usize,
+    pub(super) author_changes: u64,
+    pub(super) chat_changes: u64,
+    pub(super) connected: bool,
+    pub(super) history: bool,
+    pub(super) today: NaiveDate,
+    pub(super) me: Option<UserId>,
+    /// The names a mention resolves against: rows built with other ones are built again.
+    pub(super) names: MentionNames,
+    pub(super) new_divider: Option<MessageId>,
+}
+
+impl Fingerprint {
+    pub(super) fn of(
+        state: &LobbyState,
+        today: NaiveDate,
+        new_divider: Option<MessageId>,
+        names: MentionNames,
+    ) -> Self {
         Self {
             len: state.chat.len(),
             first: state.oldest_message(),
             last: state.newest_message(),
-            pending: state
-                .pending
-                .iter()
-                .map(|p| {
-                    let ids = p
-                        .attachments
-                        .iter()
-                        .filter_map(|d| d.attachment().map(|a| a.id.clone()))
-                        .collect();
-                    (p.nonce.clone(), p.queued, ids)
-                })
-                .collect(),
+            pending: pending_key(state),
             attachments: state.chat.values().map(|m| m.attachments.len()).sum(),
             deactivated: state.chat.values().filter(|m| m.author.deactivated).count(),
             author_changes: state.author_changes,
@@ -339,8 +521,74 @@ impl Fingerprint {
             history: state.older != Older::Unknown,
             today,
             me: state.me.clone(),
-            names: state.mention_names(),
+            names,
             new_divider,
+        }
+    }
+
+    /// True when only confirmed Messages strictly after `last_id` and/or pending sends changed.
+    pub(super) fn can_append_tail(
+        &self,
+        state: &LobbyState,
+        today: NaiveDate,
+        new_divider: Option<MessageId>,
+        names: &MentionNames,
+        tail: &TailGroup,
+    ) -> bool {
+        let Some(last_id) = tail.last_confirmed_id else {
+            return false;
+        };
+        if state.chat.len() < tail.confirmed_len {
+            return false;
+        }
+        if self.first != state.oldest_message()
+            || self.author_changes != state.author_changes
+            || self.chat_changes != state.chat_changes
+            || self.connected != (state.phase == Phase::Connected)
+            || self.history != (state.older != Older::Unknown)
+            || self.today != today
+            || self.me != state.me
+            || self.new_divider != new_divider
+            || &self.names != names
+            || new_divider.is_some_and(|from| from > last_id)
+        {
+            return false;
+        }
+        let added = state.chat.len() - tail.confirmed_len;
+        state
+            .chat
+            .range((Bound::Excluded(last_id), Bound::Unbounded))
+            .count()
+            == added
+    }
+
+    pub(super) fn with_tail(&self, state: &LobbyState, last_id: MessageId) -> Self {
+        let mut attachments = self.attachments;
+        let mut deactivated = self.deactivated;
+        for (_, m) in state
+            .chat
+            .range((Bound::Excluded(last_id), Bound::Unbounded))
+        {
+            attachments += m.attachments.len();
+            if m.author.deactivated {
+                deactivated += 1;
+            }
+        }
+        Self {
+            len: state.chat.len(),
+            first: self.first,
+            last: state.newest_message(),
+            pending: pending_key(state),
+            attachments,
+            deactivated,
+            author_changes: self.author_changes,
+            chat_changes: self.chat_changes,
+            connected: self.connected,
+            history: self.history,
+            today: self.today,
+            me: self.me.clone(),
+            names: self.names.clone(),
+            new_divider: self.new_divider,
         }
     }
 }

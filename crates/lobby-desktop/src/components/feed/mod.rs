@@ -12,7 +12,7 @@ mod rows;
 
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     sync::{Arc, Weak},
     time::{Duration, Instant},
@@ -30,10 +30,13 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     pulsating_between, px, rems,
 };
-use lobby_client::{History, LobbyState, Older, Phase, copy};
-use lobby_protocol::MessageId;
+use lobby_client::{History, LobbyState, Older, Phase, copy, message_text::MentionNames};
+use lobby_protocol::{Member, MessageId, UserId};
 
-use rows::{Change, Conversions, Fingerprint, first_unread};
+use rows::{
+    Change, Conversions, FastPrint, Fingerprint, TailGroup, append_tail_rows, feed_rows_shared,
+    first_unread, pending_key,
+};
 pub use rows::{FeedRow, GROUP_WITHIN_MS, MessageRow, Pending, feed_rows, with_new_divider};
 
 use super::{
@@ -140,8 +143,11 @@ pub type ChangeMessage = Rc<dyn Fn(MessageId, MessageChange, &mut Window, &mut A
 pub struct Feed {
     scroller: Entity<MessageScrollerState>,
     _scrolled: Subscription,
-    rows: Rc<Vec<FeedRow>>,
+    rows: Rc<Vec<Rc<FeedRow>>>,
     print: Option<Fingerprint>,
+    fast: Option<FastPrint>,
+    names_cache: Option<(Weak<BTreeMap<UserId, Member>>, MentionNames)>,
+    tail: Option<TailGroup>,
     /// The state last synced. Weak, so it keeps no old state alive, and its allocation is never
     /// reused for another state that would compare equal.
     synced: Option<(Weak<LobbyState>, NaiveDate, Option<MessageId>)>,
@@ -186,6 +192,9 @@ impl Feed {
             _scrolled,
             rows: Rc::new(Vec::new()),
             print: None,
+            fast: None,
+            names_cache: None,
+            tail: None,
             synced: None,
             cache: HashMap::new(),
             changes: Vec::new(),
@@ -202,7 +211,7 @@ impl Feed {
         }
     }
 
-    pub fn rows(&self) -> &Rc<Vec<FeedRow>> {
+    pub fn rows(&self) -> &[Rc<FeedRow>] {
         &self.rows
     }
 
@@ -243,9 +252,21 @@ impl Feed {
         self.cards_max_w.get()
     }
 
+    fn mention_names(&mut self, state: &LobbyState) -> MentionNames {
+        let members = state.members.downgrade();
+        if let Some((cached_members, names)) = &self.names_cache
+            && cached_members.ptr_eq(&members)
+        {
+            return names.clone();
+        }
+        let names = state.mention_names();
+        self.names_cache = Some((members, names.clone()));
+        names
+    }
+
     /// The rows for `state`. The same `Arc` on the same day, with the same "New" divider, is a
-    /// state already synced: nothing is walked.
-    pub fn sync(&mut self, state: &Arc<LobbyState>, today: NaiveDate, cx: &App) {
+    /// state already synced: nothing is walked. Returns whether the rows changed.
+    pub fn sync(&mut self, state: &Arc<LobbyState>, today: NaiveDate, cx: &App) -> bool {
         // Once READY's Messages are in: a Lobby switched back to first shows the feed it kept.
         let caught_up = state.phase == Phase::Connected && state.history == History::Loaded;
         if caught_up
@@ -260,48 +281,102 @@ impl Feed {
             .as_ref()
             .is_some_and(|(s, d, n)| s.ptr_eq(&synced.0) && *d == synced.1 && *n == synced.2)
         {
-            return;
+            return false;
         }
         self.synced = Some(synced);
-        let print = Fingerprint::of(state, today, self.new_divider);
-        if self.print.as_ref() == Some(&print) {
-            return;
+        let fast = FastPrint::of(state, today, self.new_divider);
+        if self.fast.as_ref().is_some_and(|prev| prev.same(&fast)) {
+            return false;
         }
-        if self
-            .print
-            .as_ref()
-            .is_some_and(|p| p.me != print.me || p.names != print.names)
-            || state.chat.is_empty()
-        {
-            self.cache.clear();
-        }
-        self.print = Some(print);
-        let new = Rc::new(with_new_divider(
-            feed_rows(state, today, &mut self.cache),
-            self.new_divider,
-        ));
+        let names = self.mention_names(state);
+        let can_tail = !self.rows.is_empty()
+            && self
+                .print
+                .as_ref()
+                .zip(self.tail.as_ref())
+                .is_some_and(|(p, t)| p.can_append_tail(state, today, self.new_divider, &names, t));
+        let (new, prefix_hint) = if can_tail {
+            let tail = self.tail.as_ref().expect("checked above").clone();
+            let last_id = tail.last_confirmed_id.expect("checked above");
+            let prev_print = self.print.as_ref().expect("checked above");
+            let next_print = prev_print.with_tail(state, last_id);
+            if *prev_print == next_print {
+                self.fast = Some(fast);
+                return false;
+            }
+            self.print = Some(next_print);
+            self.fast = Some(fast);
+            let mut next_rows = (*self.rows).clone();
+            let next_tail =
+                append_tail_rows(&mut next_rows, state, today, &names, &mut self.cache, &tail);
+            self.tail = Some(next_tail);
+            (Rc::new(next_rows), tail.confirmed_row_end)
+        } else {
+            let same_chat = self.fast.as_ref().is_some_and(|prev| prev.same_chat(&fast));
+            let print = if same_chat && let Some(prev) = &self.print {
+                // `state.chat` is the exact same Arc: skip walking it for attachment and
+                // deactivated counts.
+                Fingerprint {
+                    len: prev.len,
+                    first: prev.first,
+                    last: prev.last,
+                    pending: pending_key(state),
+                    attachments: prev.attachments,
+                    deactivated: prev.deactivated,
+                    author_changes: state.author_changes,
+                    chat_changes: state.chat_changes,
+                    connected: state.phase == Phase::Connected,
+                    history: state.older != Older::Unknown,
+                    today,
+                    me: state.me.clone(),
+                    names: names.clone(),
+                    new_divider: self.new_divider,
+                }
+            } else {
+                Fingerprint::of(state, today, self.new_divider, names.clone())
+            };
+            if self.print.as_ref() == Some(&print) {
+                self.fast = Some(fast);
+                return false;
+            }
+            if self
+                .print
+                .as_ref()
+                .is_some_and(|p| p.me != print.me || p.names != print.names)
+                || state.chat.is_empty()
+            {
+                self.cache.clear();
+            }
+            self.print = Some(print);
+            self.fast = Some(fast);
+            let (rows, tail) =
+                feed_rows_shared(state, today, &names, self.new_divider, &mut self.cache);
+            self.tail = Some(tail);
+            (Rc::new(rows), 0)
+        };
         let old = std::mem::replace(&mut self.rows, new.clone());
         self.refill = true;
         if old.is_empty() || new.is_empty() {
             self.changes.push(Change::Reset(new.len() + 1));
             self.unseen.set(0);
             self.first_unseen.set(None);
-            return;
+            return true;
         }
         let scroller = self.scroller.read(cx);
         let following = scroller.is_following_tail();
         let near = !scroller.is_scrolled_up();
         let top = scroller.logical_scroll_top();
-        let prefix = old
-            .iter()
-            .zip(new.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let prefix = prefix_hint
+            + old[prefix_hint..]
+                .iter()
+                .zip(new[prefix_hint..].iter())
+                .take_while(|(a, b)| Rc::ptr_eq(a, b) || a == b)
+                .count();
         let suffix = old[prefix..]
             .iter()
             .rev()
             .zip(new[prefix..].iter().rev())
-            .take_while(|(a, b)| a == b)
+            .take_while(|(a, b)| Rc::ptr_eq(a, b) || a == b)
             .count();
         let removed = prefix + 1..old.len() - suffix + 1;
         let added = new.len() - prefix - suffix;
@@ -315,19 +390,19 @@ impl Feed {
             .collect();
         let fresh: Vec<&MessageRow> = came
             .iter()
-            .filter_map(FeedRow::as_message)
+            .filter_map(|r| r.as_message())
             .filter(|m| !before.contains(&m.key))
             .collect();
         let sent = fresh.iter().any(|m| m.mine && m.pending.is_some());
         // Below a Message already in the feed they came in; a page of older ones lands above.
-        let below = old[..prefix].iter().any(|r| r.as_message().is_some());
+        let below = prefix_hint > 0 || old[..prefix].iter().any(|r| r.as_message().is_some());
         if (near || sent) && below && !cx.reduce_motion() {
             self.arrived(gone, came, &fresh, cx.background_executor().now());
         }
         // News is what came after the newest Message the Lobby had confirmed, not a changed last
         // row: sends on their way stay under it, and a page of older Messages can regroup every
         // row under it, the newest too (a new day or a group's ten minutes now start elsewhere).
-        let id = |r: &FeedRow| r.as_message().and_then(|m| m.id);
+        let id = |r: &Rc<FeedRow>| r.as_message().and_then(|m| m.id);
         let (oldest, newest) = (old.iter().find_map(id), old.iter().rev().find_map(id));
         let older = fresh
             .iter()
@@ -372,7 +447,7 @@ impl Feed {
                 Some((ix, at)) if ix == row && top.item_ix > 0 => {
                     held = (top.item_ix >= removed.start).then_some((ix, at));
                 }
-                Some((_, at)) if at > 0 && matches!(new[at - 1], FeedRow::Day { .. }) => {
+                Some((_, at)) if at > 0 && matches!(*new[at - 1], FeedRow::Day { .. }) => {
                     to = Some(at - 1);
                 }
                 Some((_, at)) => to = Some(at),
@@ -397,19 +472,26 @@ impl Feed {
         if let Some(at) = to {
             self.changes.push(Change::ToItem(at + 1));
         }
+        true
     }
 
     /// Notes `now` for the `fresh` rows of a change that replaced `gone` with `came`. A sent
     /// Message's row takes a new key once the Lobby has it: that row goes on from its pending
     /// row's instant, so it rises once. Your own Message sent from elsewhere has none and stays.
-    fn arrived(&mut self, gone: &[FeedRow], came: &[FeedRow], fresh: &[&MessageRow], now: Instant) {
+    fn arrived(
+        &mut self,
+        gone: &[Rc<FeedRow>],
+        came: &[Rc<FeedRow>],
+        fresh: &[&MessageRow],
+        now: Instant,
+    ) {
         let kept: HashSet<&SharedString> = came
             .iter()
             .filter_map(|r| r.as_message().map(|m| &m.key))
             .collect();
         let mut sending = gone
             .iter()
-            .filter_map(FeedRow::as_message)
+            .filter_map(|r| r.as_message())
             .filter(|m| m.pending.is_some() && !kept.contains(&m.key))
             .filter_map(|m| self.arrivals.remove(&m.key))
             .collect::<Vec<Instant>>()
@@ -520,7 +602,8 @@ impl Feed {
         let scroller = MessageScroller::new("feed-scroller", self.scroller.clone(), {
             move |ix, _window, cx| match ix.checked_sub(1) {
                 Some(ix) => {
-                    let row = render_row(&rows, ix, older, &load, on_link, &cards, column, cx);
+                    let row =
+                        render_row_shared(&rows, ix, older, &load, on_link, &cards, column, cx);
                     let row = match rows[ix].as_message().and_then(|m| rising.get(&m.key)) {
                         Some(&came) => motion::arriving(div().child(row), came).into_any_element(),
                         None => row,
@@ -621,6 +704,30 @@ pub fn feed_row(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_row_shared(
+    rows: &[Rc<FeedRow>],
+    ix: usize,
+    older: Older,
+    on_load_older: &FeedAction,
+    on_link: fn(&str, &mut App),
+    cards: &Cards,
+    column: ContentColumn,
+    cx: &mut App,
+) -> AnyElement {
+    render_row_inner(
+        &rows[ix],
+        ix.checked_sub(1).map(|i| rows[i].as_ref()),
+        rows.get(ix + 1).map(Rc::as_ref),
+        older,
+        on_load_older,
+        on_link,
+        cards,
+        column,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_row(
     rows: &[FeedRow],
     ix: usize,
@@ -631,20 +738,41 @@ fn render_row(
     column: ContentColumn,
     cx: &mut App,
 ) -> AnyElement {
-    match &rows[ix] {
+    render_row_inner(
+        &rows[ix],
+        ix.checked_sub(1).map(|i| &rows[i]),
+        rows.get(ix + 1),
+        older,
+        on_load_older,
+        on_link,
+        cards,
+        column,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_row_inner(
+    row: &FeedRow,
+    prev: Option<&FeedRow>,
+    next: Option<&FeedRow>,
+    older: Older,
+    on_load_older: &FeedAction,
+    on_link: fn(&str, &mut App),
+    cards: &Cards,
+    column: ContentColumn,
+    cx: &mut App,
+) -> AnyElement {
+    match row {
         FeedRow::History => history_row(older, on_load_older.clone(), cx),
         FeedRow::Day { key, label } => day_divider(key, label, cx),
         FeedRow::New => new_divider(cx),
         FeedRow::Message(m) => {
-            let after_divider = ix > 0
-                && matches!(
-                    rows[ix - 1],
-                    FeedRow::Day { .. } | FeedRow::History | FeedRow::New
-                );
-            let last = rows
-                .get(ix + 1)
-                .and_then(FeedRow::as_message)
-                .is_none_or(|m| m.first);
+            let after_divider = matches!(
+                prev,
+                Some(FeedRow::Day { .. } | FeedRow::History | FeedRow::New)
+            );
+            let last = next.and_then(FeedRow::as_message).is_none_or(|m| m.first);
             message_row(m, last, after_divider, column, on_link, cards, cx)
         }
     }
@@ -881,7 +1009,7 @@ fn message_row(
         TextView::markdown(SharedString::from(format!("{}-text", m.key)), markdown)
             .selectable(true)
             .selection_format(SelectionFormat::Plain)
-            .plugin(MentionChip::new(m.mine))
+            .plugin(MentionChip::new(m.mine, cards.on_mention.clone()))
             .when(meta_ends_text, |text| text.plugin(MetaRoom::of(m)))
             .style(chat_text_style(cx, pad_x))
             .text_size(u(BODY_TEXT_SIZE))
@@ -1218,6 +1346,7 @@ mod tests {
                 max_w: 400.,
                 on_open: Rc::new(|_, _, _, _| {}),
                 on_change: Rc::new(|_, _, _, _| {}),
+                on_mention: None,
             };
             let older = self.state.older;
             let column = ContentColumn::in_page(480.);

@@ -65,6 +65,18 @@ pub fn full_time(at: UnixMs) -> String {
     })
 }
 
+/// Day, short time and full tooltip timestamp from one local-time lookup.
+pub fn local_stamp(at: UnixMs) -> (Option<NaiveDate>, String, String) {
+    match local(at) {
+        Some(t) => (
+            Some(t.date_naive()),
+            t.format("%H:%M").to_string(),
+            t.format("%A, %-d %B %Y at %H:%M").to_string(),
+        ),
+        None => (None, String::new(), String::new()),
+    }
+}
+
 pub fn time_ago(at: UnixMs, now: UnixMs) -> String {
     copy::ago((now.0 - at.0).max(0) / 1000)
 }

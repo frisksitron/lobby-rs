@@ -133,6 +133,8 @@ pub struct MemberPanel {
     volume: Option<Entity<SliderState>>,
     /// The name field, while the signed-in Member renames themselves.
     name_field: Option<Entity<InputState>>,
+    /// Info-only card opened from a chat mention: name, owner badge and member-since date.
+    compact: bool,
 }
 
 impl MemberPanel {
@@ -142,7 +144,13 @@ impl MemberPanel {
             actions: None,
             volume: None,
             name_field: None,
+            compact: false,
         }
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub fn actions(mut self, actions: PanelActions) -> Self {
@@ -263,7 +271,30 @@ impl RenderOnce for MemberPanel {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let model = self.model;
         let actions = self.actions;
-        let (width, body) = if model.is_me {
+        let (width, body) = if self.compact {
+            let muted = cx.theme().muted_foreground;
+            let info = div()
+                .px_2()
+                .py_1p5()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .h(u(INLINE_H))
+                        .flex()
+                        .items_center()
+                        .child(name_and_pill(&model, None, cx)),
+                )
+                .child(caption(
+                    "member-since",
+                    copy::member_since(&model.since),
+                    muted,
+                    None,
+                ))
+                .into_any_element();
+            (OTHER_W, info)
+        } else if model.is_me {
             (
                 OWN_W,
                 own_lines(&model, actions.as_ref(), self.name_field.as_ref(), cx)

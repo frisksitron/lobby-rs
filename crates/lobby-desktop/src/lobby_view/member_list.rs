@@ -4,7 +4,7 @@ use gpui_kit::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    base::{POPUP_PRIORITY, Positioner},
+    base::{FocusTrapElement as _, POPUP_PRIORITY, Positioner},
     deferred, div, ease_out_quint,
     prelude::FluentBuilder as _,
     relative,
@@ -220,6 +220,8 @@ pub struct OpenPanel {
     pub step: PanelStep,
     /// Where the pointer was when the card was asked for: the card's top left corner.
     pub at: Point<Pixels>,
+    /// Info-only card opened from a chat mention (name and member-since date only).
+    pub compact: bool,
 }
 
 /// The card keeps this far from the window's edge.
@@ -330,10 +332,35 @@ impl MemberList {
         Ok(())
     }
 
+    /// Records which rows appeared on a membership change, so scrolled-in rows never fade in.
+    pub(super) fn track_entered(&mut self, groups: &MemberGroups, cx: &App) {
+        let now = cx.background_executor().now();
+        let had = !self.rows_shown.is_empty();
+        self.rows_now.clear();
+        for (in_voice, row) in groups.in_voice.iter().map(|r| (true, r)).chain(
+            groups
+                .online
+                .iter()
+                .chain(&groups.offline)
+                .map(|r| (false, r)),
+        ) {
+            let key = MemberRow::key(&row.id, in_voice);
+            if had && !row.is_me && !self.rows_shown.contains(&key) {
+                self.rows_entered.insert(key.clone(), now);
+            }
+            self.rows_now.insert(key);
+        }
+        std::mem::swap(&mut self.rows_shown, &mut self.rows_now);
+        self.rows_now.clear();
+        self.rows_entered
+            .retain(|_, at| now.duration_since(*at) < ROW_FADE * 2);
+    }
+
     /// Before READY the list shows skeleton rows of the real size, like the feed's.
     pub(super) fn member_list(
         &mut self,
         groups: &MemberGroups,
+        rest_window: std::ops::Range<usize>,
         voice_surface: Hsla,
         before_ready: bool,
         window: &mut Window,
@@ -346,7 +373,7 @@ impl MemberList {
         let mut members: Vec<AnyElement> = Vec::new();
         let anyone = groups.rows().next().is_some();
         if !anyone && before_ready {
-            self.rows_shown = std::mem::take(&mut self.rows_now);
+            self.rows_shown.clear();
             return member_skeleton();
         }
         if self.list_voice.is_some() || !groups.in_voice.is_empty() {
@@ -378,13 +405,34 @@ impl MemberList {
                 cx,
             ));
         }
-        for r in groups.online.iter().chain(&groups.offline) {
+        let rest_total = groups.online.len() + groups.offline.len();
+        let start = rest_window.start.min(rest_total);
+        let end = rest_window.end.min(rest_total);
+        if start > 0 {
+            members.push(
+                div()
+                    .h(u(start as f32 * COMPACT_ROW_HEIGHT))
+                    .flex_shrink_0()
+                    .into_any_element(),
+            );
+        }
+        for r in groups
+            .online
+            .iter()
+            .chain(&groups.offline)
+            .skip(start)
+            .take(end - start)
+        {
             members.push(self.member_row(r, known, false, sidebar, &actions, cx));
         }
-        let now = cx.background_executor().now();
-        self.rows_shown = std::mem::take(&mut self.rows_now);
-        self.rows_entered
-            .retain(|_, at| now.duration_since(*at) < ROW_FADE * 2);
+        if end < rest_total {
+            members.push(
+                div()
+                    .h(u((rest_total - end) as f32 * COMPACT_ROW_HEIGHT))
+                    .flex_shrink_0()
+                    .into_any_element(),
+            );
+        }
         members
     }
 
@@ -413,7 +461,6 @@ impl MemberList {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = MemberRow::key(&row.id, in_voice_group);
-        self.rows_now.insert(key.clone());
         let image = picture(&self.images, row.avatar.as_ref(), cx);
         let element = MemberRow::new(row.clone(), known)
             .image(image)
@@ -425,9 +472,6 @@ impl MemberList {
             .actions(actions.clone())
             .into_any_element();
         let now = cx.background_executor().now();
-        if !row.is_me && !self.rows_shown.contains(&key) && !self.rows_shown.is_empty() {
-            self.rows_entered.insert(key.clone(), now);
-        }
         let fading = self
             .rows_entered
             .get(&key)
@@ -533,15 +577,20 @@ impl MemberList {
         let groups = self.groups(state);
         let row = groups.rows().find(|r| r.id == user)?;
         let model = self.panel_model(row, &open, cx)?;
-        let panel = MemberPanel::new(model);
-        let panel = match &self.own_card {
-            Some(own) if row.is_me => panel.name_field(own.read(cx).field().clone()),
-            _ if !row.is_me => panel.volume(self.volume.clone()),
-            _ => panel,
+        let panel = MemberPanel::new(model).compact(open.compact);
+        let panel = if open.compact {
+            panel
+        } else {
+            let panel = match &self.own_card {
+                Some(own) if row.is_me => panel.name_field(own.read(cx).field().clone()),
+                _ if !row.is_me => panel.volume(self.volume.clone()),
+                _ => panel,
+            };
+            panel.actions(self.card_actions(row, cx))
         };
-        let panel = panel.actions(self.card_actions(row, cx));
         let card = div()
             .id("member-card")
+            .test_support()
             .role(gpui_kit::Role::Dialog)
             .aria_label(row.name.clone())
             .when(!closing, |card| {
@@ -556,9 +605,14 @@ impl MemberList {
             cx,
         )
         .p(u(MEMBER_CARD_PAD))
-        .child(panel)
-        .test_support();
-        let card = reveal.apply(card, Side::Top);
+        .child(panel);
+        let card: AnyElement = if closing {
+            reveal.apply(card, Side::Top).into_any_element()
+        } else {
+            reveal
+                .apply(card.focus_trap("member-card", &self.card_focus), Side::Top)
+                .into_any_element()
+        };
         Some(
             deferred(
                 Positioner::corner(Anchor::TopLeft, at)
@@ -637,10 +691,18 @@ impl MemberList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.member_panel.is_none() {
+            self.card_return_focus = window
+                .last_input_was_keyboard()
+                .then(|| window.focused(cx))
+                .flatten()
+                .filter(|f| f != &self.card_focus);
+        }
         self.member_panel = Some(OpenPanel {
             user: user.clone(),
             step: PanelStep::Actions,
             at,
+            compact: false,
         });
         let is_me = self
             .session
@@ -654,6 +716,31 @@ impl MemberList {
             let saved = self.saved_volume(user, cx);
             self.show_volume(saved, window, cx);
         }
+        window.focus(&self.card_focus, cx);
+        cx.notify();
+    }
+
+    /// Opens the info-only Member Card (name and member-since date) from a chat mention click.
+    pub fn open_mention_panel(
+        &mut self,
+        user: &UserId,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.member_panel.is_none() {
+            self.card_return_focus = window
+                .last_input_was_keyboard()
+                .then(|| window.focused(cx))
+                .flatten()
+                .filter(|f| f != &self.card_focus);
+        }
+        self.member_panel = Some(OpenPanel {
+            user: user.clone(),
+            step: PanelStep::Actions,
+            at,
+            compact: true,
+        });
         window.focus(&self.card_focus, cx);
         cx.notify();
     }

@@ -202,7 +202,8 @@ impl Lobbies {
             true
         };
         if changed {
-            self.changed(cx);
+            // No view draws the unsent map: only the composer reads it on open.
+            self.save_soon(cx);
         }
     }
 
@@ -215,14 +216,15 @@ impl Lobbies {
     pub fn set_seen(&mut self, origin: &LobbyOrigin, newest: MessageId, cx: &mut Context<Self>) {
         if self.seen(origin).is_none_or(|seen| seen < newest) {
             self.state.seen.insert(origin.clone(), newest);
-            self.changed(cx);
+            // No view draws `seen`: only the feed reads it when opening a Lobby.
+            self.save_soon(cx);
         }
     }
 
     /// What one Member saw is not what the next person to sign in on this device saw.
     pub fn forget_seen(&mut self, origin: &LobbyOrigin, cx: &mut Context<Self>) {
         if self.state.seen.remove(origin).is_some() {
-            self.changed(cx);
+            self.save_soon(cx);
         }
     }
 

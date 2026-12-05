@@ -1047,3 +1047,388 @@ fn the_sidebar_is_put_away_past_its_minimum_and_comes_back_at_its_last_width(
     );
     assert!(collapsed(cx, o), "and what was put away stays put away");
 }
+
+/// The deepest focused element's leaf id and accessible label (from `test_support`).
+fn focused_info(cx: &mut TestAppContext, o: &Opened) -> Option<(String, Option<String>)> {
+    cx.update_window(o.window, |_, window, cx| {
+        window.render_frame(cx);
+        gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .filter(|s| s.focused() == Some(true))
+            .max_by_key(|s| s.path().len())
+            .and_then(|s| {
+                let id = s.path().last()?.to_string();
+                let label = s.label().map(ToString::to_string);
+                Some((id, label))
+            })
+    })
+    .unwrap()
+}
+
+/// Walks Tab `steps` times and records every focused `(id, label)` seen along the way.
+fn tab_walk(
+    cx: &mut TestAppContext,
+    o: &Opened,
+    steps: usize,
+) -> Vec<Option<(String, Option<String>)>> {
+    let mut seen = Vec::with_capacity(steps);
+    for _ in 0..steps {
+        press(cx, o, "tab");
+        seen.push(focused_info(cx, o));
+    }
+    seen
+}
+
+/// Tabs until `predicate` matches the focused `(id, label)`, panicking with visited stops.
+fn tab_until(
+    cx: &mut TestAppContext,
+    o: &Opened,
+    what: &str,
+    max_steps: usize,
+    predicate: impl Fn(&str, Option<&str>) -> bool,
+) {
+    let mut visited = Vec::new();
+    for _ in 0..max_steps {
+        let now = focused_info(cx, o);
+        if let Some((ref id, ref label)) = now
+            && predicate(id, label.as_deref())
+        {
+            return;
+        }
+        visited.push(now);
+        press(cx, o, "tab");
+    }
+    panic!("Tab never reached {what}; visited: {visited:?}");
+}
+
+fn tab_to(cx: &mut TestAppContext, o: &Opened, target: &str, max_steps: usize) {
+    tab_until(cx, o, target, max_steps, |id, _| id == target);
+}
+
+#[gpui_kit::test]
+fn keyboard_tabbing_reaches_every_control_and_clears_focus_rings(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut w = in_layout_lobby(cx);
+    let o = &w.o;
+    resize(cx, o, 680., 480.);
+
+    // Focus ring clearance inside the scrollable member list: 3 px outer ring must not clip.
+    let list = one(cx, o, "member-list");
+    let ring = px(3.);
+    let join = one(cx, o, "voice-join");
+    assert!(
+        join.top() - list.top() >= ring,
+        "Join Voice top ring clips: join.top={:?} list.top={:?}",
+        join.top(),
+        list.top()
+    );
+    assert!(join.left() - list.left() >= ring);
+    assert!(list.right() - join.right() >= ring);
+    for row_name in ROWS {
+        let row = one(cx, o, row_name);
+        assert!(row.left() - list.left() >= ring, "{row_name} left clips");
+        assert!(list.right() - row.right() >= ring, "{row_name} right clips");
+        assert!(
+            bottom(list) - bottom(row) >= ring,
+            "{row_name} bottom clips"
+        );
+    }
+
+    // Full Tab cycle across the wide Lobby window: must visit own row (alice) and every peer,
+    // Voice, title bar, and composer controls.
+    let visited = tab_walk(cx, o, 24);
+    let ids: Vec<&str> = visited
+        .iter()
+        .flatten()
+        .map(|(id, _)| id.as_str())
+        .collect();
+    for expected in [
+        "input-state",
+        "attach-button",
+        "format-menu",
+        "lobby-switcher",
+        "notification-bell",
+        "settings-toggle",
+        "voice-join",
+    ] {
+        assert!(
+            ids.contains(&expected),
+            "Tab walk missed {expected}; visited: {visited:?}"
+        );
+    }
+    for member in ["alice (you)", "bob", "dave", "Carol"] {
+        assert!(
+            visited.iter().flatten().any(|(id, label)| {
+                id.starts_with("member-row-btn-") && label.as_deref() == Some(member)
+            }),
+            "Tab walk missed member row for {member}; visited: {visited:?}"
+        );
+    }
+
+    // Own member row (alice) opens the Member Card via Enter, traps Tab inside it, and closes
+    // on Escape.
+    tab_until(cx, o, "member alice", 20, |id, label| {
+        id.starts_with("member-row-btn-") && label == Some("alice (you)")
+    });
+    press(cx, o, "enter");
+    assert!(
+        element(cx, o, "member-card").is_some(),
+        "Enter on own member row opens Member Card"
+    );
+    let card_stops = tab_walk(cx, o, 8);
+    for (id, _) in card_stops.iter().flatten() {
+        assert!(
+            !matches!(
+                id.as_str(),
+                "voice-join" | "attach-button" | "format-menu" | "input-state"
+            ) && !id.starts_with("member-row-btn-"),
+            "Tab escaped open Member Card to {id}: {card_stops:?}"
+        );
+    }
+    press(cx, o, "escape");
+    assert!(
+        element(cx, o, "member-card").is_none(),
+        "Escape closes own Member Card"
+    );
+    assert_eq!(
+        focused_info(cx, o).and_then(|(_, label)| label).as_deref(),
+        Some("alice (you)"),
+        "Escape returns focus to own member row"
+    );
+
+    // Peer member row (bob) also opens the Member Card via Enter, traps Tab, and restores focus
+    // to bob on Escape.
+    tab_until(cx, o, "member bob", 20, |id, label| {
+        id.starts_with("member-row-btn-") && label == Some("bob")
+    });
+    press(cx, o, "enter");
+    assert!(
+        element(cx, o, "member-card").is_some(),
+        "Enter on peer member row opens Member Card"
+    );
+    let peer_stops = tab_walk(cx, o, 8);
+    for (id, _) in peer_stops.iter().flatten() {
+        assert!(
+            !matches!(
+                id.as_str(),
+                "voice-join" | "attach-button" | "format-menu" | "input-state"
+            ) && !id.starts_with("member-row-btn-"),
+            "Tab escaped open peer Member Card to {id}: {peer_stops:?}"
+        );
+    }
+    press(cx, o, "escape");
+    assert!(
+        element(cx, o, "member-card").is_none(),
+        "Escape closes peer Member Card"
+    );
+    assert_eq!(
+        focused_info(cx, o).and_then(|(_, label)| label).as_deref(),
+        Some("bob"),
+        "Escape returns focus to peer member row"
+    );
+
+    // Title-bar menus and popovers open via Enter and close via Escape.
+    tab_to(cx, o, "notification-bell", 20);
+    press(cx, o, "enter");
+    assert!(
+        drawn(cx, o, "notification-center"),
+        "Enter on notification-bell opens Notification Center"
+    );
+    press(cx, o, "escape");
+    assert!(
+        !drawn(cx, o, "notification-center"),
+        "Escape closes Notification Center"
+    );
+
+    tab_to(cx, o, "lobby-switcher", 20);
+    press(cx, o, "enter");
+    assert!(
+        drawn(cx, o, "switcher-add"),
+        "Enter on lobby-switcher opens Lobby Switcher menu"
+    );
+    press(cx, o, "escape");
+    assert!(
+        !drawn(cx, o, "switcher-add"),
+        "Escape closes Lobby Switcher menu"
+    );
+
+    tab_to(cx, o, "format-menu", 20);
+    press(cx, o, "enter");
+    assert!(
+        element(cx, o, "format-bold").is_some(),
+        "Enter on format-menu opens Formatting menu"
+    );
+    press(cx, o, "escape");
+    assert!(
+        element(cx, o, "format-bold").is_none(),
+        "Escape closes Formatting menu"
+    );
+
+    // After joining Voice, every voice control clears the member list's top edge too.
+    tab_to(cx, o, "voice-join", 20);
+    press(cx, o, "enter");
+    let rid = sent_until(cx, &mut w.lobby, "VOICE_JOIN", |f| {
+        matches!(f.msg, ClientMsg::VoiceJoin(_))
+    })
+    .rid
+    .expect("VOICE_JOIN has a rid");
+    admit(cx, &w, rid);
+    for key in ["voice-mute", "voice-deafen", "share-screen", "voice-leave"] {
+        let b = one(cx, &w.o, key);
+        assert!(
+            b.top() - list.top() >= ring,
+            "{key} top ring clips: b.top={:?} list.top={:?}",
+            b.top(),
+            list.top()
+        );
+    }
+    leave(cx, &mut w);
+
+    // Narrow window: Tab to Members button, Enter opens sheet, Tab stays trapped inside the sheet
+    // and visits Join Voice + own row, Escape folds it.
+    let o = &w.o;
+    resize(cx, o, 480., 400.);
+    tab_to(cx, o, "members-toggle", 20);
+    press(cx, o, "enter");
+    assert!(
+        drawn(cx, o, "member-list"),
+        "Enter on members-toggle opens the Members sheet"
+    );
+    let sheet_list = one(cx, o, "member-list");
+    let sheet_join = one(cx, o, "voice-join");
+    assert!(
+        sheet_join.top() - sheet_list.top() >= ring,
+        "sheet Join Voice top ring clips"
+    );
+    let sheet_stops = tab_walk(cx, o, 10);
+    assert!(
+        sheet_stops
+            .iter()
+            .flatten()
+            .any(|(id, _)| id == "voice-join"),
+        "Members sheet Tab walk missed voice-join: {sheet_stops:?}"
+    );
+    assert!(
+        sheet_stops.iter().flatten().any(|(id, label)| {
+            id.starts_with("member-row-btn-") && label.as_deref() == Some("alice (you)")
+        }),
+        "Members sheet Tab walk missed own row alice: {sheet_stops:?}"
+    );
+    for (id, _) in sheet_stops.iter().flatten() {
+        assert!(
+            !matches!(
+                id.as_str(),
+                "attach-button" | "format-menu" | "notification-bell" | "input-state"
+            ),
+            "Tab escaped unfolded Members sheet to {id}: {sheet_stops:?}"
+        );
+    }
+    press(cx, o, "escape");
+    assert!(
+        !drawn(cx, o, "member-list"),
+        "Escape folds the Members sheet"
+    );
+    assert_eq!(
+        focused_info(cx, o).map(|(id, _)| id).as_deref(),
+        Some("members-toggle"),
+        "Escape returns focus to members-toggle"
+    );
+
+    // Settings opens via keyboard, exposes Back and section tabs to Tab, and closes on Escape.
+    tab_to(cx, o, "settings-toggle", 20);
+    press(cx, o, "enter");
+    assert!(
+        drawn(cx, o, "settings"),
+        "Enter on settings-toggle opens Settings"
+    );
+    let settings_stops = tab_walk(cx, o, 28);
+    let settings_ids: Vec<&str> = settings_stops
+        .iter()
+        .flatten()
+        .map(|(id, _)| id.as_str())
+        .collect();
+    for expected in [
+        "settings-back",
+        "settings-tab-voice",
+        "settings-tab-window",
+        "settings-tab-keys",
+        "settings-tab-updates",
+        "monitor",
+        "size-smaller",
+        "size-larger",
+        "open-custom-folder",
+    ] {
+        assert!(
+            settings_ids.contains(&expected),
+            "Settings Tab walk missed {expected}; visited: {settings_stops:?}"
+        );
+    }
+    press(cx, o, "escape");
+    assert!(!drawn(cx, o, "settings"), "Escape closes Settings");
+    assert_eq!(
+        focused_info(cx, o).map(|(id, _)| id).as_deref(),
+        Some("settings-toggle"),
+        "Escape returns focus to settings-toggle when opened via keyboard"
+    );
+
+    // Opening Settings with the mouse and closing it returns focus to the message composer.
+    click(cx, o, "settings-toggle");
+    assert!(drawn(cx, o, "settings"), "click opens Settings");
+    click(cx, o, "settings-back");
+    assert!(!drawn(cx, o, "settings"), "clicking Back closes Settings");
+    assert_eq!(
+        focused_info(cx, o).map(|(id, _)| id).as_deref(),
+        Some("input-state"),
+        "mouse-driven Settings close returns focus to composer"
+    );
+
+    // Clicking a member @mention in chat opens the compact info-only Member Card (name + member
+    // since, without volume slider or owner controls).
+    resize(cx, o, 680., 480.);
+    w.lobby
+        .emit(frames::message(1, "alice", "hey @bob", "m-mention"));
+    wait_for(cx, "the mention Message", |cx| {
+        dump(cx, &w.o)["lobby"]["feed"].as_array().unwrap().len() == 1
+    });
+    let mention = one(cx, &w.o, "mention-bob");
+    let pos = mention.center();
+    cx.update_window(w.o.window, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        element(cx, &w.o, "member-card").is_some(),
+        "clicking @bob opens the Member Card"
+    );
+    assert!(
+        element(cx, &w.o, "member-since").is_some(),
+        "compact mention card shows Member since"
+    );
+    assert!(
+        element(cx, &w.o, "member-make-owner").is_none(),
+        "compact mention card omits owner actions"
+    );
+    press(cx, &w.o, "escape");
+    assert!(
+        element(cx, &w.o, "member-card").is_none(),
+        "Escape closes the mention Member Card"
+    );
+}

@@ -31,6 +31,10 @@ impl Shell {
             return;
         }
         info!("opening Settings");
+        self.settings_return_focus = window
+            .last_input_was_keyboard()
+            .then(|| window.focused(cx))
+            .flatten();
         let lobbies = self.lobbies.clone();
         let tray = self.tray_hides();
         let (devices, session) = (self.devices, self.session().cloned());
@@ -128,10 +132,18 @@ impl Shell {
         info!("closing Settings");
         self.settings_events = None;
         self.give_page(cx);
-        match &self.route {
-            Route::Lobby(lobby) => lobby.view.update(cx, |v, cx| v.focus_composer(window, cx)),
-            Route::LobbyUrl(_) => self.url.update(cx, |u, cx| u.focus(window, cx)),
-            Route::SignIn(sign_in) => sign_in.auth.update(cx, |a, cx| a.refocus(window, cx)),
+        let restore = self
+            .settings_return_focus
+            .take()
+            .filter(|_| window.last_input_was_keyboard());
+        if let Some(back) = restore {
+            window.focus(&back, cx);
+        } else {
+            match &self.route {
+                Route::Lobby(lobby) => lobby.view.update(cx, |v, cx| v.focus_composer(window, cx)),
+                Route::LobbyUrl(_) => self.url.update(cx, |u, cx| u.focus(window, cx)),
+                Route::SignIn(sign_in) => sign_in.auth.update(cx, |a, cx| a.refocus(window, cx)),
+            }
         }
         cx.notify();
     }

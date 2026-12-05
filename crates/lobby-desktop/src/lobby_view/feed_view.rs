@@ -3,7 +3,7 @@
 //! only when the Session, the pictures or the feed itself (a scroll, a hover) changed, when its
 //! bounds did, or at local midnight, when "Today" and "Yesterday" move on.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{Context, Entity, IntoElement, Render, Subscription, Task, WeakEntity, Window};
 use lobby_protocol::{Attachment, MessageId};
@@ -22,6 +22,7 @@ pub struct FeedView {
     /// The content column, set by the Lobby view as it lays the main column out. A new width is
     /// a new size for this view too, so it renders again with it.
     pub column: ContentColumn,
+    last_older: Option<lobby_client::Older>,
     _subscriptions: [Subscription; 2],
     _midnight: Task<()>,
 }
@@ -37,10 +38,12 @@ impl FeedView {
     ) -> Self {
         let subscriptions = [
             // Synced here as well as in the render, so the Lobby view, which decides between the
-            // rows and the empty feed, sees this state's rows.
+            // rows and the empty feed, sees this state's rows. Only notifies when the feed itself
+            // changed, so voice pulses and typing leave its cached surface intact.
             cx.observe(&session, |this, _, cx| {
-                this.sync(cx);
-                cx.notify();
+                if this.sync(cx) {
+                    cx.notify();
+                }
             }),
             cx.observe(&images, |_, _, cx| cx.notify()),
         ];
@@ -60,6 +63,7 @@ impl FeedView {
             images,
             lobby,
             column: ContentColumn::default(),
+            last_older: None,
             _subscriptions: subscriptions,
             _midnight: midnight,
         };
@@ -70,10 +74,14 @@ impl FeedView {
         this
     }
 
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        if let Some(state) = self.session.read(cx).shared_state().cloned() {
-            self.feed.sync(&state, lobby_client::today(), cx);
-        }
+    fn sync(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.session.read(cx).shared_state().cloned() else {
+            return false;
+        };
+        let older_changed = self.last_older != Some(state.older);
+        self.last_older = Some(state.older);
+        let rows_changed = self.feed.sync(&state, lobby_client::today(), cx);
+        rows_changed || older_changed
     }
 
     pub fn jump(&mut self, cx: &mut Context<Self>) {
@@ -108,6 +116,7 @@ impl Render for FeedView {
         let on_link: fn(&str, &mut gpui_kit::App) = crate::links::open_external;
         let lobby = self.lobby.clone();
         let changing = self.lobby.clone();
+        let mentioning = self.lobby.clone();
         let cards = Cards {
             images: previews(self.images.clone()),
             avatars: pictures(self.images.clone()),
@@ -119,6 +128,9 @@ impl Render for FeedView {
             on_change: Rc::new(move |id, change, window, cx| {
                 let _ = changing.update(cx, |v, cx| v.change_message(id, change, window, cx));
             }),
+            on_mention: Some(Arc::new(move |name, at, window, cx| {
+                let _ = mentioning.update(cx, |v, cx| v.open_mention_card(name, at, window, cx));
+            })),
         };
         self.feed.render(
             older,

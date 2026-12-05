@@ -5,8 +5,8 @@ use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Size, StatefulInteractiveElement as _, Task,
-    TestSupportExt as _, WeakEntity, Window, px, size,
+    KeyDownEvent, ParentElement as _, Pixels, Size, StatefulInteractiveElement as _, Styled as _,
+    Task, TestSupportExt as _, WeakEntity, Window, base::FocusTrapElement as _, px, size,
 };
 use lobby_client::{
     Intent, LobbyState, ScreenSource, SourceId, StrainWarning, Thumbnails, list_sources,
@@ -149,11 +149,15 @@ impl LobbyView {
             let lobby = lobby.clone();
             dialog
                 .close_button(false)
+                .p_0()
                 .w(device(PICKER_W, window))
                 .child(body.clone())
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, window, cx| {
                     let _ = lobby.update(cx, |v, cx| {
                         v.picker = None;
+                        if !window.last_input_was_keyboard() {
+                            v.focus_composer(window, cx);
+                        }
                         cx.notify();
                     });
                 })
@@ -558,6 +562,7 @@ impl LobbyView {
                 }))
                 .children(hint)
                 .test_support()
+                .focus_trap("share-fullscreen-overlay", &self.fullscreen_focus)
                 .into_any_element(),
         )
     }

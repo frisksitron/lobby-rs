@@ -155,7 +155,10 @@ impl RenderOnce for WatchTile {
             // Its press is the tile's, not the row's: the Member card stays shut.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(press.zip(self.on_press), |b, (press, on_press)| {
-                b.on_click(move |_, window, cx| on_press(press.clone(), window, cx))
+                b.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_press(press.clone(), window, cx);
+                })
             });
         div()
             .flex_shrink_0()

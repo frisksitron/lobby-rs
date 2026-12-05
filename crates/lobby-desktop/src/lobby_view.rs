@@ -16,7 +16,7 @@ mod share;
 mod toasts;
 mod voice;
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Weak, time::Duration};
 
 use gpui_kit::{
     AnyElement, AnyView, AppContext as _, ClipboardItem, Context, DragMoveEvent, Entity,
@@ -25,7 +25,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, base::GlobalState, canvas, div, prelude::FluentBuilder as _,
 };
 use lobby_client::{Intent, Issue, IssueKind, LobbyState, Phase, UiEffect, local_time};
-use lobby_protocol::{AccessRequestId, Attachment, MessageId, UnixMs};
+use lobby_protocol::{AccessRequestId, Attachment, Member, MessageId, UnixMs, UserId};
 use std::collections::{BTreeMap, BTreeSet};
 
 use composer::composer_placeholder;
@@ -114,6 +114,11 @@ fn saved_or_live_name(
         .to_owned()
 }
 
+type CachedInkAuthors = (
+    Weak<BTreeMap<UserId, Member>>,
+    crate::components::ink::InkAuthors,
+);
+
 pub struct LobbyView {
     session: Entity<SessionEntity>,
     issues: Entity<IssueCenter>,
@@ -161,6 +166,9 @@ pub struct LobbyView {
     copied_timer: Option<Task<()>>,
     /// Over the monitor or window this Member shares, while they share one.
     overlay: Option<overlay::Overlay>,
+    /// Cached ink palette keyed by the current Members map pointer, so watching a share does not
+    /// re-sort all Members on every frame.
+    ink_authors_cache: RefCell<Option<CachedInkAuthors>>,
     /// The OS window this view is in, which may be on the shared monitor.
     host_window: Option<crate::host::NativeWindow>,
     /// The ones that belong to the window the view is in ([`Self::bind_window`]).
@@ -338,6 +346,7 @@ impl LobbyView {
             copied_until: None,
             copied_timer: None,
             overlay: None,
+            ink_authors_cache: RefCell::new(None),
             host_window: crate::host::NativeWindow::of(window),
             window_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
@@ -599,9 +608,12 @@ impl LobbyView {
                 .w(device(dialog_width(design_viewport(window).0), window))
                 .child(body.clone())
                 .footer(AttachmentDialog::footer(&body, cx))
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, window, cx| {
                     let _ = lobby.update(cx, |v, cx| {
                         v.attachment_dialog = None;
+                        if !window.last_input_was_keyboard() {
+                            v.focus_composer(window, cx);
+                        }
                         cx.notify();
                     });
                 })
@@ -729,6 +741,26 @@ impl LobbyView {
             cx.weak_entity(),
             cx,
         )
+    }
+
+    /// Opens the info-only Member Card when a chat mention chip is clicked.
+    pub(super) fn open_mention_card(
+        &mut self,
+        name: &str,
+        at: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let user = self.session.read(cx).state().and_then(|s| {
+            s.members
+                .values()
+                .find(|m| m.username.as_str().eq_ignore_ascii_case(name))
+                .map(|m| m.id.clone())
+        });
+        if let Some(user) = user {
+            self.members
+                .update(cx, |m, cx| m.open_mention_panel(&user, at, window, cx));
+        }
     }
 
     fn unreached(

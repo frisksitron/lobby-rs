@@ -94,6 +94,8 @@ impl LobbyView {
             window.remove_notification::<ConnectionToast>(cx);
             window.remove_notification::<DecisionToast>(cx);
             self.decision_toasts.clear();
+        } else if !window.last_input_was_keyboard() {
+            self.focus_composer(window, cx);
         }
         cx.notify();
     }

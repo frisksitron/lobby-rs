@@ -98,6 +98,7 @@ fn scroll_row(chips: Vec<AnyElement>, window: &mut Window, cx: &mut App) -> impl
                 .w_full()
                 .min_w_0()
                 .gap_2()
+                .px(u(ROW_AIR))
                 .py(u(ROW_AIR))
                 .overflow_x_scroll()
                 .lock_scroll_axis()

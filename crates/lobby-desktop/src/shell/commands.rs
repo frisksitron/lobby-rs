@@ -244,6 +244,22 @@ impl gpui_kit::base::RootPlugin for CommandKeys {
         }
     }
 
+    fn style(
+        &self,
+        surface: &mut gpui_kit::Stateful<gpui_kit::Div>,
+        _: &mut Window,
+        _: &mut gpui_kit::App,
+    ) {
+        use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
+        // Track fallback focus on Root itself (inside key_context("Root")), so Tab and Shift-Tab
+        // still work whenever an inner control unmounts or no inner control holds focus.
+        let taken = std::mem::replace(surface, gpui_kit::div().id("root"));
+        *surface = taken
+            .role(gpui_kit::Role::Region)
+            .aria_label("Lobby")
+            .track_focus(&self.focus);
+    }
+
     fn decorate(
         &self,
         surface: gpui_kit::AnyElement,
@@ -251,10 +267,7 @@ impl gpui_kit::base::RootPlugin for CommandKeys {
         _: &mut Window,
         _: &mut gpui_kit::App,
     ) -> impl gpui_kit::IntoElement {
-        use gpui_kit::{
-            InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
-            Styled as _,
-        };
+        use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
         let shell = root
             .view()
             .clone()
@@ -264,10 +277,7 @@ impl gpui_kit::base::RootPlugin for CommandKeys {
         // Raw key-downs arrive after interception and carry is_held, unlike KeystrokeEvent.
         gpui_kit::div()
             .id("lobby-window")
-            .role(gpui_kit::Role::Region)
-            .aria_label("Lobby")
             .size_full()
-            .track_focus(&self.focus)
             .capture_key_down(move |event, window, cx| {
                 if let Some(shell) = &shell {
                     let _ = shell.update(cx, |shell, cx| shell.command_key_down(event, window, cx));

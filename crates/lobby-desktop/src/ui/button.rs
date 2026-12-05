@@ -166,12 +166,6 @@ impl Button {
         self
     }
 
-    /// Keeps an Other key down while its command is on, even during a cooldown.
-    pub(crate) fn tab_stop(mut self, tab_stop: bool) -> Self {
-        self.base = self.base.tab_stop(tab_stop);
-        self
-    }
-
     /// Makes the button a toggle that is on or off for a screen reader, such as Mute.
     pub fn toggled(mut self, on: bool) -> Self {
         self.toggled = Some(on);

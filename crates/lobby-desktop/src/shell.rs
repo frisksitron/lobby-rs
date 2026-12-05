@@ -291,6 +291,7 @@ pub struct Shell {
     /// The Settings page, over whatever route the person is on while it is open.
     pub settings: Option<Entity<SettingsView>>,
     settings_events: Option<Subscription>,
+    settings_return_focus: Option<gpui_kit::FocusHandle>,
     /// What Sign In says once the URL step reached the Lobby (a session that ended before its
     /// READY, so its `LobbyInfo` had to be fetched again).
     auth_next: Option<(LobbyOrigin, Feedback)>,
@@ -594,6 +595,7 @@ impl Shell {
             icons,
             settings: None,
             settings_events: None,
+            settings_return_focus: None,
             auth_next: None,
             signing_out: None,
             switching: None,

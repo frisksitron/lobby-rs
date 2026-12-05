@@ -6,8 +6,8 @@ use std::{f32::consts::TAU, rc::Rc, time::Duration};
 
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity,
-    FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, MouseButton, ObjectFit,
-    ParentElement, PathBuilder, Pixels, Refineable as _, RenderOnce, SharedString,
+    FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ObjectFit, ParentElement, PathBuilder, Pixels, Refineable as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, StyledImage as _,
     TestSupportExt as _, Window,
     assets::IconName,
@@ -69,6 +69,7 @@ pub struct Cards {
     pub max_w: f32,
     pub on_open: OpenAttachment,
     pub on_change: ChangeMessage,
+    pub on_mention: Option<super::mention_chip::OnMention>,
 }
 
 pub fn picture_box(p: Preview, max_w: f32) -> (f32, f32) {
@@ -163,6 +164,117 @@ pub(super) fn attachment_cards_with_radius(
         .children(children)
 }
 
+fn activates(ev: &KeyDownEvent) -> bool {
+    let m = ev.keystroke.modifiers;
+    !m.control
+        && !m.alt
+        && !m.platform
+        && !m.shift
+        && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+}
+
+#[derive(IntoElement)]
+struct PictureCard {
+    id: SharedString,
+    w: f32,
+    h: f32,
+    radius: f32,
+    pending: bool,
+    slot: Slot,
+    attachment: Attachment,
+    on_open: OpenAttachment,
+}
+
+impl RenderOnce for PictureCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, muted, muted_fg, ring) = (
+            theme.border,
+            theme.muted,
+            theme.muted_foreground,
+            theme.ring,
+        );
+        let inner_radius = u(nested_radius(self.radius, BORDER));
+        let inner: AnyElement = match self.slot {
+            Slot::Ready(image) => img(image)
+                .size_full()
+                .rounded(inner_radius)
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            Slot::Loading => Skeleton::new()
+                .size_full()
+                .rounded(inner_radius)
+                .into_any_element(),
+            Slot::Failed => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::ImageOff)
+                        .size(u(20.))
+                        .text_color(muted_fg),
+                )
+                .into_any_element(),
+        };
+        let focus = window
+            .use_keyed_state((ElementId::from(self.id.clone()), "focus"), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        let focused = focus.is_focused(window);
+        let shape = StyleRefinement::default()
+            .border_1()
+            .rounded(u(self.radius));
+        let focus_ring = focused.then(|| ui::focus_ring(&shape, window, cx));
+        let open = self.on_open;
+        let attachment = self.attachment;
+        let name: SharedString = attachment.name.clone().into();
+        div()
+            .id(self.id)
+            .test_support()
+            .relative()
+            .flex_shrink_0()
+            .w(u(self.w))
+            .h(u(self.h))
+            .rounded(u(self.radius))
+            .border_1()
+            .border_color(if focused { ring } else { border })
+            .bg(muted)
+            .cursor_pointer()
+            .hover(move |s| s.border_color(ring))
+            .role(gpui_kit::Role::Button)
+            .aria_label(name.clone())
+            .track_focus(&focus)
+            .key_context(ui::PRESSABLE)
+            .on_key_down({
+                let (open, attachment) = (open.clone(), attachment.clone());
+                move |ev, window, cx| {
+                    if activates(ev) {
+                        cx.stop_propagation();
+                        open(&attachment, CardAction::View, window, cx);
+                    }
+                }
+            })
+            .tooltip(move |_, cx| ui::tooltip(name.clone(), cx))
+            .on_click({
+                let (open, attachment) = (open.clone(), attachment.clone());
+                move |_, window, cx| open(&attachment, CardAction::View, window, cx)
+            })
+            .child(
+                div()
+                    .size_full()
+                    .rounded(inner_radius)
+                    .overflow_hidden()
+                    .when(self.pending, |d| d.opacity(0.7))
+                    .child(inner),
+            )
+            .children(focus_ring)
+            .context_menu(card_menu(attachment, open))
+    }
+}
+
 fn picture_card(
     id: SharedString,
     a: &Attachment,
@@ -174,67 +286,17 @@ fn picture_card(
 ) -> AnyElement {
     let (w, h) = picture_box(p, cards.max_w);
     let slot = (cards.images)(&a.id, cx);
-    let theme = cx.theme();
-    let (border, muted, muted_fg, ring) = (
-        theme.border,
-        theme.muted,
-        theme.muted_foreground,
-        theme.ring,
-    );
-    let inner_radius = u(nested_radius(radius, BORDER));
-    let inner: AnyElement = match slot {
-        Slot::Ready(image) => img(image)
-            .size_full()
-            .rounded(inner_radius)
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        Slot::Loading => Skeleton::new()
-            .size_full()
-            .rounded(inner_radius)
-            .into_any_element(),
-        Slot::Failed => div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                Icon::new(IconName::ImageOff)
-                    .size(u(20.))
-                    .text_color(muted_fg),
-            )
-            .into_any_element(),
-    };
-    let open = cards.on_open.clone();
-    let attachment = a.clone();
-    let name: SharedString = a.name.clone().into();
-    div()
-        .id(id)
-        .flex_shrink_0()
-        .w(u(w))
-        .h(u(h))
-        .rounded(u(radius))
-        .overflow_hidden()
-        .border_1()
-        .border_color(border)
-        .bg(muted)
-        .cursor_pointer()
-        .hover(move |s| s.border_color(ring))
-        .role(gpui_kit::Role::Button)
-        .aria_label(name.clone())
-        .tooltip(move |_, cx| ui::tooltip(name.clone(), cx))
-        .on_click({
-            let (open, attachment) = (open.clone(), attachment.clone());
-            move |_, window, cx| open(&attachment, CardAction::View, window, cx)
-        })
-        .child(
-            div()
-                .size_full()
-                .when(pending, |d| d.opacity(0.7))
-                .child(inner),
-        )
-        .test_support()
-        .context_menu(card_menu(attachment, open))
-        .into_any_element()
+    PictureCard {
+        id,
+        w,
+        h,
+        radius,
+        pending,
+        slot,
+        attachment: a.clone(),
+        on_open: cards.on_open.clone(),
+    }
+    .into_any_element()
 }
 
 /// Open only for what the preview dialog lets Open: the same allowlist.
@@ -279,8 +341,6 @@ fn file_card(
         .flex_shrink_0()
         .max_w_full()
         .min_w_0()
-        .role(gpui_kit::Role::Button)
-        .aria_label(SharedString::from(a.name.clone()))
         .child(
             FileCard::new(
                 SharedString::from(format!("{id}-card")),
@@ -553,6 +613,7 @@ impl RenderOnce for FileCard {
             Some(p) => format!("{} · {}%", self.detail, p.round() as u32).into(),
             None => self.detail,
         };
+        let label_name = self.title.clone();
         let title = div()
             .max_w_full()
             .min_w_0()
@@ -581,6 +642,18 @@ impl RenderOnce for FileCard {
             );
 
         let id = self.id;
+        let focus = clickable.then(|| {
+            window
+                .use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
+                    cx.focus_handle().tab_stop(true)
+                })
+                .read(cx)
+                .clone()
+        });
+        let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
+        let ring_color = cx.theme().ring;
+        let shape = StyleRefinement::default().border_1().rounded(radius);
+        let focus_ring = focused.then(|| ui::focus_ring(&shape, window, cx));
         let mut card = div()
             .relative()
             .flex()
@@ -595,7 +668,13 @@ impl RenderOnce for FileCard {
             .pr(u(m.pad_end))
             .rounded(radius)
             .border_1()
-            .border_color(if failed { destructive } else { border })
+            .border_color(if focused {
+                ring_color
+            } else if failed {
+                destructive
+            } else {
+                border
+            })
             .when(self.upload == Upload::Waiting, |c| c.border_dashed())
             .bg(background)
             .text_color(foreground)
@@ -612,12 +691,25 @@ impl RenderOnce for FileCard {
             .child(media)
             .child(content)
             .when_some(percent, |c, p| c.child(upload_bar(p, radius, primary)))
-            .when_some(self.on_click, |c, on_click| {
+            .when_some(self.on_click.zip(focus), |c, (on_click, focus)| {
+                let key_click = on_click.clone();
                 c.child(
                     div()
                         .id(ElementId::from(id.clone()))
+                        .test_support()
+                        .role(gpui_kit::Role::Button)
+                        .aria_label(label_name)
+                        .track_focus(&focus)
+                        .key_context(ui::PRESSABLE)
+                        .cursor_pointer()
                         .absolute()
                         .inset_0()
+                        .on_key_down(move |ev, window, cx| {
+                            if activates(ev) {
+                                cx.stop_propagation();
+                                key_click(&ClickEvent::default(), window, cx);
+                            }
+                        })
                         .on_click(move |event, window, cx| on_click(event, window, cx)),
                 )
             })
@@ -632,7 +724,8 @@ impl RenderOnce for FileCard {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .children(self.actions),
                 )
-            });
+            })
+            .children(focus_ring);
         card.style().refine(&self.style);
         match self.tooltip {
             Some(text) => card

@@ -4,8 +4,9 @@
 //! [`ComposerEvent`], which owns the notifications and the feed.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
+    sync::Weak,
     time::{Duration, Instant},
 };
 
@@ -20,12 +21,12 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 use lobby_client::{
-    AttachError, DraftId, DraftSource, DraftState, Intent, Issue, IssueKind, PastedFormat,
-    SendBlock,
+    AttachError, DraftAttachment, DraftId, DraftSource, DraftState, Intent, Issue, IssueKind,
+    PastedFormat, SendBlock,
     compose::{self, Enter, Format, MentionTarget},
     copy,
 };
-use lobby_protocol::MessageId;
+use lobby_protocol::{Member, MessageId, UserId};
 
 use super::forward;
 use crate::scale::{u, window_scale};
@@ -160,6 +161,8 @@ pub struct ComposerView {
     mention_dismissed: Option<usize>,
     /// The mention menu was drawn at the last render, so a change event re-renders when it goes.
     mention_open: bool,
+    last_drafts: Vec<DraftAttachment>,
+    last_members: Weak<BTreeMap<UserId, Member>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -247,6 +250,8 @@ impl ComposerView {
             mention_pick: 0,
             mention_dismissed: None,
             mention_open: false,
+            last_drafts: Vec::new(),
+            last_members: Weak::new(),
             _subscriptions: subscriptions,
         };
         if let Some(text) = this.unsent(cx) {
@@ -455,17 +460,29 @@ impl ComposerView {
         let Some(s) = self.session.read(cx).state() else {
             return;
         };
-        let failed: Vec<(DraftId, String)> = s
-            .drafts
-            .items()
-            .iter()
-            .filter_map(|d| match &d.state {
-                DraftState::Failed { reason, .. } => Some((d.id, format!("{}: {reason}", d.name))),
-                _ => None,
-            })
-            .collect();
-        self.notify_failed_drafts(failed, cx);
-        cx.notify();
+        let drafts_changed = s.drafts.items() != self.last_drafts.as_slice();
+        let next_members = s.members.downgrade();
+        let members_changed = !self.last_members.ptr_eq(&next_members);
+        self.last_members = next_members;
+        if drafts_changed {
+            self.last_drafts = s.drafts.items().to_vec();
+            let failed: Vec<(DraftId, String)> = self
+                .last_drafts
+                .iter()
+                .filter_map(|d| match &d.state {
+                    DraftState::Failed { reason, .. } => {
+                        Some((d.id, format!("{}: {reason}", d.name)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            self.notify_failed_drafts(failed, cx);
+        }
+        let mentions_active =
+            members_changed && (self.mention_open || self.value(cx).contains('@'));
+        if drafts_changed || mentions_active {
+            cx.notify();
+        }
     }
 
     fn notify_failed_drafts(&mut self, failed: Vec<(DraftId, String)>, cx: &mut Context<Self>) {
@@ -919,13 +936,13 @@ impl ComposerView {
             v.format(format, window, cx)
         }))
         .active(self.formats_at_caret(cx));
-        let mut send = composer_key(
+        let send = composer_key(
             ui::Button::new("send")
                 .accessibility_label("Send")
                 .debug_selector(|| "send".into())
                 .icon(IconName::Send)
                 .size(ui::Size::Dock)
-                .when(can_send, |b| b.variant(ui::Variant::Main))
+                .text_color(if can_send { cx.theme().foreground } else { ink })
                 .disabled(!can_send)
                 .tooltip(match blocked {
                     _ if editing => SharedString::from("Save (Enter)"),
@@ -947,9 +964,6 @@ impl ComposerView {
                 })),
             SEND_WIDTH,
         );
-        if !can_send {
-            send = send.text_color(ink);
-        }
         div()
             .w_full()
             .flex()
@@ -1004,7 +1018,7 @@ impl Render for ComposerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let value = self.value(cx);
         self.empty = value.trim().is_empty();
-        let drafts: Vec<lobby_client::DraftAttachment> = self
+        let drafts: Vec<DraftAttachment> = self
             .session
             .read(cx)
             .state()

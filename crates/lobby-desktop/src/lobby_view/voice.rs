@@ -130,9 +130,12 @@ impl LobbyView {
                     window,
                 ))
                 .child(body.clone())
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, window, cx| {
                     let _ = lobby.update(cx, |v, cx| {
                         v.voice_stats = None;
+                        if !window.last_input_was_keyboard() {
+                            v.focus_composer(window, cx);
+                        }
                         cx.notify();
                     });
                 })

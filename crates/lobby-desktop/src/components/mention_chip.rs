@@ -1,9 +1,11 @@
 //! `lobby_client::message_text` writes a mention as a link whose URL has the [`MENTION_SCHEME`].
 //! This plugin takes that link before the Markdown view makes it clickable.
 
+use std::sync::Arc;
+
 use gpui_kit::{
-    App, BorderStyle, Bounds, ContentMask, Edges, Entity, FontWeight, Hsla, ParentElement as _,
-    Pixels, Styled as _, Window,
+    App, BorderStyle, Bounds, ContentMask, Edges, Entity, FontWeight, Hsla,
+    InteractiveElement as _, MouseButton, ParentElement as _, Pixels, Point, Styled as _, Window,
     base::{
         InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
         input::TextareaState, markdown_ast::Node,
@@ -84,13 +86,18 @@ pub(crate) fn paint_in_field(
     });
 }
 
+/// Invoked when a member mention chip in chat is clicked, with the lowercase username and
+/// click position.
+pub type OnMention = Arc<dyn Fn(&str, Point<Pixels>, &mut Window, &mut App) + Send + Sync>;
+
 pub struct MentionChip {
     mine: bool,
+    on_mention: Option<OnMention>,
 }
 
 impl MentionChip {
-    pub(super) fn new(mine: bool) -> Self {
-        Self { mine }
+    pub(super) fn new(mine: bool, on_mention: Option<OnMention>) -> Self {
+        Self { mine, on_mention }
     }
 }
 
@@ -101,7 +108,7 @@ impl MarkdownPlugin for MentionChip {
 
     fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         let Node::Link(link) = node else { return None };
-        link.url.strip_prefix(MENTION_SCHEME)?;
+        let target = link.url.strip_prefix(MENTION_SCHEME)?;
         let words: String = link
             .children
             .iter()
@@ -110,7 +117,7 @@ impl MarkdownPlugin for MentionChip {
                 _ => None,
             })
             .collect();
-        Some(MarkdownNode::new(NAME, ()).text(words))
+        Some(MarkdownNode::new(NAME, target.to_owned()).text(words))
     }
 
     fn render_inline(
@@ -128,6 +135,16 @@ impl MarkdownPlugin for MentionChip {
         } else {
             (cx.theme().link, None)
         };
+        let target = node
+            .data::<String>()
+            .filter(|t| t.as_str() != lobby_protocol::EVERYONE)
+            .cloned();
+        let clickable = target.zip(self.on_mention.clone());
+        let hover_bg = if self.mine {
+            gpui_kit::white().opacity(MENTION_FILL_OPACITY + 0.08)
+        } else {
+            cx.theme().primary.opacity(0.12)
+        };
         Some(InlineElement::new(
             div()
                 .relative()
@@ -144,6 +161,17 @@ impl MarkdownPlugin for MentionChip {
                             .rounded(u(RADIUS))
                             .bg(fill),
                     )
+                })
+                .when_some(clickable, |d, (target, on_mention)| {
+                    let selector = target.clone();
+                    d.debug_selector(move || format!("mention-{selector}"))
+                        .rounded(u(RADIUS))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                            cx.stop_propagation();
+                            on_mention(&target, ev.position, window, cx);
+                        })
                 })
                 .text_color(ink)
                 .text_size(context.font_size())

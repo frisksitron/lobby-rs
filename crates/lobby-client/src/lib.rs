@@ -81,8 +81,8 @@ pub use state::{
 };
 pub use task::{ClientTask, TaskGone};
 pub use time::{
-    day_label, full_time, local_date, local_date_time, local_day, local_time, time_ago, today,
-    until_tomorrow,
+    day_label, full_time, local_date, local_date_time, local_day, local_stamp, local_time,
+    time_ago, today, until_tomorrow,
 };
 pub use tokens::{KeyringTokenStore, MemoryTokenStore, TokenStore, TokenStoreError};
 pub use volume::Volume;
