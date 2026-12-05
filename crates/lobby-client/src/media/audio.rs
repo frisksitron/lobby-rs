@@ -849,7 +849,8 @@ fn stereo_output(
                 let n = mono.len().min(OUTPUT_SCRATCH);
                 let buf = &mut stereo[..n * 2];
                 render(buf);
-                for (m, lr) in mono[..n].iter_mut().zip(buf.chunks_exact(2)) {
+                let (pairs, _) = buf.as_chunks::<2>();
+                for (m, lr) in mono[..n].iter_mut().zip(pairs) {
                     *m = (lr[0] + lr[1]) * 0.5;
                 }
             },

@@ -263,7 +263,7 @@ fn host_events_for(
     // Linux registers the icon on a thread of its own and the Shell takes it within a time limit:
     // a stalled bus must not hold up the start.
     #[cfg(target_os = "linux")]
-    let tray = Tray::register(&env.tray_tooltip(), shown, events);
+    let tray = Tray::register(&env.tray_tooltip(), shown, events.clone());
     #[cfg(not(target_os = "linux"))]
     let tray = Tray::add(&env.tray_tooltip(), shown, events.clone());
     #[cfg(not(target_os = "linux"))]

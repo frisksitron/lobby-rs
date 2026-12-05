@@ -12,6 +12,7 @@ const VOICE_BITRATE: i32 = 128_000;
 /// Studio Mode's mono bitrate: CELT at this rate is close to transparent.
 const STUDIO_BITRATE: i32 = 256_000;
 /// Stereo Screen Share audio bitrate: Music/game audio at 160 kbps VBR is transparent.
+#[cfg(windows)]
 const SHARE_AUDIO_BITRATE: i32 = 160_000;
 /// The loss the encoder plans FEC for (no RTCP feedback drives it yet).
 const EXPECTED_LOSS_PERCENT: i32 = 5;

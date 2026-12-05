@@ -60,6 +60,7 @@ pub(super) struct VoiceRoutes {
     #[cfg(windows)]
     share_frames: Option<(rtrb::Consumer<EncodedShareAudio>, Arc<Notify>)>,
     opus_pt: Option<Pt>,
+    #[cfg(windows)]
     share_opus_pt: Option<Pt>,
     routes: HashMap<Mid, Route>,
     watch_audio: HashMap<Mid, UserId>,
@@ -90,6 +91,7 @@ impl VoiceRoutes {
             #[cfg(windows)]
             share_frames: None,
             opus_pt: None,
+            #[cfg(windows)]
             share_opus_pt: None,
             routes: HashMap::new(),
             watch_audio: HashMap::new(),

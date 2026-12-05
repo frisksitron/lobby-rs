@@ -313,7 +313,9 @@ pub(super) fn output(
             let mono = &mut scratch[..chunk.len() / (BYTES_PER_SAMPLE * PLAY_CHANNELS)];
             render(mono);
             for (frame, sample) in chunk
-                .chunks_exact_mut(BYTES_PER_SAMPLE * PLAY_CHANNELS)
+                .as_chunks_mut::<{ BYTES_PER_SAMPLE * PLAY_CHANNELS }>()
+                .0
+                .iter_mut()
                 .zip(mono.iter())
             {
                 let sample = sample.to_le_bytes();
