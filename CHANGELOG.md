@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 (2026-12-05)
+
+### New
+
+- Redesign the Lobby window and add custom keys.json shortcuts
+- Share screen and window audio with per-stream volume
+- Add push-to-talk and global voice hotkeys on windows
+- Add message replies and emoji reactions
+- Search messages with full-text search
+
+### Fixed
+
+- Prevent typing bursts and large rooms from dropping connections
+- Make keyboard navigation work and keep large lobbies fast
+
+### Improved
+
+- Speed up voice and screen share forwarding under load
+- Speed up concurrent image uploads and cap upload threads
+- Reduce cpu and memory use during busy chat
+
 ## 0.1.6 (2026-11-14)
 
 ### New
