@@ -107,7 +107,7 @@ async fn an_upload_is_sent_and_the_other_member_sees_the_preview() {
         .chat
         .values()
         .find(|m| m.nonce == sent.nonce)
-        .cloned()
+        .map(|m| (**m).clone())
         .unwrap();
     assert_eq!(
         seen.attachments, sent.attachments,

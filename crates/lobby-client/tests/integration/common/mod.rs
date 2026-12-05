@@ -337,7 +337,7 @@ impl Member {
             .chat
             .values()
             .find(|m| m.nonce == nonce)
-            .cloned()
+            .map(|m| (**m).clone())
             .expect("confirmed")
     }
 

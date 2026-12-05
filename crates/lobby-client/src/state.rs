@@ -41,6 +41,12 @@ impl<T> Deref for Shared<T> {
     }
 }
 
+impl<T> From<T> for Shared<T> {
+    fn from(v: T) -> Self {
+        Self(Arc::new(v))
+    }
+}
+
 impl<T: Clone> DerefMut for Shared<T> {
     fn deref_mut(&mut self) -> &mut T {
         Arc::make_mut(&mut self.0)
@@ -218,10 +224,11 @@ pub struct LobbyState {
     pub phase: Phase,
     pub me: Option<UserId>,
     pub lobby: Option<LobbyInfo>,
-    pub members: BTreeMap<UserId, Member>,
-    /// Keyed by id, so REST pages and live `MESSAGE_CREATE`s merge without races. Shared, so a
-    /// round that leaves the Messages alone neither compares nor copies them.
-    pub chat: Shared<BTreeMap<MessageId, Message>>,
+    /// Shared, so message, typing and media rounds neither compare nor copy the roster.
+    pub members: Shared<BTreeMap<UserId, Member>>,
+    /// Keyed by id, so REST pages and live `MESSAGE_CREATE`s merge without races. Shared and
+    /// `Arc`-valued, so adding a Message copies the map's pointers rather than every Message body.
+    pub chat: Shared<BTreeMap<MessageId, Arc<Message>>>,
     /// How many times a loaded Message's author name or avatar was rewritten by a rename or a new
     /// avatar: a view that keeps rows built from `chat` sees it move.
     pub author_changes: u64,
@@ -252,7 +259,7 @@ impl Default for LobbyState {
             phase: Phase::Connecting { attempt: 0 },
             me: None,
             lobby: None,
-            members: BTreeMap::new(),
+            members: Shared::default(),
             chat: Shared::default(),
             author_changes: 0,
             chat_changes: 0,
@@ -392,11 +399,13 @@ impl LobbyState {
                 self.me = Some(ready.me.clone());
                 self.account.email = Some(ready.email.clone());
                 self.lobby = Some(ready.lobby.clone());
-                self.members = ready
-                    .members
-                    .iter()
-                    .map(|m| (m.id.clone(), m.clone()))
-                    .collect();
+                self.members = Shared::from(
+                    ready
+                        .members
+                        .iter()
+                        .map(|m| (m.id.clone(), m.clone()))
+                        .collect::<BTreeMap<_, _>>(),
+                );
                 self.refresh_authors();
                 self.sync_ink();
                 self.access_requests = ready.access_requests.clone();
@@ -423,7 +432,9 @@ impl LobbyState {
                 if member.presence == Presence::Offline {
                     self.typing.remove(&member.id);
                 }
-                self.members.insert(member.id.clone(), member.clone());
+                if self.members.get(&member.id) != Some(member) {
+                    self.members.insert(member.id.clone(), member.clone());
+                }
                 self.set_deactivated(&member.id, false);
                 self.refresh_authors();
                 self.sync_ink();
@@ -463,10 +474,16 @@ impl LobbyState {
                 Applied::Nothing
             }
             ServerMsg::VoiceSpeaking(s) => {
-                if let Some(voice) = self
+                let changed = self
                     .members
-                    .get_mut(&s.user_id)
-                    .and_then(|m| m.voice.as_mut())
+                    .get(&s.user_id)
+                    .and_then(|m| m.voice)
+                    .is_some_and(|v| v.speaking != s.speaking);
+                if changed
+                    && let Some(voice) = self
+                        .members
+                        .get_mut(&s.user_id)
+                        .and_then(|m| m.voice.as_mut())
                 {
                     voice.speaking = s.speaking;
                 }
@@ -492,8 +509,11 @@ impl LobbyState {
     /// not finished starts over: its newest Message may sit above a hole.
     pub fn resumed(&self) -> LobbyState {
         let mut members = self.members.clone();
-        if let Some(me) = self.me.as_ref().and_then(|me| members.get_mut(me)) {
-            me.voice = None;
+        if let Some(me) = self.me.as_ref()
+            && members.get(me).is_some_and(|m| m.voice.is_some())
+            && let Some(m) = members.get_mut(me)
+        {
+            m.voice = None;
         }
         let whole = self.history == History::Loaded;
         LobbyState {
@@ -536,13 +556,14 @@ impl LobbyState {
 
     // Each of these looks before it writes: a write copies the Messages the last snapshot shares.
     fn set_deactivated(&mut self, author: &UserId, deactivated: bool) {
-        let stale = |m: &Message| &m.author.id == author && m.author.deactivated != deactivated;
+        let stale =
+            |m: &Arc<Message>| &m.author.id == author && m.author.deactivated != deactivated;
         if !self.chat.values().any(stale) {
             return;
         }
         for m in self.chat.values_mut() {
-            if &m.author.id == author {
-                m.author.deactivated = deactivated;
+            if &m.author.id == author && m.author.deactivated != deactivated {
+                Arc::make_mut(m).author.deactivated = deactivated;
             }
         }
     }
@@ -551,7 +572,7 @@ impl LobbyState {
     /// roster says otherwise (a rename or a new picture, live or while this client was away), the
     /// Message follows it.
     fn refresh_authors(&mut self) {
-        let stale = |m: &Message| {
+        let stale = |m: &Arc<Message>| {
             self.members.get(&m.author.id).is_some_and(|member| {
                 m.author.username != member.username.as_str() || m.author.avatar != member.avatar
             })
@@ -559,13 +580,15 @@ impl LobbyState {
         if !self.chat.values().any(stale) {
             return;
         }
+        let members = self.members.clone();
         for m in self.chat.values_mut() {
-            let Some(member) = self.members.get(&m.author.id) else {
+            let Some(member) = members.get(&m.author.id) else {
                 continue;
             };
             if m.author.username != member.username.as_str() || m.author.avatar != member.avatar {
-                m.author.username = member.username.to_string();
-                m.author.avatar = member.avatar.clone();
+                let msg = Arc::make_mut(m);
+                msg.author.username = member.username.to_string();
+                msg.author.avatar = member.avatar.clone();
                 self.author_changes += 1;
             }
         }
@@ -793,13 +816,13 @@ impl LobbyState {
         }
         // Read first: a write to the shared Messages copies them, so only a change writes.
         match self.chat.get(&m.id) {
-            Some(old) if *old == m => {}
+            Some(old) if **old == m => {}
             Some(_) => {
-                self.chat.insert(m.id, m);
+                self.chat.insert(m.id, Arc::new(m));
                 self.chat_changes += 1;
             }
             None if add => {
-                self.chat.insert(m.id, m);
+                self.chat.insert(m.id, Arc::new(m));
             }
             None => {}
         }

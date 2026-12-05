@@ -1268,7 +1268,7 @@ mod tests {
             edited_at: None,
             rev: None,
         };
-        state.chat.insert(id, message);
+        state.chat.insert(id, Arc::new(message));
     }
 
     fn frame(cx: &mut VisualTestContext) {
