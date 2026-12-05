@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 (2026-12-05)
+
+### Fixed
+
+- Render emotes in reply quotes, unify reply bar, and polish reply jumps
+
 ## 0.2.1 (2026-12-05)
 
 ### New
