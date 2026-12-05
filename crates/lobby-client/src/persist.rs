@@ -3,7 +3,7 @@
 //! the desktop runs off the UI thread (and synchronously on quit).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write as _},
     path::{Path, PathBuf},
@@ -21,14 +21,15 @@ pub struct Persisted {
     pub lobbies: Vec<Lobby>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_active: Option<LobbyOrigin>,
-    /// The member sidebar's width as the person left it, in whole design pixels (what they are
-    /// at a UI scale of 100%); clamped to the window when shown. `None` is the default width.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidebar_width: Option<u32>,
-    /// The member sidebar was put away. It comes back at `sidebar_width`. Layout, not a setting:
-    /// it belongs to this window.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sidebar_collapsed: bool,
+    /// The sizes the person dragged resizable panels to, keyed by panel id (`side` for the
+    /// member sidebar), in whole design pixels (at a UI scale of 100%); clamped to the window
+    /// when shown. A panel with no entry uses its default size.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_sizes: BTreeMap<String, u32>,
+    /// The nodes the person put away, by id. One comes back at its size in `node_sizes`.
+    /// Layout, not a setting: it belongs to this window.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub nodes_away: BTreeSet<String>,
     /// Where the main window was left. `None` is the default, centered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<SavedWindow>,
@@ -445,30 +446,23 @@ mod tests {
         assert_eq!(file.load().state, plain);
     }
     #[test]
-    fn a_collapsed_sidebar_is_written_only_when_it_is_and_old_files_load_open() {
+    fn a_node_put_away_is_written_only_when_it_is_and_old_files_load_with_none() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         let file = StateFile::at(path.clone());
 
         let plain = Persisted::default();
         assert!(file.write(1, &plain).unwrap());
-        assert!(
-            !fs::read_to_string(&path)
-                .unwrap()
-                .contains("sidebar_collapsed")
-        );
-        assert!(!file.load().state.sidebar_collapsed);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("nodes_away") && !text.contains("node_sizes"));
+        assert!(file.load().state.nodes_away.is_empty());
 
-        let collapsed = Persisted {
-            sidebar_width: Some(300),
-            sidebar_collapsed: true,
+        let away = Persisted {
+            node_sizes: BTreeMap::from([("side".to_owned(), 300)]),
+            nodes_away: BTreeSet::from(["side".to_owned()]),
             ..Persisted::default()
         };
-        assert!(file.write(2, &collapsed).unwrap());
-        assert_eq!(
-            file.load().state,
-            collapsed,
-            "the width it comes back at is kept"
-        );
+        assert!(file.write(2, &away).unwrap());
+        assert_eq!(file.load().state, away, "the size it comes back at is kept");
     }
 }

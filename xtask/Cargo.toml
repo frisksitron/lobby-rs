@@ -7,19 +7,23 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dependencies]
+[features]
 # `drive` seeds the scratch server's Members and reads its Magic Codes through
-# `lobby_server::testing`, whose mail sink runs on Tokio.
-lobby-server = { workspace = true, features = ["test-support"] }
+# `lobby_server::testing`, whose mail sink runs on Tokio. Off by default so `--workspace` does
+# not turn `lobby-server/test-support` on in shipped builds.
+drive = ["dep:lobby-server", "dep:tokio", "dep:keyring"]
+
+[dependencies]
+lobby-server = { workspace = true, features = ["test-support"], optional = true }
 serde_json.workspace = true
 # `dist` writes the SHA-256 the app checks its update against.
 sha2.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, optional = true }
 
 # `drive` on Linux removes a driven client's saved sessions from the Secret Service, as the
 # client's own keychain crate names them.
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring.workspace = true
+keyring = { workspace = true, optional = true }
 
 [lints]
 workspace = true

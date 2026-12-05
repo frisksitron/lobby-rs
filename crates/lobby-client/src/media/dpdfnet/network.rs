@@ -326,7 +326,7 @@ fn features(_: &Weights, st: &mut State, s: &mut Scratch) {
     for ((f, mu), bin) in feat
         .iter_mut()
         .zip(&mut st.erb_mu)
-        .zip(spec.chunks_exact(2))
+        .zip(spec.as_chunks::<2>().0.iter())
     {
         let mag = (bin[0] * bin[0] + bin[1] * bin[1]).sqrt();
         let db = (mag + 1e-10).ln() / std::f32::consts::LN_10 * 10.0;
@@ -335,9 +335,11 @@ fn features(_: &Weights, st: &mut State, s: &mut Scratch) {
     }
     let feat = st.spec_feat.push();
     for ((f, s), bin) in feat
-        .chunks_exact_mut(2)
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
         .zip(&mut st.spec_s)
-        .zip(spec.chunks_exact(2))
+        .zip(spec.as_chunks::<2>().0.iter())
     {
         let mag = (bin[0] * bin[0] + bin[1] * bin[1]).sqrt();
         *s = *s * ALPHA + mag * BETA;
@@ -348,7 +350,7 @@ fn features(_: &Weights, st: &mut State, s: &mut Scratch) {
 }
 
 fn magnitude_convs(w: &Weights, st: &mut State, s: &mut Scratch) {
-    for (f, row) in s.e0.chunks_exact_mut(C).enumerate() {
+    for (f, row) in s.e0.as_chunks_mut::<C>().0.iter_mut().enumerate() {
         row.fill(0.0);
         for t in 0..3 {
             let x = st.mag_feat.get(t);
@@ -374,7 +376,7 @@ fn magnitude_convs(w: &Weights, st: &mut State, s: &mut Scratch) {
 
 fn spectrum_convs(w: &Weights, st: &mut State, s: &mut Scratch) {
     let tmp = &mut s.tmp[..DF * C];
-    for (f, row) in tmp.chunks_exact_mut(C).enumerate() {
+    for (f, row) in tmp.as_chunks_mut::<C>().0.iter_mut().enumerate() {
         row.fill(0.0);
         for t in 0..3 {
             let x = st.spec_feat.get(t);
@@ -429,7 +431,7 @@ fn mask_upsampling(w: &Weights, _: &mut State, s: &mut Scratch) {
 fn mask_out(w: &Weights, _: &mut State, s: &mut Scratch) {
     for f in 0..MAG {
         let mut acc = 0.0;
-        for (k, wk) in w.mask_w.chunks_exact(C).enumerate() {
+        for (k, wk) in w.mask_w.as_chunks::<C>().0.iter().enumerate() {
             let fi = (f + k).wrapping_sub(1);
             if fi < MAG {
                 for (x, wv) in s.d0[fi * C..fi * C + C].iter().zip(wk) {
@@ -454,17 +456,25 @@ fn filter_gru(w: &Weights, st: &mut State, s: &mut Scratch) {
 }
 
 fn filter_pathway(w: &Weights, st: &mut State, s: &mut Scratch) {
-    for (f, out) in s.convp_raw.chunks_exact_mut(COEFS).enumerate() {
+    for (f, out) in s
+        .convp_raw
+        .as_chunks_mut::<COEFS>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         out.fill(0.0);
         for t in 0..ORDER {
             let x = &st.c0.get(t)[f * C..f * C + C];
             for (g, (xg, og)) in x
-                .chunks_exact(C / 2)
-                .zip(out.chunks_exact_mut(ORDER))
+                .as_chunks::<{ C / 2 }>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<ORDER>().0.iter_mut())
                 .enumerate()
             {
                 let wg = &w.convp_w[(t * 2 + g) * (C / 2) * ORDER..][..(C / 2) * ORDER];
-                for (xv, wi) in xg.iter().zip(wg.chunks_exact(ORDER)) {
+                for (xv, wi) in xg.iter().zip(wg.as_chunks::<ORDER>().0.iter()) {
                     for (o, wv) in og.iter_mut().zip(wi) {
                         *o += xv * wv;
                     }
@@ -487,8 +497,10 @@ fn apply(_: &Weights, st: &mut State, s: &mut Scratch) {
     let delayed = st.spec.get(0);
     let masked = st.masked.push();
     for ((m, x), g) in masked
-        .chunks_exact_mut(2)
-        .zip(delayed.chunks_exact(2))
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(delayed.as_chunks::<2>().0.iter())
         .zip(&s.mask)
     {
         m[0] = x[0] * g;

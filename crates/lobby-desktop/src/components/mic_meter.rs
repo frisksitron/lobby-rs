@@ -90,11 +90,11 @@ impl RenderOnce for MicMeterBar {
             .gap(u(SEGMENT_GAP))
             .children((0..SEGMENTS).map(|i| {
                 let on = i < lit || Some(i) == peak;
-                div()
-                    .flex_1()
-                    .h_full()
-                    .rounded(u(1.))
-                    .bg(if on { colour(i) } else { theme.muted })
+                div().flex_1().h_full().rounded_none().bg(if on {
+                    colour(i)
+                } else {
+                    crate::ui::contrast::colours(cx).meter_unlit
+                })
             }))
             .test_support()
     }

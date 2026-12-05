@@ -19,11 +19,8 @@ use super::{
     vad,
 };
 
-/// Mono Voice slots, the first ones: more than the 24 other Members a Voice holds.
+/// Mono Voice slots: more than the 24 other Members a Voice holds.
 pub(crate) const VOICE_SLOTS: usize = 28;
-/// Stereo slots for Screen Share Audio, one per Sharer, after the Voice slots.
-pub(crate) const SHARE_AUDIO_SLOTS: usize = 4;
-pub(crate) const SLOTS: usize = VOICE_SLOTS + SHARE_AUDIO_SLOTS;
 pub(crate) const PACKET_RING: usize = 32;
 const COMMAND_RING: usize = 64;
 /// Energy is published as fixed point: Σ x² · 2^24.
@@ -56,7 +53,7 @@ impl SlotStats {
     }
 }
 
-pub(crate) type StatsTable = Arc<[SlotStats; SLOTS]>;
+pub(crate) type StatsTable = Arc<[SlotStats; VOICE_SLOTS]>;
 
 /// Whether each Voice slot's Member speaks in what plays now: the V flag of the frame playing,
 /// held [`vad::HANGOVER_FRAMES`] after the last voiced one, so a mute or a gap ends it. Written
@@ -68,7 +65,7 @@ pub(crate) type SpeechTable = Arc<[AtomicBool; VOICE_SLOTS]>;
 /// (0 while Deafened). `f32` bits in atomics, so neither side waits for the other.
 pub(crate) struct Gains {
     master: AtomicU32,
-    slots: [AtomicU32; SLOTS],
+    slots: [AtomicU32; VOICE_SLOTS],
 }
 
 impl Gains {
@@ -133,9 +130,9 @@ pub(crate) struct Playout {
 
 impl Playout {
     pub fn new(tap: RenderTap, monitor: MonitorMix) -> Result<(Playout, PlayoutFeed), MediaError> {
-        let mut slots = Vec::with_capacity(SLOTS);
-        let mut producers = Vec::with_capacity(SLOTS);
-        for i in 0..SLOTS {
+        let mut slots = Vec::with_capacity(VOICE_SLOTS);
+        let mut producers = Vec::with_capacity(VOICE_SLOTS);
+        for _ in 0..VOICE_SLOTS {
             let (tx, rx) = rtrb::RingBuffer::new(PACKET_RING);
             producers.push(tx);
             slots.push(Slot {
@@ -143,11 +140,7 @@ impl Playout {
                 gain: 1.0,
                 packets: rx,
                 jitter: JitterBuffer::new(),
-                decoder: if i < VOICE_SLOTS {
-                    VoiceDecoder::mono()?
-                } else {
-                    VoiceDecoder::stereo()?
-                },
+                decoder: VoiceDecoder::new()?,
                 quiet: true,
                 hangover: 0,
             });
@@ -165,7 +158,7 @@ impl Playout {
                 gains: gains.clone(),
                 master: 1.0,
                 mix: [0.0; FRAME],
-                block: [0.0; FRAME * 2],
+                block: [0.0; FRAME],
                 pos: FRAME,
                 tap,
                 monitor,
@@ -213,9 +206,7 @@ impl Playout {
                 }
             };
             self.slots[slot].hangover = 0;
-            if let Some(speech) = self.speech.get(slot) {
-                speech.store(false, Ordering::Relaxed);
-            }
+            self.speech[slot].store(false, Ordering::Relaxed);
         }
         self.mix.fill(0.0);
         for (i, slot) in self.slots.iter_mut().enumerate() {
@@ -234,9 +225,7 @@ impl Playout {
                 Next::Frame(_) => 0,
                 _ => slot.hangover.saturating_sub(1),
             };
-            if let Some(speech) = self.speech.get(i) {
-                speech.store(slot.hangover > 0, Ordering::Relaxed);
-            }
+            self.speech[i].store(slot.hangover > 0, Ordering::Relaxed);
             // FEC and PLC are reconstructed, not received: they count as concealed. Comfort
             // fills a DTX gap or a drift insert, which is no loss.
             let counter = match next {
@@ -264,8 +253,7 @@ impl Playout {
             if let Some(counter) = counter {
                 counter.fetch_add(1, Ordering::Relaxed);
             }
-            let block = &self.block[..FRAME];
-            let energy: f32 = block.iter().map(|s| s * s).sum();
+            let energy: f32 = self.block.iter().map(|s| s * s).sum();
             slot.quiet = energy < vad::MIN_RMS * vad::MIN_RMS * FRAME as f32;
             stats
                 .energy
@@ -276,7 +264,7 @@ impl Playout {
                 .dropped
                 .store(slot.jitter.counts.dropped, Ordering::Relaxed);
             let gain = self.gains.slot(i);
-            mixer::add_gain(&mut self.mix, block, slot.gain, gain);
+            mixer::add_gain(&mut self.mix, &self.block, slot.gain, gain);
             slot.gain = gain;
         }
         let master = self.gains.master();

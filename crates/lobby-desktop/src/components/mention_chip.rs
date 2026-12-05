@@ -1,6 +1,5 @@
-//! A mention in a Message, drawn as a chip. `lobby_client::message_text` writes it as a link whose
-//! URL has the [`MENTION_SCHEME`]; this plugin takes that link before the Markdown view makes a
-//! link of it, so a chip is never clickable and a Member cannot write one.
+//! `lobby_client::message_text` writes a mention as a link whose URL has the [`MENTION_SCHEME`].
+//! This plugin takes that link before the Markdown view makes it clickable.
 
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Edges, Entity, FontWeight, Hsla, ParentElement as _,
@@ -9,7 +8,9 @@ use gpui_kit::{
         InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
         input::TextareaState, markdown_ast::Node,
     },
-    div, point, quad, size,
+    div, point,
+    prelude::FluentBuilder as _,
+    quad, size,
 };
 use lobby_client::{
     compose::mention_spans,
@@ -18,19 +19,19 @@ use lobby_client::{
 
 use crate::kit::ActiveTheme as _;
 use crate::scale::u;
+use crate::ui::contrast::{MENTION_FILL_OPACITY, colours};
 
 const NAME: &str = "lobby-mention";
 /// The chip's air to the sides of its words.
 const PAD_X: f32 = 4.;
 /// How much shorter the chip is than the line, so chips on two lines do not touch.
 const LINE_INSET: f32 = 3.;
-const FILL_OPACITY: f32 = 0.16;
-/// The chip's corner radius, also the composer's.
-const RADIUS: f32 = PAD_X;
+/// The chip's corner radius.
+const RADIUS: f32 = crate::ui::nested_radius(crate::scale::CONTROL_RADIUS, PAD_X);
 
 /// The chip's fill, behind its words.
 pub(crate) fn fill(cx: &App) -> Hsla {
-    cx.theme().primary.opacity(FILL_OPACITY)
+    cx.theme().primary.opacity(MENTION_FILL_OPACITY)
 }
 
 /// A chip's fill behind each mention in the composer's field, painted over its text. Call it in
@@ -53,7 +54,7 @@ pub(crate) fn paint_in_field(
     let rem = window.rem_size();
     let inset = u(LINE_INSET).to_pixels(rem);
     let pad = u(PAD_X).to_pixels(rem);
-    let radius = u(RADIUS).to_pixels(rem);
+    let radius = crate::scale::device_in(RADIUS, cx);
     window.with_content_mask(Some(ContentMask { bounds: *field }), |window| {
         for span in spans {
             // A span that wraps or is off screen has no one row to fill.
@@ -83,7 +84,15 @@ pub(crate) fn paint_in_field(
     });
 }
 
-pub struct MentionChip;
+pub struct MentionChip {
+    mine: bool,
+}
+
+impl MentionChip {
+    pub(super) fn new(mine: bool) -> Self {
+        Self { mine }
+    }
+}
 
 impl MarkdownPlugin for MentionChip {
     fn name(&self) -> &str {
@@ -111,17 +120,32 @@ impl MarkdownPlugin for MentionChip {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<InlineElement> {
-        let lavender = cx.theme().primary;
-        let height = context.line_height() - u(LINE_INSET).to_pixels(context.rem_size());
+        let (ink, chip) = if self.mine {
+            (
+                colours(cx).own_mention,
+                Some(gpui_kit::white().opacity(MENTION_FILL_OPACITY)),
+            )
+        } else {
+            (cx.theme().link, None)
+        };
         Some(InlineElement::new(
             div()
+                .relative()
                 .flex()
                 .items_center()
-                .h(height)
-                .px(u(PAD_X))
-                .rounded(u(RADIUS))
-                .bg(fill(cx))
-                .text_color(lavender)
+                .h(context.line_height())
+                .when_some(chip, |d, fill| {
+                    d.px(u(PAD_X)).child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .top(u(LINE_INSET / 2.))
+                            .bottom(u(LINE_INSET / 2.))
+                            .rounded(u(RADIUS))
+                            .bg(fill),
+                    )
+                })
+                .text_color(ink)
                 .text_size(context.font_size())
                 .line_height(context.line_height())
                 .font_weight(FontWeight::SEMIBOLD)

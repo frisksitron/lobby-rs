@@ -38,6 +38,7 @@ pub struct MessageRow {
     pub time: SharedString,
     pub full_time: SharedString,
     pub markdown: SharedString,
+    pub inline_meta: bool,
     pub text: SharedString,
     /// Someone else's Message that names this Member with `@name`.
     pub mentions_me: bool,
@@ -74,6 +75,7 @@ impl FeedRow {
 pub struct Converted {
     key: SharedString,
     markdown: SharedString,
+    inline_meta: bool,
     text: SharedString,
     /// It names `mentioned` with `@name`.
     mentions_me: bool,
@@ -92,10 +94,16 @@ impl Converted {
         mentioned: Option<&Username>,
     ) -> Self {
         let text = MessageText::of_in(content, names);
+        let inline_meta = text.ends_in_paragraph();
+        let mut markdown = text.markdown.clone();
+        if inline_meta {
+            markdown.push_str(super::super::meta_room::MARKER);
+        }
         Self {
             key,
             mentions_me: mentioned.is_some_and(|me| text.mentions(me)),
-            markdown: text.markdown.into(),
+            markdown: markdown.into(),
+            inline_meta,
             text: text.plain.into(),
             day: local_day(at),
             time: local_time(at).into(),
@@ -195,6 +203,7 @@ pub fn feed_rows(state: &LobbyState, today: NaiveDate, cache: &mut Conversions) 
         let Converted {
             key,
             markdown,
+            inline_meta,
             text,
             mentions_me,
             day,
@@ -233,6 +242,7 @@ pub fn feed_rows(state: &LobbyState, today: NaiveDate, cache: &mut Conversions) 
             time,
             full_time,
             markdown,
+            inline_meta,
             text,
             mentions_me,
             pending: item.pending,

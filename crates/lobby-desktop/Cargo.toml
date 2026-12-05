@@ -14,23 +14,15 @@ path = "src/lib.rs"
 name = "lobby"
 path = "src/main.rs"
 
-[[bin]]
-name = "lobby-gallery"
-path = "src/bin/lobby_gallery.rs"
-required-features = ["gallery"]
-
 [features]
-# The opt-in automation channel for `cargo xtask drive` and the scenario tests. Dev builds only: a
+# The opt-in automation channel for `cargo drive` and the scenario tests. Dev builds only: a
 # release build with it refuses to compile.
-automation = ["gpui-kit/test-support", "lobby-client/test-support", "dep:serde_json", "image/png"]
-# The component gallery window (`lobby-gallery`). Dev builds only, like `automation`.
-gallery = []
+automation = ["gpui-kit/test-support", "lobby-client/test-support", "image/png"]
 
 [dependencies]
 lobby-client.workspace = true
 lobby-protocol.workspace = true
 gpui-kit.workspace = true
-lyon.workspace = true
 # The pixel buffer type GPUI's `RenderImage` holds.
 image.workspace = true
 # The runtime is built in main.rs only; the rest of the crate holds a Handle.
@@ -44,7 +36,10 @@ thiserror.workspace = true
 anyhow.workspace = true
 # The feed's local days (Today, Yesterday, day dividers).
 chrono.workspace = true
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
+serde.workspace = true
+# Tells the Shell the person's `custom` folder changed (`custom::watch`).
+notify.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The OS idle time for idle presence and window placement; the version gpui-pre-windows already
@@ -71,8 +66,8 @@ url.workspace = true
 embed-resource.workspace = true
 
 [dev-dependencies]
-# The tests use the scenario interpreter and open the component gallery.
-lobby-desktop = { path = ".", features = ["automation", "gallery"] }
+# The tests use the scenario interpreter.
+lobby-desktop = { path = ".", features = ["automation"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 lobby-client = { workspace = true, features = ["test-support"] }
 # A real in-process server behind the two Shells.
@@ -80,7 +75,6 @@ lobby-server = { workspace = true, features = ["test-support"] }
 # Real pixels without a window.
 gpui-pre-wgpu = { workspace = true, features = ["test-support"] }
 image = { workspace = true, features = ["png", "jpeg"] }
-serde_json.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

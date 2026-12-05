@@ -12,13 +12,12 @@ use std::{
 
 use gpui_kit::{
     App, Bounds, CursorStyle, DispatchPhase, Hitbox, HitboxBehavior, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Path, PathBuilder, PathStyle, Pixels, Point, SharedString, Size, StrokeOptions, Styled as _,
-    TestSupportExt as _, Window, canvas, div, hsla, point, px,
+    IntoElement, LineCap, LineJoin, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Path, PathBuilder, PathStyle, Pixels, Point, SharedString, Size,
+    StrokeOptions, Styled as _, TestSupportExt as _, Window, canvas, div, hsla, point, px,
 };
 use lobby_client::ink::{InkBoard, PenPoint};
 use lobby_protocol::{DrawingEpoch, ShareId, StrokeId, UserId};
-use lyon::tessellation::{LineCap, LineJoin};
 
 use super::{
     Callback,
@@ -54,7 +53,7 @@ pub struct InkLayer {
     pub me: Option<UserId>,
     /// Drawing mode: the pointer on the picture draws through this.
     pub pen: Option<Callback<PenInput>>,
-    /// The board as it stands at this instant instead of the clock's, so a gallery story can
+    /// The board as it stands at this instant instead of the clock's, so a preview harness can
     /// hold a stroke mid-fade.
     pub at: Option<Instant>,
     /// Where the canvas is in its window, for the Sharer's overlay, which paints this share's
@@ -188,16 +187,13 @@ fn paint_stroke(stroke: &InkStroke, bounds: Bounds<Pixels>, window: &mut Window)
     ] {
         for run in &stroke.runs {
             let points: Vec<Point<Pixels>> = run.iter().map(at).collect();
-            for path in ink_paths(&points, w).into_iter().flatten() {
+            if let Some(path) = ink_path(&points, w) {
                 window.paint_path(path, color);
             }
         }
     }
 }
 
-/// A path's vertices are counted in `u16`: a long scribble of wide turns overflows that, so a
-/// run is drawn in pieces of at most this many segments.
-const PATH_SEGMENTS_MAX: usize = 128;
 /// How far either side of a sharp turn the line is rounded, in line widths.
 const CORNER_ROUND: f32 = 2.;
 
@@ -205,9 +201,8 @@ const CORNER_ROUND: f32 = 2.;
 /// quadratic curve from halfway along the segment before it to halfway along the one after, so a
 /// staircase of pixel steps reads as a slope and a fast curve of few points as a curve. A turn
 /// sharper than 60° is rounded only within `CORNER_ROUND` widths of the point, so a corner drawn
-/// on purpose stays one. A lone point is a dot. Pieces of a long run meet where the line runs
-/// straight on, with flat ends. None if lyon cannot tessellate a piece.
-fn ink_paths(points: &[Point<Pixels>], width: f32) -> Option<Vec<Path<Pixels>>> {
+/// on purpose stays one. A lone point is a dot. None if the path cannot be built.
+fn ink_path(points: &[Point<Pixels>], width: f32) -> Option<Path> {
     let &first = points.first()?;
     let corner = CORNER_ROUND * width;
     // Each segment: its control point if it is a curve, and where it ends.
@@ -236,33 +231,24 @@ fn ink_paths(points: &[Point<Pixels>], width: f32) -> Option<Vec<Path<Pixels>>> 
         segments.push((Some(here), to));
         end = to;
     }
-    // For a lone point an empty segment, which lyon caps with a dot.
+    // For a lone point an empty segment, which the round cap turns into a dot.
     segments.push((None, points[points.len() - 1]));
-    let pieces = segments.len().div_ceil(PATH_SEGMENTS_MAX);
-    let mut from = first;
-    let cap = |end: bool| if end { LineCap::Round } else { LineCap::Butt };
-    segments
-        .chunks(PATH_SEGMENTS_MAX)
-        .enumerate()
-        .map(|(i, piece)| {
-            let style = StrokeOptions::default()
-                .with_line_width(width)
-                .with_line_join(LineJoin::Round)
-                .with_start_cap(cap(i == 0))
-                .with_end_cap(cap(i + 1 == pieces));
-            let mut path = PathBuilder::stroke(px(width)) // px: the line's width in window pixels
-                .with_style(PathStyle::Stroke(style));
-            path.move_to(from);
-            for &(ctrl, to) in piece {
-                match ctrl {
-                    Some(ctrl) => path.curve_to(to, ctrl),
-                    None => path.line_to(to),
-                }
-                from = to;
-            }
-            path.build().ok()
-        })
-        .collect()
+    let style = StrokeOptions {
+        line_width: width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..StrokeOptions::default()
+    };
+    let mut path = PathBuilder::stroke(px(width)) // px: the line's width in window pixels
+        .with_style(PathStyle::Stroke(style));
+    path.move_to(first);
+    for &(ctrl, to) in &segments {
+        match ctrl {
+            Some(ctrl) => path.curve_to(to, ctrl),
+            None => path.line_to(to),
+        }
+    }
+    path.build().ok()
 }
 
 /// Where the name tags on one canvas hang, kept from frame to frame so a tag holds its side.
@@ -287,6 +273,7 @@ fn name_tag(
     stroke: &InkStroke,
     area: Size<Pixels>,
     tags: &InkTags,
+    _cx: &App,
 ) -> Option<(impl IntoElement + use<>, bool)> {
     let (w, h) = (f32::from(area.width), f32::from(area.height));
     let run: Vec<(f32, f32)> = stroke
@@ -334,7 +321,7 @@ fn name_tag(
         .top(px(at.1)) // px: placed in window pixels, like the picture
         .max_w(u(TAG_MAX_W))
         .px_1p5()
-        .rounded_md()
+        .rounded(u(crate::scale::CONTROL_RADIUS))
         .bg(stroke.color)
         .text_xs()
         .text_color(hsla(0., 0., 0.08, 1.))
@@ -434,7 +421,7 @@ pub fn ink_canvas(
     pressing: Rc<Cell<bool>>,
     spot: Option<InkSpot>,
     tags: &InkTags,
-    window: &mut Window,
+    cx: &App,
 ) -> impl IntoElement + use<> {
     tags.0
         .borrow_mut()
@@ -443,19 +430,19 @@ pub fn ink_canvas(
     let tags: Vec<_> = strokes
         .iter()
         .filter(|s| s.tagged)
-        .filter_map(|s| name_tag(s, size, tags))
+        .filter_map(|s| name_tag(s, size, tags, cx))
         .map(|(tag, shown)| {
             hidden |= !shown;
             tag
         })
         .collect();
-    // A tag shows once it has been laid out: the next frame.
-    if hidden {
-        window.request_animation_frame();
-    }
     let drawing = pen.is_some();
     let surface = canvas(
         move |bounds, window, _| {
+            // A tag shows once it has been laid out: the next frame.
+            if hidden {
+                window.request_animation_frame();
+            }
             if let Some(spot) = &spot {
                 spot.set(Some(bounds));
             }
@@ -546,7 +533,7 @@ mod tests {
         });
         let width = INK_WIDTH_MAX + 2. * INK_RIM;
         for scribble in [zigzag.collect::<Vec<_>>(), loops.collect()] {
-            assert!(ink_paths(&scribble, width).is_some());
+            assert!(ink_path(&scribble, width).is_some());
         }
     }
 

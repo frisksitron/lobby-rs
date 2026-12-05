@@ -17,10 +17,7 @@ use gpui_kit::{
     px, relative,
 };
 
-use super::{
-    focus::{RING_OPACITY, RING_WIDTH},
-    key,
-};
+use super::{focus::RING_WIDTH, key};
 use crate::{kit::ActiveTheme as _, scale::u};
 
 const THUMB: f32 = 16.;
@@ -90,7 +87,9 @@ impl RenderOnce for Slider {
         let theme = cx.theme();
         let bar = theme.tokens.slider_bar;
         let thumb_face = theme.tokens.slider_thumb;
-        let (clear, foreground, ring) = (theme.transparent, theme.foreground, theme.ring);
+        let colours = super::contrast::colours(cx);
+        let (clear, foreground, ring) = (theme.transparent, theme.foreground, colours.focus);
+        let (track, pressed) = (colours.slider_track, colours.slider_pressed);
         let pill = theme.radius_full();
         let spring_control = theme.motion_tokens().spring_control;
 
@@ -177,7 +176,7 @@ impl RenderOnce for Slider {
                             .bottom(-ring_width)
                             .rounded(pill)
                             .border(ring_width)
-                            .border_color(ring.alpha(RING_OPACITY * grown)),
+                            .border_color(ring.opacity(grown)),
                     )
                     .child(
                         div()
@@ -234,8 +233,8 @@ impl RenderOnce for Slider {
                         .relative()
                         .w_full()
                         .h(u(BAR))
-                        .bg(bar.opacity(0.2))
-                        .active(move |style| style.bg(bar.opacity(0.4)))
+                        .bg(track)
+                        .active(|s| s.bg(pressed))
                         .rounded(pill)
                         .child(
                             div()

@@ -1,7 +1,6 @@
-//! Moving between Lobbies: the switcher's picks and Ctrl+1…9, the ask before leaving Voice, and
-//! the Add Lobby dialog.
+//! Moving between Lobbies: the ask before leaving Voice and the Add Lobby dialog.
 
-use gpui_kit::{App, AppContext as _, Context, Entity, KeyDownEvent, ParentElement as _, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, ParentElement as _, Window};
 use lobby_client::{LobbyOrigin, StoredSession, TokenStoreError, VoicePhase, copy};
 use lobby_protocol::LobbyInfo;
 use tracing::info;
@@ -18,6 +17,7 @@ const ADD_LOBBY_WIDTH: f32 = 400.;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchTarget {
     Saved(LobbyOrigin),
+    Address(LobbyOrigin),
     /// Add Lobby reached it: its Entry goes on to Sign In, or is signed in already.
     Reached {
         entry: Entity<EntryEntity>,
@@ -30,50 +30,31 @@ pub enum SwitchTarget {
 impl SwitchTarget {
     fn origin(&self) -> &LobbyOrigin {
         match self {
-            SwitchTarget::Saved(origin) | SwitchTarget::Reached { origin, .. } => origin,
+            SwitchTarget::Saved(origin)
+            | SwitchTarget::Address(origin)
+            | SwitchTarget::Reached { origin, .. } => origin,
         }
     }
 }
 
 impl Shell {
-    /// Ctrl+1…9: straight to the nth Lobby in the switcher, from anywhere in the window (not
-    /// while a dialog asks something).
-    pub(super) fn on_key(
-        &mut self,
-        ev: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let k = &ev.keystroke;
-        let m = &k.modifiers;
-        if !m.control || m.alt || m.shift || m.platform || self.quit != QuitState::Running {
-            return;
-        }
-        let Some(n) = k.key.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) else {
-            return;
-        };
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let origin = self
-            .lobbies
-            .read(cx)
-            .list()
-            .get(n - 1)
-            .map(|l| l.origin.clone());
-        if let Some(origin) = origin {
-            cx.stop_propagation();
-            info!(lobby = %origin, n, "switch by shortcut");
-            self.switch_to(origin, window, cx);
-        }
-    }
-
     pub fn pick(&mut self, pick: SwitcherPick, window: &mut Window, cx: &mut Context<Self>) {
-        match pick {
-            SwitcherPick::Lobby(origin) => self.switch_to(origin, window, cx),
-            SwitcherPick::Add => self.add_lobby(window, cx),
-            SwitcherPick::Act(origin, action) => self.lobby_action(origin, action, window, cx),
-        }
+        use crate::commands::{Args, Call, Id};
+        let call = match pick {
+            SwitcherPick::Lobby(origin) => {
+                Call::new(Id::LobbySwitch, Args::Address(origin.to_string()))
+            }
+            SwitcherPick::Add => Call::new(Id::LobbyAdd, Args::None),
+            SwitcherPick::Act(origin, action) => Call::new(
+                match action {
+                    crate::components::LobbyAction::ChangeIcon => Id::IconChange,
+                    crate::components::LobbyAction::RemoveIcon => Id::IconRemove,
+                    crate::components::LobbyAction::Leave => Id::LobbyLeave,
+                },
+                Args::Address(origin.to_string()),
+            ),
+        };
+        self.command(call, window, cx);
     }
 
     pub fn in_voice(&self, cx: &App) -> bool {
@@ -89,7 +70,7 @@ impl Shell {
         self.request_switch(SwitchTarget::Saved(origin), window, cx);
     }
 
-    fn request_switch(
+    pub(super) fn request_switch(
         &mut self,
         target: SwitchTarget,
         window: &mut Window,
@@ -114,6 +95,7 @@ impl Shell {
         let to = match &target {
             SwitchTarget::Reached { info, .. } => info.name.clone(),
             SwitchTarget::Saved(origin) => name_of(origin),
+            SwitchTarget::Address(_) => "another Lobby".to_owned(),
         };
         let color = lobbies.color_of(target.origin());
         let state = self.session().and_then(|s| s.read(cx).state());
@@ -180,6 +162,10 @@ impl Shell {
             self.back_to = Some(lobby.origin.clone());
         }
         match target {
+            SwitchTarget::Address(_) => {
+                self.back_to = None;
+                self.show_url_step(None, window, cx);
+            }
             SwitchTarget::Saved(origin) => {
                 info!(lobby = %origin, "switching Lobby");
                 let check = self.client.stored_session(&origin);

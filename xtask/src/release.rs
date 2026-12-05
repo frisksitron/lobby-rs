@@ -170,7 +170,9 @@ pub fn dist(workspace: &Path, repo: &str) -> Result<PathBuf, String> {
     if !status.success() {
         return Err("cargo build failed".into());
     }
-    let built = target_dir(workspace).join("release").join(target.built);
+    let built = crate::target_dir(workspace)
+        .join("release")
+        .join(target.built);
     let out = workspace.join("dist");
     fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let app = if target.strip_debug {
@@ -196,12 +198,6 @@ pub fn dist(workspace: &Path, repo: &str) -> Result<PathBuf, String> {
         fs::write(out.join(NOTES), newest.body()).map_err(|e| format!("{NOTES}: {e}"))?;
     }
     Ok(out)
-}
-
-fn target_dir(workspace: &Path) -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| workspace.join("target"))
 }
 
 /// Writes the release's changelog entry and bumps the workspace to `version`, commits and tags

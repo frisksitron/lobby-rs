@@ -29,7 +29,10 @@ pub fn read_stamp(frame: &VideoFrame) -> Option<Stamp> {
         let (mut sum, mut n) = (0u32, 0u32);
         for row in rows_from..rows_to {
             let at = (row * width + from) as usize * 4;
-            for px in frame.bgra[at..at + (to - from) as usize * 4].chunks_exact(4) {
+            for px in frame.bgra[at..at + (to - from) as usize * 4]
+                .as_chunks::<4>()
+                .0
+            {
                 sum += u32::from(px[0]) + u32::from(px[1]) + u32::from(px[2]);
                 n += 3;
             }

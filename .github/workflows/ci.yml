@@ -39,14 +39,14 @@ jobs:
         with:
           tool: nextest
 
-      # The checks AGENTS.md lists, in its order: fmt, the six xtask checks, both clippy runs,
+      # The checks AGENTS.md lists, in its order: fmt, the eight xtask checks, three clippy runs,
       # nextest and the doc tests.
       - name: Gates
         run: cargo xtask gates
 
   # The desktop app ships for Windows and Linux, and the server as a Linux image: the whole
-  # workspace is checked on both. The gates include the server's own clippy run, as the image
-  # builds it, and its tests, so this job replaces the server-only one that stood here.
+  # workspace is checked on both. `xtask`'s `drive` feature is off by default, so the shipped
+  # clippy run checks the server as the image builds it.
   linux:
     name: Linux
     runs-on: ubuntu-24.04

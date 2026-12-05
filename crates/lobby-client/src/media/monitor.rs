@@ -8,7 +8,7 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU32, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 
 use super::{
@@ -21,55 +21,24 @@ use super::{
 const MONITOR_RING: usize = 4;
 const MONITOR_QUEUE: usize = 2;
 
-/// Whether the person hears themselves and how loud: the desktop writes it, the encoder thread
-/// and the output callback read it. Off at full level to begin with, and never saved.
-#[derive(Clone)]
-pub struct MonitorControl(Arc<Shared>);
-
-struct Shared {
-    on: AtomicBool,
-    /// `f32` bits.
-    level: AtomicU32,
-}
-
-impl Default for MonitorControl {
-    fn default() -> Self {
-        Self(Arc::new(Shared {
-            on: AtomicBool::new(false),
-            level: AtomicU32::new(1.0f32.to_bits()),
-        }))
-    }
-}
+/// Whether the person hears themselves: the desktop writes it, the encoder thread and the output
+/// callback read it. Off to begin with, and never saved.
+#[derive(Clone, Default)]
+pub struct MonitorControl(Arc<AtomicBool>);
 
 impl std::fmt::Debug for MonitorControl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "MonitorControl(on: {}, level: {})",
-            self.is_on(),
-            self.level()
-        )
+        write!(f, "MonitorControl(on: {})", self.is_on())
     }
 }
 
 impl MonitorControl {
     pub fn set_on(&self, on: bool) {
-        self.0.on.store(on, Ordering::Relaxed);
-    }
-
-    /// From 0 to 1, as a gain on the decoded voice.
-    pub fn set_level(&self, level: f32) {
-        self.0
-            .level
-            .store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.0.store(on, Ordering::Relaxed);
     }
 
     pub fn is_on(&self) -> bool {
-        self.0.on.load(Ordering::Relaxed)
-    }
-
-    pub fn level(&self) -> f32 {
-        f32::from_bits(self.0.level.load(Ordering::Relaxed))
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -103,9 +72,7 @@ impl MonitorTap {
             Some(_) => self.decoder.conceal(&mut self.pcm),
             None => return,
         }
-        let mut block = [0.0; FRAME];
-        block.copy_from_slice(&self.pcm[..FRAME]);
-        let _ = self.ring.push(block);
+        let _ = self.ring.push(self.pcm);
     }
 }
 
@@ -128,11 +95,7 @@ impl MonitorMix {
             self.gain = 0.0;
             return;
         };
-        let to = if self.control.is_on() {
-            self.control.level() * master
-        } else {
-            0.0
-        };
+        let to = if self.control.is_on() { master } else { 0.0 };
         mixer::add_gain(mix, &block, self.gain, to);
         self.gain = to;
         mixer::clamp(mix);
@@ -145,9 +108,9 @@ pub(crate) fn monitor(control: MonitorControl) -> Result<(MonitorTap, MonitorMix
     Ok((
         MonitorTap {
             control: control.clone(),
-            decoder: VoiceDecoder::mono()?,
+            decoder: VoiceDecoder::new()?,
             was_on: false,
-            pcm: [0.0; FRAME * 2],
+            pcm: [0.0; FRAME],
             ring: tx,
         },
         MonitorMix {

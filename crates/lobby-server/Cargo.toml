@@ -48,7 +48,6 @@ lobby-server = { path = ".", features = ["test-support"] }
 figment = { workspace = true, features = ["test"] }
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
-tempfile.workspace = true
 proptest.workspace = true
 tokio-rustls.workspace = true
 rustls-pki-types = { workspace = true, features = ["std"] }

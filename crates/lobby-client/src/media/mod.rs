@@ -65,7 +65,7 @@ pub use devices::{
 };
 pub use dsp::{DspConfig, DspControl};
 pub(crate) use engine::VoiceHandle;
-pub use meter::{DspLevels, DspReading, MicLevel, MicMeter, MicQuality, MicReading, Zone};
+pub use meter::{MicLevel, MicMeter, MicQuality, MicReading, Zone};
 #[cfg(windows)]
 pub use mf::hardware_encoder;
 pub use mic_volume::{GainUnavailable, MicGain, MicVolume};
@@ -81,6 +81,8 @@ pub use thumbs::{
 };
 pub use video::{PaintSize, VideoFeed, VideoFrame};
 pub use watch::WatchLoad;
+#[cfg(windows)]
+pub use win::{is_minimized, print_window};
 
 use crate::{NoiseSuppression, session::SessionEvent};
 
@@ -232,8 +234,6 @@ pub struct MediaConfig {
     pub route: RouteProbe,
     /// How the microphone is cleaned; the call follows changes to it as they are made.
     pub dsp: DspControl,
-    /// What the call measures along the cleaning, for whoever holds a clone.
-    pub levels: DspLevels,
     /// Whether the person hears themselves; the call follows changes to it as they are made.
     pub monitor: MonitorControl,
     #[cfg(all(windows, feature = "test-support"))]
@@ -271,7 +271,6 @@ impl MediaConfig {
             watch_network: true,
             route: RouteProbe::default(),
             dsp,
-            levels: DspLevels::default(),
             monitor: MonitorControl::default(),
             #[cfg(all(windows, feature = "test-support"))]
             capture_faults: CaptureFaults::default(),
@@ -301,7 +300,6 @@ impl MediaConfig {
                 },
                 ..DspConfig::default()
             }),
-            levels: DspLevels::default(),
             monitor: MonitorControl::default(),
             #[cfg(all(windows, feature = "test-support"))]
             capture_faults: CaptureFaults::default(),

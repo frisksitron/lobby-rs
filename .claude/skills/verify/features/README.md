@@ -5,7 +5,7 @@ The maintained source for verifying what a Member sees and does in the desktop a
 ## Baseline preconditions
 
 - Every run starts from nothing. The harness creates the server, its database, its mail sink and the Members named in the scenario header (`members`; `alice` has the email `alice@lobby.test` and signs in with `{code:alice@lobby.test}`). Each client gets an empty data directory.
-- Layer 3: `LOBBY_SCENARIO=<name> cargo nextest run -p lobby-desktop --test e2e_ui`. Layer 4: `cargo xtask drive <name>`, for a scenario without `advance`, `network`, `paste`, `freeze`/`thaw` or a seeded header (see `../SKILL.md`).
+- Layer 3: `LOBBY_SCENARIO=<name> cargo nextest run -p lobby-desktop --test e2e_ui`. Layer 4: `cargo drive <name>`, for a scenario without `advance`, `network`, `paste`, `freeze`/`thaw` or a seeded header (see `../SKILL.md`).
 - Run `../scripts/doctor.ps1` when a run misbehaves. Never drive or kill a `lobby` this run did not start.
 
 ## Scenarios in the suite
@@ -36,4 +36,4 @@ Each feature file has an H1 title and one paragraph, then exactly four H2 sectio
 - [Connection and presence](./connection-and-presence.md): the title bar connection state, reconnect, Idle and Do Not Disturb, the notification center.
 - [Voice and Screen Share](./voice-and-screen-share.md): join, mute and leave Voice, share a screen, watch and stop watching.
 - [Lobbies and window](./lobbies-and-window.md): restore on start, switch Lobbies, a corrupt state file, the small window and resizes.
-- [Settings and appearance](./settings-and-appearance.md): the Settings page, the UI size, the one dark theme, Close to tray.
+- [Settings and appearance](./settings-and-appearance.md): the Settings page, UI size, keys, Close to tray.

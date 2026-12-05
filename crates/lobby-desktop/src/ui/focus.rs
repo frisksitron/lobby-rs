@@ -7,24 +7,11 @@ use gpui_kit::{
     Styled as _, Window, div, px,
 };
 
-use crate::kit::ActiveTheme as _;
-
 pub(super) const RING_WIDTH: f32 = 3.;
-pub(super) const RING_OPACITY: f32 = 0.5;
 
 /// The ring around a control whose box is `style`, for its caller to add as a child. The caller
 /// also gives the control's own edge the ring colour, where it has one.
 pub fn ring(style: &StyleRefinement, window: &Window, cx: &App) -> AnyElement {
-    ring_reaching(style, Pixels::ZERO, window, cx)
-}
-
-/// [`ring`] around a control that draws `below` past its box's bottom, such as a key's lip.
-pub(super) fn ring_reaching(
-    style: &StyleRefinement,
-    below: Pixels,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
     let rem = window.rem_size();
     let length = |l: Option<AbsoluteLength>| l.map(|l| l.to_pixels(rem)).unwrap_or_default();
     let radii = &style.corner_radii;
@@ -44,9 +31,9 @@ pub(super) fn ring_reaching(
         .top(edge(borders.top))
         .left(edge(borders.left))
         .right(edge(borders.right))
-        .bottom(edge(borders.bottom) - below)
+        .bottom(edge(borders.bottom))
         .border(width)
-        .border_color(cx.theme().ring.alpha(RING_OPACITY))
+        .border_color(super::contrast::colours(cx).focus)
         .rounded_tl(radius.top_left)
         .rounded_tr(radius.top_right)
         .rounded_bl(radius.bottom_left)

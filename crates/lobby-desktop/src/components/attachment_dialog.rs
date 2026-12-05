@@ -143,7 +143,7 @@ impl AttachmentDialog {
             }
         };
         let save = ui::Button::new("preview-save")
-            .variant(ui::Variant::Primary)
+            .variant(ui::Variant::Main)
             .size(ui::Size::Page)
             .icon(IconName::Download)
             .label(copy::SAVE_FILE)
@@ -152,7 +152,7 @@ impl AttachmentDialog {
             .on_click(act(Self::save));
         let open = d.can_open().then(|| {
             ui::Button::new("preview-open")
-                .variant(ui::Variant::Outline)
+                .variant(ui::Variant::Other)
                 .size(ui::Size::Page)
                 .icon(IconName::ExternalLink)
                 .label(copy::OPEN)
@@ -161,6 +161,7 @@ impl AttachmentDialog {
         });
         let reveal = d.saved.is_some().then(|| {
             ui::Button::new("preview-reveal")
+                .variant(ui::Variant::Other)
                 .size(ui::Size::Page)
                 .icon(IconName::FolderOpen)
                 .label("Show in folder")
@@ -245,7 +246,7 @@ impl AttachmentDialog {
                 .id("preview-picture")
                 .w(u(w))
                 .h(u(h))
-                .rounded_md()
+                .rounded(u(crate::scale::CONTROL_RADIUS))
                 .overflow_hidden()
                 .bg(muted)
                 .child(shown)
@@ -279,7 +280,7 @@ impl Render for AttachmentDialog {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .rounded_md()
+                .rounded(u(crate::scale::CONTROL_RADIUS))
                 .bg(muted.opacity(0.5))
                 .child(
                     Icon::new(file_icon(&a.mime_type))

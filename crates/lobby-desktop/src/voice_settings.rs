@@ -318,6 +318,11 @@ pub struct VoiceSettingsView {
 }
 
 impl VoiceSettingsView {
+    pub(crate) fn command_monitor(&mut self, on: Option<bool>, cx: &mut Context<Self>) {
+        self.monitor.set_on(on.unwrap_or(!self.monitor.is_on()));
+        self.sync_test(cx);
+        cx.notify();
+    }
     pub fn new(
         lobbies: Entity<Lobbies>,
         devices: VoiceDevices,
@@ -620,13 +625,16 @@ impl VoiceSettingsView {
                 self.gain_shown = MicGain::Level(level);
             }
             VoiceChange::Monitor(on) => {
-                self.monitor.set_on(on);
-                self.sync_test(cx);
+                self.command_monitor(Some(on), cx);
             }
-            VoiceChange::Echo(on) => self.save(|s| s.echo_cancellation = on, cx),
+            VoiceChange::Echo(on) => {
+                crate::commands::setting(crate::commands::Id::Echo, Some(on), &self.lobbies, cx)
+            }
             VoiceChange::Noise(choice) => self.save(|s| choice.set(&mut s.noise_suppression), cx),
             VoiceChange::Compressor(choice) => self.save(|s| choice.set(&mut s.compressor), cx),
-            VoiceChange::Sounds(on) => self.save(|s| s.sounds = on, cx),
+            VoiceChange::Sounds(on) => {
+                crate::commands::setting(crate::commands::Id::Sounds, Some(on), &self.lobbies, cx)
+            }
         }
         cx.notify();
     }
@@ -764,12 +772,9 @@ impl VoiceSection {
         let on_change = self.on_change.clone();
         let button = ui::Button::new("monitor")
             .debug_selector(|| "monitor".into())
-            .size(ui::Size::Page);
-        let button = if on {
-            button.variant(ui::Variant::Primary).border_1()
-        } else {
-            button.variant(ui::Variant::Secondary)
-        };
+            .size(ui::Size::Page)
+            .variant(ui::Variant::Other)
+            .selected(on);
         div()
             .flex()
             .flex_col()
@@ -850,7 +855,7 @@ impl VoiceSection {
         show_choice(state, shown, window, cx);
         div()
             .w(u(CHOICE_W))
-            .child(picker(state, id, label))
+            .child(picker(state, id, label, cx))
             .into_any_element()
     }
 }
@@ -860,6 +865,7 @@ pub fn picker<D>(
     state: &Entity<SelectState<D>>,
     id: &'static str,
     label: &'static str,
+    cx: &App,
 ) -> impl IntoElement + use<D>
 where
     D: SearchableListDelegate + 'static,
@@ -868,7 +874,7 @@ where
     div()
         .id(id)
         .w_full()
-        .child(page_select(state, label))
+        .child(page_select(state, label, cx))
         .test_support()
 }
 
@@ -891,7 +897,7 @@ impl RenderOnce for VoiceSection {
             cx,
         );
         let mut microphone_rows = vec![
-            picker(&self.input, "input-device", copy::DEVICE_INPUT).into_any_element(),
+            picker(&self.input, "input-device", copy::DEVICE_INPUT, cx).into_any_element(),
             self.listening(cx),
         ];
         // Where the system's volume is not the app's to change there is no row, not a dead one.
@@ -901,7 +907,7 @@ impl RenderOnce for VoiceSection {
         let microphone = group(copy::DEVICE_INPUT, microphone_rows, cx);
         let speakers = group(
             copy::DEVICE_OUTPUT,
-            [picker(&self.output, "output-device", copy::DEVICE_OUTPUT).into_any_element()],
+            [picker(&self.output, "output-device", copy::DEVICE_OUTPUT, cx).into_any_element()],
             cx,
         );
         let sound = group(

@@ -55,6 +55,7 @@ is no separate spec, and the Rust types in `lobby-protocol` are the wire contrac
 - Timeouts, retries and limits are named constants or config values.
 - Desktop layout sizes are `u(px)` from `crate::scale`: rems, so they follow the UI scale. A bare
   `px(..)` in a view file needs a `// px: <why>` comment (`cargo xtask check-px`).
+- Corners use named tiers or derive from their container's inset (`cargo xtask check-corners`).
 - Secrets live only in the `lobby-protocol` secret newtypes, whose `Debug` prints `***`. Log emails
   as their domain only.
 - Write a comment only when the code cannot explain itself: a non-obvious why, a constraint or a
@@ -73,8 +74,6 @@ is no separate spec, and the Rust types in `lobby-protocol` are the wire contrac
 - A test never asserts a frame rate, a bitrate or a duration measured on the real clock.
 - The suite runs in under two minutes and `cargo xtask gates` in under five. A test that fails
   once without a code change is deleted or made deterministic, never retried.
-- While iterating on UI in the gallery, only build `lobby-gallery` and open the page
-  (`lobby-gallery "<story name>"`). Run checks once the design is settled, not per tweak.
 - Tests never wait out a real timer. Use a paused clock or shorter config.
 - nextest runs each test in its own process, so tests share nothing through statics. A test that
   needs the machine to itself, such as the hardware encoder, joins the `real-media` group in
@@ -108,13 +107,14 @@ cargo fmt --all --check
 cargo xtask check-toolchain
 cargo xtask check-comments
 cargo xtask check-px
+cargo xtask check-corners
 cargo xtask check-kit
 cargo xtask check-commits  # the subjects since the last tag
 cargo xtask check-deps
 cargo xtask check-api
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace -- -D warnings  # the shipped build: no tests, no automation feature
-cargo clippy -p lobby-server -- -D warnings  # the server as the image builds it
+cargo clippy --workspace -- -D warnings  # the shipped build: no tests, no automation, no server test-support
+cargo clippy -p xtask --features drive --all-targets -- -D warnings  # scenario driver behind xtask/drive
 cargo nextest run --workspace --lib --tests  # not the examples: clippy checks they build
 cargo test --workspace --doc  # nextest skips doctests
 ```

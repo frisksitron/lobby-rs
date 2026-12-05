@@ -10,7 +10,6 @@ use std::{
 use super::{
     FRAME, MediaError, SAMPLE_RATE,
     dsp::{DSP_FRAME, Dsp, DspConfig},
-    meter::{DspLevels, DspMeter},
     opus_codec::{DTX_PACKET, EncoderProfile, MAX_PACKET, Pcm, VoiceDecoder, VoiceEncoder},
 };
 
@@ -122,26 +121,24 @@ pub struct PlayedBlock {
     pub pcm: [f32; FRAME],
 }
 
-/// The capture DSP alone, as `lobby-voice-tx` runs it, meter and all. With echo cancellation the
-/// reference is silence, as it is when nothing plays.
+/// The capture DSP alone, as `lobby-voice-tx` runs it. With echo cancellation the reference is
+/// silence, as it is when nothing plays.
 pub struct CaptureChain {
     dsp: Dsp,
-    meter: DspMeter,
 }
 
 impl CaptureChain {
     pub fn new(config: DspConfig) -> CaptureChain {
         CaptureChain {
             dsp: Dsp::new(config),
-            meter: DspMeter::new(DspLevels::default()),
         }
     }
 
     /// `pcm` in place, a whole number of 10 ms frames.
     pub fn process(&mut self, pcm: &mut [f32]) {
-        for frame in pcm.chunks_exact_mut(DSP_FRAME) {
+        for frame in pcm.as_chunks_mut::<DSP_FRAME>().0 {
             self.dsp.render(&[0.0; DSP_FRAME]);
-            self.dsp.process(frame, Some(&mut self.meter));
+            self.dsp.process(frame);
         }
     }
 }
@@ -159,9 +156,9 @@ impl CodecLoop {
     pub fn new(studio: bool) -> Result<CodecLoop, MediaError> {
         Ok(CodecLoop {
             encoder: VoiceEncoder::new(EncoderProfile::studio(studio))?,
-            decoder: VoiceDecoder::mono()?,
+            decoder: VoiceDecoder::new()?,
             packet: [0; MAX_PACKET],
-            pcm: [0.0; FRAME * 2],
+            pcm: [0.0; FRAME],
         })
     }
 
@@ -175,7 +172,7 @@ impl CodecLoop {
         match self.encoder.encode(frame, &mut self.packet) {
             Some(n) if n > DTX_PACKET => {
                 self.decoder.decode(&self.packet[..n], &mut self.pcm);
-                frame.copy_from_slice(&self.pcm[..FRAME]);
+                *frame = self.pcm;
             }
             _ => frame.fill(0.0),
         }

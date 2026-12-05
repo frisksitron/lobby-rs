@@ -5,8 +5,8 @@
 //! styled layer is a line added to this file in review.
 
 pub use gpui_kit::component::{
-    ActiveTheme, Colorize, Theme, ThemeColor, ThemeConfig, ThemeMode, ThemeRegistry, TitleBar,
-    WindowExt, oklch, window_paddings,
+    ActiveTheme, Colorize, Theme, ThemeColor, ThemeMode, ThemeSet, TitleBar, WindowExt, oklch,
+    window_paddings,
 };
 
 #[cfg(target_os = "linux")]
@@ -14,14 +14,16 @@ pub use gpui_kit::component::window_corner_radii;
 
 pub mod dialog {
     use gpui_kit::{
-        App, Window,
+        App, Styled as _, Window,
         component::{
-            WindowExt as _,
+            ActiveTheme as _, WindowExt as _,
             dialog::{Dialog, DialogEntrance},
         },
     };
 
     pub use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
+
+    const RADIUS: f32 = crate::ui::overlay_radius(crate::ui::BORDER + 16.);
 
     /// Opens a dialog that fades in as it settles a short way into place, on the theme's motion
     /// (`appearance::apply`), and leaves the same way.
@@ -31,7 +33,16 @@ pub mod dialog {
         build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
     ) {
         window.open_dialog(cx, move |dialog, window, cx| {
-            build(dialog.entrance(DialogEntrance::FadeSlide), window, cx)
+            let theme = cx.theme();
+            build(
+                dialog
+                    .entrance(DialogEntrance::FadeSlide)
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .rounded(crate::scale::u(RADIUS)),
+                window,
+                cx,
+            )
         });
     }
 
@@ -42,7 +53,16 @@ pub mod dialog {
         build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
     ) {
         window.open_alert_dialog(cx, move |alert, window, cx| {
-            build(alert.entrance(DialogEntrance::FadeSlide), window, cx)
+            let theme = cx.theme();
+            build(
+                alert
+                    .entrance(DialogEntrance::FadeSlide)
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .rounded(crate::scale::u(RADIUS)),
+                window,
+                cx,
+            )
         });
     }
 }

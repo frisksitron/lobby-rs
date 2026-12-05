@@ -1,0 +1,56 @@
+{"scenario": "At 480x400 the Members sheet opens on the left with Voice controls, and Watch opens from a Member's row", "clients": ["a", "b"], "members": ["alice", "bob"], "size": [480, 400]}
+{"on": "a", "type": "{lobby}", "into": "lobby-url"}
+{"press": "enter"}
+{"wait": {"path": "/auth/step", "eq": "Email"}}
+{"type": "alice@lobby.test", "into": "email"}
+{"press": "enter"}
+{"wait": {"path": "/auth/step", "eq": "Code"}, "timeout_ms": 5000}
+{"type": "{code:alice@lobby.test}", "into": "code-input"}
+{"wait": {"path": "/lobby/phase", "eq": "connected"}, "timeout_ms": 5000}
+{"expect": {"all": [{"visible": "members-toggle"}, {"gone": "member-list"}]}}
+{"on": "b", "type": "{lobby}", "into": "lobby-url"}
+{"press": "enter"}
+{"wait": {"path": "/auth/step", "eq": "Email"}}
+{"type": "bob@lobby.test", "into": "email"}
+{"press": "enter"}
+{"wait": {"path": "/auth/step", "eq": "Code"}, "timeout_ms": 5000}
+{"type": "{code:bob@lobby.test}", "into": "code-input"}
+{"wait": {"path": "/lobby/phase", "eq": "connected"}, "timeout_ms": 5000}
+{"type": "Two lines of chat should still fit.", "into": "composer"}
+{"press": "enter"}
+{"type": "This is the second line.", "into": "composer"}
+{"press": "enter"}
+{"click": "members-toggle"}
+{"wait": {"inside": "voice-join", "of": "voice-section"}}
+{"click": "voice-join"}
+{"wait": {"path": "/lobby/voice/controls", "eq": "in_voice"}, "timeout_ms": 8000}
+{"wait": {"all": [{"visible": "share-screen"}, {"not": {"path": "/elements/share-screen/disabled", "eq": true}}]}}
+{"click": "share-screen"}
+{"wait": {"path": "/elements/picker-test-0", "exists": true}, "timeout_ms": 5000}
+{"scroll": "source-picker-list", "to": "picker-test-0"}
+{"click": "picker-test-0"}
+{"wait": {"path": "/lobby/voice/share", "eq": "live"}, "timeout_ms": 8000}
+{"on": "a", "wait": {"all": [{"path": "/lobby/members/bob/tile", "eq": "faint"}, {"path": "/lobby/feed", "len": 2}]}}
+{"mark": "out"}
+{"click": "members-toggle"}
+{"wait": {"all": [{"inside": "voice-join", "of": "voice-section"}, {"not": {"inside": "member-alice", "of": "voice-section"}}, {"path": "/lobby/members/alice/section", "eq": "online"}, {"path": "/elements/watch-bob/disabled", "eq": true}]}}
+{"shot": "members-out-of-voice"}
+{"click": "voice-join"}
+{"wait": {"path": "/lobby/voice/controls", "eq": "in_voice"}, "timeout_ms": 8000}
+{"expect": {"all": [{"inside": "voice-controls", "of": "voice-section"}, {"inside": "voice-mute", "of": "voice-controls"}, {"inside": "voice-deafen", "of": "voice-controls"}, {"inside": "share-screen", "of": "voice-controls"}, {"inside": "voice-leave", "of": "voice-controls"}, {"inside": "member-alice", "of": "voice-section"}, {"path": "/lobby/members/alice/section", "eq": "voice"}, {"gone": "voice-join"}, {"path": "/elements/watch-bob/label", "eq": "Watch bob"}, {"unchanged": "composer", "since": "out"}, {"unchanged": "feed", "since": "out"}]}}
+{"click": "voice-mute"}
+{"wait": {"path": "/lobby/members/alice/muted", "eq": true}}
+{"click": "watch-bob"}
+{"wait": {"all": [{"path": "/lobby/watching", "eq": "bob"}, {"path": "/lobby/viewer/shown", "ne": 0}, {"gone": "member-list"}]}, "timeout_ms": 8000}
+{"expect": {"unchanged": "composer", "since": "out"}}
+{"shot": "watching"}
+{"dump": "watching-bounds"}
+{"click": "members-toggle"}
+{"wait": {"path": "/elements/watch-bob/label", "eq": "Stop watching bob"}}
+{"click": "watch-bob"}
+{"wait": {"path": "/lobby/viewer", "eq": null}}
+{"click": "voice-leave"}
+{"wait": {"all": [{"inside": "voice-join", "of": "voice-section"}, {"gone": "voice-mute"}]}}
+{"press": "escape"}
+{"wait": {"gone": "member-list"}}
+{"expect": {"all": [{"gone": "voice-join"}, {"unchanged": "composer", "since": "out"}, {"unchanged": "feed", "since": "out"}]}}

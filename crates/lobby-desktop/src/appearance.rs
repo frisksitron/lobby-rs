@@ -1,36 +1,45 @@
-//! The colours of the app: Living Room, the one theme, dark, from `themes/living-room.json`.
-//! [`apply`] is the one place that changes the global `Theme`. It does the same thing every time
-//! it is called with the same settings, so the Shell calls it at startup and on every change.
+//! The built-in appearance.
 
-use crate::kit::{ActiveTheme as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry};
-use crate::scale::{BASE_MONO, BASE_RADIUS, BASE_RADIUS_LG, BASE_REM, u};
-use crate::ui;
-use gpui_kit::{App, Hsla, base::Easing, px};
-use lobby_client::Settings;
 use std::{rc::Rc, time::Duration};
 
-const NAME: &str = "Living Room";
+use gpui_kit::{
+    App, Hsla,
+    base::{Easing, input::CursorBlink},
+    px,
+};
+use lobby_client::Settings;
+
+use crate::kit::{ActiveTheme as _, Theme, ThemeMode, ThemeSet};
+use crate::scale::{BASE_MONO, BASE_REM, CONTROL_RADIUS, u};
+use crate::ui;
+
 #[cfg(target_os = "linux")]
 const WINDOW_RADIUS: usize = 12;
 const DIALOG_FOR: Duration = Duration::from_millis(180);
-const FILE: &str = include_str!("../themes/living-room.json");
+const LOOK: &str = include_str!("../themes/look.json");
 
-fn living_room(cx: &mut App) -> Rc<ThemeConfig> {
-    if !ThemeRegistry::global(cx).themes().contains_key(NAME) {
-        ThemeRegistry::global_mut(cx)
-            .load_themes_from_str(FILE)
-            .expect("the bundled theme is valid");
-    }
-    ThemeRegistry::global(cx).themes()[NAME].clone()
+pub fn set_window_active(active: bool, cx: &mut App) {
+    // The styled theme projects this to every base caret.
+    Theme::update(cx, |theme| {
+        theme.cursor_blink = if active {
+            CursorBlink::default()
+        } else {
+            CursorBlink::steady()
+        };
+    });
 }
 
-/// Shows `settings` on the global `Theme`: Living Room, and Lobby's own settings (toasts, font,
-/// sizes), which loading a theme wipes.
 pub fn apply(settings: &Settings, cx: &mut App) {
-    let shown = living_room(cx);
-    let radii = (shown.radius, shown.radius_lg);
-    Theme::global_mut(cx).dark_theme = shown;
+    let file: ThemeSet = serde_json::from_str(LOOK).expect("Lobby's look is valid");
+    let config = file
+        .themes
+        .into_iter()
+        .next()
+        .expect("Lobby's look is present");
+    Theme::global_mut(cx).dark_theme = Rc::new(config);
     Theme::change(ThemeMode::Dark, None, cx);
+    let colours = ui::contrast::Colours::new(cx.theme());
+    cx.set_global(colours);
     let scale = f32::from(settings.ui_scale) / 100.;
     #[cfg(target_os = "linux")]
     let mut scrim = None;
@@ -39,15 +48,14 @@ pub fn apply(settings: &Settings, cx: &mut App) {
         // The window's rem size follows the font size, so this one number scales every `u(..)`.
         theme.font_size = px(BASE_REM * scale); // px: theme unit
         theme.mono_font_size = px(BASE_MONO * scale); // px: theme unit
-        let radius = |own: Option<usize>, base: f32| {
-            px(own.map_or(base, |r| r as f32) * scale) // px: theme unit
-        };
-        theme.radius = radius(radii.0, BASE_RADIUS);
-        theme.radius_lg = radius(radii.1, BASE_RADIUS_LG);
+        // Kit menus and select popups draw a ring outside their four-pixel padding.
+        let menu_radius = ui::overlay_radius(4.);
+        theme.radius = px(menu_radius * scale); // px: theme unit
+        theme.radius_lg = px(CONTROL_RADIUS * scale); // px: theme unit
         // The window Lobby draws itself on Linux rounds as GNOME's do; libadwaita's radius.
         #[cfg(target_os = "linux")]
         {
-            theme.window_radius = radius(Some(WINDOW_RADIUS), 0.);
+            theme.window_radius = px(WINDOW_RADIUS as f32 * scale); // px: theme unit
             // The kit's dialog dims the shadow's margin too: the Shell dims inside the frame
             // instead, and Lobby's own dims read the colour through `overlay`.
             scrim = Some(std::mem::replace(
@@ -55,15 +63,12 @@ pub fn apply(settings: &Settings, cx: &mut App) {
                 gpui_kit::hsla(0., 0., 0., 0.),
             ));
         }
-        // Toasts start under the title bar in the main column; the Lobby view keeps them beside
-        // the member panel.
         let toasts = &mut theme.notification;
         toasts.width = px(360. * scale); // px: theme unit
         toasts.max_items = 3;
-        let top = (crate::components::TITLE_BAR_HEIGHT + 12.) * scale;
-        toasts.margins.top = px(top); // px: theme unit
-        let docked = crate::lobby_view::SidebarLayout::Docked(crate::lobby_view::SIDEBAR_SLIM_W);
-        toasts.margins.right = crate::lobby_view::toast_right_margin(docked, scale);
+        let corner = crate::lobby_view::page_corner(scale);
+        toasts.margins.top = crate::lobby_view::toast_margin(corner.top, scale);
+        toasts.margins.right = crate::lobby_view::toast_margin(corner.right, scale);
         // The kit's dialogs fade in and settle 4 px, easing out like a popup. The attachment
         // progress ring reads the duration too, so it stays at the kit's 180 ms.
         let motion = &mut theme.motion;
@@ -93,10 +98,9 @@ mod tests {
     use crate::kit::ThemeColor;
     use gpui_kit::TestAppContext;
 
-    /// The kit fills a colour the file leaves out from Default Dark, whose cold greys and blues
-    /// would then show among the warm ones.
+    /// The kit fills a colour the file leaves out from Default Dark.
     #[gpui_kit::test]
-    fn every_colour_comes_from_living_room(cx: &mut TestAppContext) {
+    fn every_colour_comes_from_lobbys_look(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             apply(&Settings::default(), cx);

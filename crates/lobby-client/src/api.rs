@@ -738,6 +738,7 @@ mod tests {
     }
 
     fn api_for(fake: &FakeLobby, store: &MemoryTokenStore) -> Arc<ApiClient> {
+        crate::client::ensure_tls_provider();
         Arc::new(ApiClient::new(
             reqwest::Client::new(),
             fake.origin(),
@@ -811,6 +812,7 @@ mod tests {
             ..FakeBehavior::default()
         };
         let fake = FakeLobby::start(behavior).await;
+        crate::client::ensure_tls_provider();
         let err = lobby_info(&reqwest::Client::new(), &fake.origin())
             .await
             .unwrap_err();

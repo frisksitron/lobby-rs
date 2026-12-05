@@ -1,8 +1,6 @@
 //! The Lobby backend. One composition root, [`start`], builds every service from explicit
 //! dependencies; [`RunningServer::shutdown`] stops them tier by tier.
 
-mod access;
-mod account;
 mod auth;
 mod blobs;
 mod chat;
@@ -11,7 +9,7 @@ pub mod config;
 mod cpu;
 mod db;
 mod domain;
-pub mod error;
+mod error;
 mod jobs;
 mod landing;
 mod limits;
@@ -19,13 +17,11 @@ mod linger;
 mod lobby;
 pub mod mail;
 mod media;
-mod owner;
-mod profile_images;
+mod members;
 mod refusal;
 mod router;
 mod server;
 mod sfu;
-pub mod telemetry;
 mod tiers;
 mod tokens;
 mod uploads;

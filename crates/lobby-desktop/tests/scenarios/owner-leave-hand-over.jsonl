@@ -37,7 +37,6 @@
 {"click": "switcher-more-0"}
 {"click": "lobby-menu-leave"}
 {"wait": {"visible": "hand-over"}, "timeout_ms": 2000}
-{"press": "tab"}
 {"press": "down"}
 {"expect": {"path": "/elements/hand-over-leave/label", "eq": "Make carol the owner and leave"}}
 {"press": "tab"}
@@ -49,7 +48,6 @@
 {"click": "switcher-more-0"}
 {"click": "lobby-menu-leave"}
 {"wait": {"visible": "hand-over"}, "timeout_ms": 2000}
-{"press": "tab"}
 {"press": "down"}
 {"press": "down"}
 {"expect": {"path": "/elements/hand-over-leave/label", "eq": "Make bob the owner and leave"}}

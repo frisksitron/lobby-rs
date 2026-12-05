@@ -1,15 +1,10 @@
-//! The "nothing moves" rules: the Voice controls keep their place through Join, Connecting and In
-//! Voice, every Member row has one height and its name stays put while Voice connects, the feed,
-//! composer, member list and Voice card keep their bounds through a lost connection and a failed
-//! send, the sidebar and the scale. The Lobby is a `FakeLobby` the test speaks for.
-
 mod common;
 
 use common::{
     Opened,
     scripted::{
-        Scripted, admit, click, dump, in_lobby, input, join_voice as join, leave_voice as leave,
-        sent_until, settle_until, start_join, wait_for,
+        Scripted, admit, click, dump, in_lobby, input, leave_voice as leave, sent_until,
+        settle_until, wait_for,
     },
     tokio_rt,
 };
@@ -20,9 +15,9 @@ use gpui_kit::{
 use lobby_client::testing::{FakeBehavior, FakeLobby, frames};
 use lobby_desktop::{
     automation::{self, WindowStep},
-    components::{BAR_CONTROL_H, FootSize, ROW_HEIGHT, TITLE_BAR_HEIGHT},
+    components::{BAR_CONTROL_H, ISLAND_GAP, TITLE_BAR_HEIGHT},
     kit::{Theme, WindowExt as _},
-    lobby_view::{self, NARROW_BELOW},
+    lobby_view::{self, NARROW_BELOW, SIDE_ID},
 };
 use lobby_protocol::{ClientMsg, ErrorBody, ErrorCode, PROTOCOL_VERSION, Presence, ServerMsg};
 
@@ -63,6 +58,7 @@ fn picker_boxes_are_reserved_so_thumbnails_move_nothing(cx: &mut TestAppContext)
     use lobby_desktop::components::{PickerModel, PickerView};
 
     cx.update(gpui_kit::init);
+    cx.update(lobby_desktop::ui::init);
     let source = |id, name: &str| ScreenSource {
         id,
         name: name.to_owned(),
@@ -123,6 +119,20 @@ fn picker_boxes_are_reserved_so_thumbnails_move_nothing(cx: &mut TestAppContext)
             "the picture sits inside its source"
         );
     }
+    let thumb = find(cx, "picker-screen-thumbnail-0").unwrap();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let expected_radii = gpui_kit::Corners::all(px(4.).scale(scale));
+        let quads = window.painted_quads();
+        // GPUI splits a rounded quad with a background into a square interior fill and rounded
+        // corner strips, all sharing the element's bounds.
+        assert!(
+            quads.iter().any(
+                |quad| quad.bounds == thumb.scale(scale) && quad.corner_radii == expected_radii
+            ),
+            "the visible thumbnail's rounded backplate is painted"
+        );
+    });
     assert!(
         find(cx, "picker-screen-thumbnail-1").is_none(),
         "a source with no thumbnail keeps its icon"
@@ -169,36 +179,100 @@ fn bob_is_in_voice(cx: &mut TestAppContext, w: &Scripted) {
 }
 
 #[gpui_kit::test]
-fn the_voice_controls_keep_their_place_in_every_state(cx: &mut TestAppContext) {
-    let mut w = in_layout_lobby(cx);
-    let o = &w.o;
-    let idle = one(cx, o, "voice-controls");
-    assert_eq!(idle.size.height, px(FootSize::Sheet.height()));
-    let list_top = one(cx, o, "member-list").origin;
-
-    bob_is_in_voice(cx, &w);
-    assert_eq!(one(cx, &w.o, "voice-controls"), idle, "bob joined");
-
-    let rid = start_join(cx, &mut w);
-    assert_eq!(controls(cx, &w.o), "connecting");
-    assert_eq!(one(cx, &w.o, "voice-controls"), idle, "connecting");
-    admit(cx, &w, rid);
-    assert_eq!(
-        controls(cx, &w.o),
-        "in_voice",
-        "the row below is the In Voice one"
-    );
-    assert_eq!(one(cx, &w.o, "voice-controls"), idle, "In Voice");
-
-    w.lobby.emit(frames::in_voice("dave", false, true, true));
-    settle_until(cx, &w.o, "dave In Voice", |m| {
-        m["lobby"]["members"]["dave"]["in_voice"] == true
-    });
-    assert_eq!(one(cx, &w.o, "voice-controls"), idle, "dave joined");
-    assert_eq!(one(cx, &w.o, "member-list").origin, list_top);
-
-    leave(cx, &mut w);
-    assert_eq!(one(cx, &w.o, "voice-controls"), idle, "left");
+fn joining_voice_keeps_controls_in_the_box_and_shifts_nothing_below(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    for (width, height, key) in [(680., 480., "enter"), (480., 400., "space")] {
+        let mut w = in_layout_lobby(cx);
+        resize(cx, &w.o, width, height);
+        bob_is_in_voice(cx, &w);
+        let small = width < NARROW_BELOW;
+        if small {
+            sidebar_step(cx, &w.o, WindowStep::Click("members-toggle".into()));
+            assert!(drawn(cx, &w.o, "member-list"), "opened Members at {width}");
+        }
+        let areas = ["member-list", "feed", "composer"];
+        let body = bounds(cx, &w.o, &areas);
+        let box_before = one(cx, &w.o, "voice-section");
+        let before = bounds(cx, &w.o, &ROWS);
+        let join_key = one(cx, &w.o, "voice-join");
+        let row_h = before[0].size.height;
+        let mut box_joined = box_before;
+        box_joined.size.height += row_h;
+        let joined = vec![before[1], before[0], before[2], before[3]];
+        let assert_joined = |cx: &mut TestAppContext, o: &Opened, phase: &str| {
+            assert_eq!(bounds(cx, o, &areas), body, "{phase} at {width}");
+            assert_eq!(
+                one(cx, o, "voice-section"),
+                box_joined,
+                "{phase} at {width}"
+            );
+            assert_eq!(one(cx, o, "voice-controls"), join_key, "{phase} at {width}");
+            assert_eq!(bounds(cx, o, &ROWS), joined, "{phase} at {width}");
+            assert!(!drawn(cx, o, "voice-join"), "{phase} at {width}");
+            assert_eq!(dump(cx, o)["lobby"]["members"]["alice"]["section"], "voice");
+        };
+        assert!(inside(join_key, box_before));
+        assert!(!inside(before[0], box_before));
+        assert_eq!(
+            dump(cx, &w.o)["lobby"]["members"]["alice"]["section"],
+            "online"
+        );
+        let join_focused = |cx: &mut TestAppContext| {
+            cx.update_window(w.o.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("voice-join").focused() == Some(true)
+            })
+            .unwrap()
+        };
+        for _ in 0..16 {
+            if join_focused(cx) {
+                break;
+            }
+            press(cx, &w.o, "tab");
+        }
+        assert!(join_focused(cx), "Join Voice is a tab stop at {width}");
+        press(cx, &w.o, key);
+        let rid = sent_until(cx, &mut w.lobby, "VOICE_JOIN", |f| {
+            matches!(f.msg, ClientMsg::VoiceJoin(_))
+        })
+        .rid
+        .expect("VOICE_JOIN has a rid");
+        assert_eq!(controls(cx, &w.o), "connecting");
+        assert_joined(cx, &w.o, "connecting");
+        let strip = one(cx, &w.o, "voice-controls");
+        let model = dump(cx, &w.o);
+        for key in ["voice-mute", "voice-deafen", "share-screen"] {
+            assert_eq!(model["elements"][key]["disabled"], true);
+            assert!(inside(one(cx, &w.o, key), strip));
+        }
+        assert!(inside(one(cx, &w.o, "voice-leave"), strip));
+        admit(cx, &w, rid);
+        assert_eq!(one(cx, &w.o, "voice-controls"), strip);
+        assert_joined(cx, &w.o, "joined");
+        click(cx, &w.o, "voice-mute");
+        settle_until(cx, &w.o, "muted", |m| m["lobby"]["voice"]["muted"] == true);
+        assert_joined(cx, &w.o, "muted");
+        click(cx, &w.o, "voice-deafen");
+        settle_until(cx, &w.o, "deafened", |m| {
+            m["lobby"]["voice"]["deafened"] == true
+        });
+        assert_joined(cx, &w.o, "deafened");
+        leave(cx, &mut w);
+        assert_eq!(bounds(cx, &w.o, &areas), body, "left at {width}");
+        assert_eq!(
+            one(cx, &w.o, "voice-section"),
+            box_before,
+            "left at {width}"
+        );
+        assert_eq!(bounds(cx, &w.o, &ROWS), before, "left at {width}");
+        assert_eq!(
+            dump(cx, &w.o)["lobby"]["members"]["alice"]["section"],
+            "online"
+        );
+        assert_eq!(one(cx, &w.o, "voice-join"), join_key);
+        assert!(!drawn(cx, &w.o, "voice-controls"));
+        assert!(!drawn(cx, &w.o, "voice-leave"));
+    }
 }
 
 #[gpui_kit::test]
@@ -206,7 +280,7 @@ fn every_member_row_has_one_height_and_its_name_stays_put_through_joining_voice(
     cx: &mut TestAppContext,
 ) {
     let w = in_layout_lobby(cx);
-    let row = px(ROW_HEIGHT);
+    let row = px(42.);
     let [me, bob, carol] = bounds(
         cx,
         &w.o,
@@ -235,13 +309,24 @@ fn every_member_row_has_one_height_and_its_name_stays_put_through_joining_voice(
         m["lobby"]["members"]["dave"]["muted"] == true
     });
     assert_eq!(one(cx, &w.o, "member-row-dave").size.height, row, "muted");
-    assert_eq!(one(cx, &w.o, "member-name-dave"), joining, "muted");
+    let muted = one(cx, &w.o, "member-name-dave");
+    assert_eq!(muted.origin, joining.origin, "the name still starts here");
+    assert_eq!(
+        one(cx, &w.o, "member-muted-dave").right(),
+        one(cx, &w.o, "member-list").right() - px(15.)
+    );
 }
 
 #[gpui_kit::test]
 fn nothing_moves_through_a_lost_connection_a_failed_send_and_the_return(cx: &mut TestAppContext) {
     let mut w = in_layout_lobby(cx);
-    const SURFACES: [&str; 4] = ["feed", "composer", "member-list", "voice-bar"];
+    const SURFACES: [&str; 5] = [
+        "feed",
+        "composer",
+        "member-list",
+        "voice-section",
+        "voice-join",
+    ];
     let before = bounds(cx, &w.o, &SURFACES);
 
     w.lobby.refuse_ws(true);
@@ -310,16 +395,16 @@ fn every_auth_screen_fits_the_small_window_on_one_left_edge(cx: &mut TestAppCont
             };
             assert!(
                 area.origin.y >= px(TITLE_BAR_HEIGHT),
-                "{screen} {w}×{h}: the area starts under the title bar"
+                "{screen} {w}Ã—{h}: the area starts under the title bar"
             );
             assert!(
                 inside(column, area),
-                "{screen} {w}×{h}: the whole column shows, {column:?} in {area:?}"
+                "{screen} {w}Ã—{h}: the whole column shows, {column:?} in {area:?}"
             );
             for (what, b) in [("question", title), ("field", field)] {
                 assert_eq!(
                     b.origin.x, rail.origin.x,
-                    "{screen} {w}×{h}: the {what} starts at the rail's left edge"
+                    "{screen} {w}Ã—{h}: the {what} starts at the rail's left edge"
                 );
             }
         }
@@ -338,38 +423,130 @@ fn every_auth_screen_fits_the_small_window_on_one_left_edge(cx: &mut TestAppCont
     check(cx, "Email", "email");
 }
 
+/// The feed's avatar and own bubble stand on the composer's edges.
+fn assert_page_insets(cx: &mut TestAppContext, o: &Opened, at: &str) {
+    let [composer, avatar, own] =
+        bounds(cx, o, &["composer", "message-avatar-m1", "message-text-m2"])[..]
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        avatar.left(),
+        composer.left(),
+        "{at}: the avatar's left edge"
+    );
+    assert_eq!(
+        own.right(),
+        composer.right(),
+        "{at}: the own bubble's right edge"
+    );
+}
+
 #[gpui_kit::test]
-fn the_default_window_shows_both_columns_and_a_narrow_one_docks_voice(cx: &mut TestAppContext) {
-    let mut w = in_layout_lobby(cx);
+fn join_voice_stays_inside_the_member_list_across_sidebar_and_sheet(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let w = in_layout_lobby(cx);
+    for (seq, who, text, nonce) in [
+        (1, "bob", "Hello from bob", "n1"),
+        (2, "alice", "Hello from alice", "n2"),
+    ] {
+        w.lobby.emit(frames::message(seq, who, text, nonce));
+    }
+    wait_for(cx, "the Messages", |cx| {
+        dump(cx, &w.o)["lobby"]["feed"].as_array().unwrap().len() == 2
+    });
     resize(cx, &w.o, 680., 480.);
     assert!(
         drawn(cx, &w.o, "member-list"),
         "the member list at the default size"
     );
-    let [controls_at, feed] = bounds(cx, &w.o, &["voice-controls", "feed"])[..] else {
-        unreachable!()
-    };
-    assert_eq!(controls_at.size.height, px(FootSize::Sheet.height()));
-    assert!(
-        controls_at.origin.x > feed.origin.x + feed.size.width,
-        "in the sidebar"
-    );
-    assert!(!drawn(cx, &w.o, "voice-strip"));
+    assert_page_insets(cx, &w.o, "680x480");
+    let page = one(cx, &w.o, "lobby-page");
+    let sidebar = element(cx, &w.o, "members").expect("docked");
+    assert_eq!(page.left(), px(200.));
+    assert_eq!(page.top(), px(TITLE_BAR_HEIGHT));
+    assert_eq!(page.right(), px(673.));
+    assert_eq!(bottom(page), px(473.));
+    assert_eq!(sidebar.left(), px(0.));
+    assert_eq!(sidebar.right(), page.left());
+    assert_eq!(sidebar.top(), page.top());
+    assert_eq!(bottom(sidebar), bottom(page));
+    let composer = one(cx, &w.o, "composer");
+    assert_eq!(composer.left() - page.left(), px(17.));
+    assert_eq!(page.right() - composer.right(), px(17.));
+    assert_eq!(bottom(page) - bottom(composer), px(17.));
+    assert_eq!(composer.size.height, px(40.));
+    let avatar = one(cx, &w.o, "member-avatar-alice");
+    assert_eq!(avatar.left() - sidebar.left(), px(16.));
+    #[cfg(target_os = "windows")]
+    {
+        let mark = one(cx, &w.o, "lobby-switcher-mark");
+        assert_eq!(mark.size, size(px(20.), px(20.)));
+        assert_eq!(mark.center().x, avatar.center().x);
+        assert_eq!(
+            one(cx, &w.o, "lobby-switcher-name").left(),
+            one(cx, &w.o, "member-name-alice").left()
+        );
+    }
+    let list = one(cx, &w.o, "member-list");
+    assert_eq!(bottom(list), bottom(sidebar));
+    assert!(inside(
+        one(cx, &w.o, "voice-join"),
+        one(cx, &w.o, "voice-section")
+    ));
 
     resize(cx, &w.o, NARROW_BELOW - 120., 400.);
     assert!(!drawn(cx, &w.o, "member-list"), "folded");
-    let [strip, docked, composer] =
-        bounds(cx, &w.o, &["voice-strip", "voice-controls", "composer"])[..]
-    else {
+    let page = one(cx, &w.o, "lobby-page");
+    let composer = one(cx, &w.o, "composer");
+    assert_eq!(px(400.) - bottom(page), px(7.));
+    assert_eq!(bottom(page) - bottom(composer), px(17.));
+    assert_eq!(composer.size.height, px(40.));
+    assert_page_insets(cx, &w.o, "480x400");
+    assert!(!drawn(cx, &w.o, "voice-join"));
+    let switcher = one(cx, &w.o, "lobby-switcher-trigger");
+    let members_at = element(cx, &w.o, "members-toggle").expect("Members is in the title bar");
+    assert!(
+        members_at.left() >= switcher.right(),
+        "the sidebar toggle sits beside the Lobby switcher"
+    );
+    sidebar_step(cx, &w.o, WindowStep::Click("members-toggle".into()));
+    let sheet = element(cx, &w.o, "members").expect("the sheet is open");
+    assert_eq!(element(cx, &w.o, "members-toggle"), Some(members_at));
+    assert_eq!(
+        sheet.left(),
+        px(ISLAND_GAP),
+        "the unfolded sheet opens on the left"
+    );
+    assert!(inside(
+        one(cx, &w.o, "voice-join"),
+        one(cx, &w.o, "voice-section")
+    ));
+    assert_eq!(
+        px(400.) - bottom(sheet),
+        px(ISLAND_GAP),
+        "the unfolded sheet keeps its air below"
+    );
+    press(cx, &w.o, "escape");
+    assert!(!drawn(cx, &w.o, "member-list"), "the sheet is folded again");
+    assert!(!drawn(cx, &w.o, "voice-join"));
+
+    resize(cx, &w.o, 1440., 900.);
+    assert_page_insets(cx, &w.o, "1440x900");
+    let [feed_box, composer] = bounds(cx, &w.o, &["feed", "composer"])[..] else {
         unreachable!()
     };
-    assert!(inside(docked, strip), "the controls are in the strip");
-    assert_eq!(docked.size.height, px(FootSize::Bar.height()));
-    assert!(strip.origin.y < composer.origin.y, "above the composer");
-    join(cx, &mut w);
-    assert_eq!(controls(cx, &w.o), "in_voice");
-    assert_eq!(one(cx, &w.o, "voice-strip"), strip);
-    assert_eq!(one(cx, &w.o, "composer"), composer);
+    assert_eq!(
+        feed_box.size.width - composer.size.width,
+        px(32.),
+        "the composer keeps its page insets"
+    );
+    assert_eq!(px(900.) - bottom(composer), px(24.));
+    assert_eq!(
+        composer.origin.x - feed_box.origin.x,
+        feed_box.origin.x + feed_box.size.width - (composer.origin.x + composer.size.width),
+        "centred in the main column"
+    );
 }
 
 const ROWS: [&str; 4] = [
@@ -384,52 +561,26 @@ fn bottom(b: Bounds<Pixels>) -> Pixels {
 }
 
 #[gpui_kit::test]
-fn joining_and_leaving_voice_never_move_or_cover_a_row_outside_the_box(cx: &mut TestAppContext) {
-    let mut w = in_layout_lobby(cx);
-    assert!(
-        !drawn(cx, &w.o, "voice-section"),
-        "no box while nobody is in Voice"
-    );
+fn the_voice_box_grows_one_row_when_a_peer_joins(cx: &mut TestAppContext) {
+    let w = in_layout_lobby(cx);
     let rows = bounds(cx, &w.o, &ROWS);
-    let controls_at = one(cx, &w.o, "voice-controls");
-    join(cx, &mut w);
-    let box_in = one(cx, &w.o, "voice-section");
-    let joined = bounds(cx, &w.o, &ROWS);
-    assert_eq!(joined, rows, "alice was first already: no row moved");
-    assert!(inside(joined[0], box_in), "my row is in the box");
-    assert!(
-        bottom(box_in) <= joined[1].origin.y,
-        "the box stops above bob's row"
-    );
-    assert_eq!(one(cx, &w.o, "voice-controls"), controls_at);
+    for pair in rows.windows(2) {
+        assert_eq!(pair[0].size.height, px(42.));
+        assert_eq!(pair[1].top() - pair[0].top(), px(42.));
+    }
+    let box_one = one(cx, &w.o, "voice-section");
+    assert_eq!(box_one, one(cx, &w.o, "voice-join"));
+    assert_eq!(bottom(box_one), rows[0].top());
 
     bob_is_in_voice(cx, &w);
     let box_two = one(cx, &w.o, "voice-section");
-    assert_eq!(bounds(cx, &w.o, &ROWS), rows, "bob joins in his own place");
-    assert!(
-        inside(rows[0], box_two) && inside(rows[1], box_two),
-        "both are in the box"
+    assert_eq!(
+        bounds(cx, &w.o, &ROWS),
+        [rows[1], rows[0], rows[2], rows[3]]
     );
-    assert!(box_two.size.height > box_in.size.height, "the box grew");
-    assert!(
-        bottom(box_two) <= rows[2].origin.y,
-        "it stops above dave's row"
-    );
-
-    leave(cx, &mut w);
-    let [mine, bob, dave, carol] = bounds(cx, &w.o, &ROWS)[..] else {
-        unreachable!()
-    };
-    let box_one = one(cx, &w.o, "voice-section");
-    assert!(inside(bob, box_one), "bob is alone in the box");
-    assert_eq!(bob, rows[0], "and first");
-    assert_eq!(mine, rows[1], "I am the first of the rest");
-    assert!(
-        bottom(box_one) <= mine.origin.y,
-        "the box does not reach my row below it"
-    );
-    assert_eq!([dave, carol], [rows[2], rows[3]], "the rows below stay");
-    assert_eq!(one(cx, &w.o, "voice-controls"), controls_at);
+    assert!(inside(box_one, box_two) && inside(rows[0], box_two));
+    assert_eq!(box_two.size.height - box_one.size.height, px(42.));
+    assert_eq!(bottom(box_two), rows[1].top(), "it stops at alice's row");
 }
 
 #[gpui_kit::test]
@@ -462,16 +613,24 @@ fn going_idle_and_becoming_owner_move_no_row(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_title_bar_controls_line_up(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
     let w = in_layout_lobby(cx);
     let o = &w.o;
-    for (width, h) in [(680., 480.), (480., 400.)] {
+    cx.update(|cx| {
+        let lobbies = o.shell.read(cx).lobbies.clone();
+        lobbies.update(cx, |l, cx| l.set_node_away(SIDE_ID, true, cx));
+    });
+    cx.run_until_parked();
+    for (width, h) in [(680., 480.), (480., 400.), (1100., 720.)] {
         resize(cx, o, width, h);
         cx.update_window(o.window, |_, window, cx| {
             window.render_frame(cx);
-            let mut ids = vec!["lobby-switcher", "notification-bell", "settings-toggle"];
-            if width < NARROW_BELOW {
-                ids.push("members-toggle");
-            }
+            let ids = [
+                "lobby-switcher",
+                "members-toggle",
+                "notification-bell",
+                "settings-toggle",
+            ];
             for id in ids {
                 let b = window.find(id).bounds();
                 assert_eq!(b.size.height, px(BAR_CONTROL_H), "{width}: {id} {b:?}");
@@ -481,8 +640,19 @@ fn the_title_bar_controls_line_up(cx: &mut TestAppContext) {
                     "{width}: {id} sits off the bar's middle: {b:?}"
                 );
             }
+            let switcher = window.find("lobby-switcher").bounds();
+            let toggle = window.find("members-toggle").bounds();
+            assert_eq!(toggle.size.width, px(BAR_CONTROL_H), "toggle is square");
+            assert!(
+                toggle.left() >= switcher.right(),
+                "{width}: sidebar toggle sits right of the switcher"
+            );
             let bell = window.find("notification-bell").bounds();
             assert_eq!(bell.size.width, px(BAR_CONTROL_H), "the bell is square");
+            assert!(
+                bell.left() > toggle.right(),
+                "{width}: sidebar toggle stays on the left side"
+            );
             let cog = window.find("settings-toggle").bounds();
             assert_eq!(cog.size.width, px(BAR_CONTROL_H), "the cog is square");
             assert!(
@@ -496,30 +666,42 @@ fn the_title_bar_controls_line_up(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_long_lobby_name_never_pushes_the_bell_or_the_cog(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
     let w = in_layout_lobby(cx);
-    for (width, h) in [(680., 480.), (480., 400.)] {
-        resize(cx, &w.o, width, h);
-        let controls_at = |cx: &mut TestAppContext| {
-            cx.update_window(w.o.window, |_, window, cx| {
-                window.render_frame(cx);
-                ["notification-bell", "settings-toggle"].map(|id| window.find(id).bounds())
-            })
-            .unwrap()
-        };
-        let before = controls_at(cx);
+    cx.update(|cx| {
+        let lobbies = w.o.shell.read(cx).lobbies.clone();
+        lobbies.update(cx, |l, cx| l.set_node_away(SIDE_ID, true, cx));
+    });
+    cx.run_until_parked();
+    for name in ["The Den".into(), "W".repeat(40)] {
         let mut lobby = FakeLobby::lobby_info(PROTOCOL_VERSION);
-        lobby.name = "A Lobby with a name far too long for any title bar".repeat(5);
-        let name = lobby.name.clone();
+        lobby.name = name.clone();
         w.lobby.emit(ServerMsg::LobbyUpdate { lobby });
         settle_until(cx, &w.o, "the long name", |m| {
             m["lobby"]["name"] == name.as_str()
         });
-        assert_eq!(controls_at(cx), before, "{width}: the controls stay put");
-        for b in before {
+        for width in [480., 600., 680., 1440.] {
+            resize(cx, &w.o, width, 480.);
+            let [left, toggle, right] = bounds(
+                cx,
+                &w.o,
+                &[
+                    "lobby-switcher-trigger",
+                    "members-toggle",
+                    "title-bar-right",
+                ],
+            )[..] else {
+                unreachable!()
+            };
             assert!(
-                b.origin.x + b.size.width <= px(width),
-                "{width}: {b:?} is inside the window"
+                toggle.left() >= left.right(),
+                "{width} {name}: {left:?} {toggle:?}"
             );
+            assert!(
+                right.left() >= toggle.right(),
+                "{width} {name}: {toggle:?} {right:?}"
+            );
+            assert!(right.right() <= px(width));
         }
     }
 }
@@ -589,8 +771,9 @@ fn sidebar_w(cx: &mut TestAppContext, o: &Opened) -> f32 {
     f32::from(element(cx, o, "members").expect("docked").size.width)
 }
 
+/// The width this device keeps for the node Lobby's own layout holds the member list in.
 fn saved_width(cx: &mut TestAppContext, o: &Opened) -> Option<f32> {
-    cx.read(|cx| o.shell.read(cx).lobbies.read(cx).sidebar_width())
+    cx.read(|cx| o.shell.read(cx).lobbies.read(cx).node_size(SIDE_ID))
 }
 
 #[gpui_kit::test]
@@ -604,45 +787,41 @@ fn the_sidebar_is_dragged_within_the_window(cx: &mut TestAppContext) {
     assert_eq!(members.size.width, px(lobby_view::SIDEBAR_SLIM_W));
     assert!(inside(edge, members), "the band lies in the sidebar");
     assert!(
-        feed.origin.x + feed.size.width <= edge.origin.x,
+        edge.right() <= feed.origin.x,
         "and none of it over the feed"
     );
     assert_eq!(saved_width(cx, o), None);
 
-    drag_edge(cx, o, -100.);
-    assert_eq!(sidebar_w(cx, o), 320.);
+    drag_edge(cx, o, 80.);
+    assert_eq!(sidebar_w(cx, o), 280.);
     let wider = one(cx, o, "feed");
     assert_eq!(
         wider.size.width,
-        feed.size.width - px(100.),
+        feed.size.width - px(80.),
         "the feed gives way"
     );
-    assert_eq!(saved_width(cx, o), Some(320.));
+    assert_eq!(saved_width(cx, o), Some(280.));
     let toasts = cx.read(|cx| Theme::global(cx).notification.margins.right);
-    assert_eq!(
-        toasts,
-        px(320. + lobby_view::SHEET_INSET + 16.),
-        "toasts sit beside the wider sidebar"
-    );
+    assert_eq!(toasts, px(8.), "toasts stay at the page's right edge");
 
-    drag_edge(cx, o, -200.);
+    drag_edge(cx, o, 200.);
     assert_eq!(
         sidebar_w(cx, o),
-        680. - lobby_view::MAIN_MIN - lobby_view::SHEET_INSET,
+        680. - lobby_view::MAIN_MIN - 9.,
         "the chat keeps its measure"
     );
     resize(cx, o, 1100., 700.);
-    drag_edge(cx, o, -200.);
-    assert_eq!(sidebar_w(cx, o), lobby_view::SIDEBAR_MAX);
     drag_edge(cx, o, 200.);
+    assert_eq!(sidebar_w(cx, o), lobby_view::SIDEBAR_MAX);
+    drag_edge(cx, o, -220.);
     assert_eq!(sidebar_w(cx, o), lobby_view::SIDEBAR_MIN);
-    drag_edge(cx, o, -180.);
+    drag_edge(cx, o, 200.);
     assert_eq!(sidebar_w(cx, o), 400.);
 
     resize(cx, o, 650., 480.);
     assert_eq!(
         sidebar_w(cx, o),
-        650. - lobby_view::MAIN_MIN - lobby_view::SHEET_INSET,
+        650. - lobby_view::MAIN_MIN - 9.,
         "clamped to the window"
     );
     resize(cx, o, NARROW_BELOW - 10., 480.);
@@ -653,10 +832,10 @@ fn the_sidebar_is_dragged_within_the_window(cx: &mut TestAppContext) {
     resize(cx, o, 1100., 700.);
     assert_eq!(sidebar_w(cx, o), 400., "the chosen width comes back");
 
-    press(cx, o, "ctrl-alt-right");
+    press(cx, o, "ctrl-alt-left");
     assert_eq!(sidebar_w(cx, o), 400. - lobby_view::SIDEBAR_STEP);
-    press(cx, o, "ctrl-alt-left");
-    press(cx, o, "ctrl-alt-left");
+    press(cx, o, "ctrl-alt-right");
+    press(cx, o, "ctrl-alt-right");
     assert_eq!(sidebar_w(cx, o), 400. + lobby_view::SIDEBAR_STEP);
     assert_eq!(saved_width(cx, o), Some(416.));
 
@@ -714,15 +893,15 @@ fn a_bigger_scale_folds_the_sidebar_sooner(cx: &mut TestAppContext) {
     let o = &w.o;
     // The rule is in design pixels: the window's width over the scale.
     for (window_w, percent, sidebar) in [
-        (680., 100, Some(220.)),
+        (680., 100, Some(200.)),
         (680., 125, None),
-        (680., 80, Some(220. * 0.8)),
-        (900., 150, Some(220. * 1.5)),
+        (680., 80, Some(200. * 0.8)),
+        (900., 150, Some(200. * 1.5)),
         (899., 150, None),
-        (1100., 150, Some(220. * 1.5)),
+        (1100., 150, Some(200. * 1.5)),
         (1400., 150, Some(264. * 1.5)),
         (1400., 100, Some(264.)),
-        (480., 80, Some(220. * 0.8)),
+        (480., 80, Some(200. * 0.8)),
         (480., 100, None),
     ] {
         set_scale(cx, o, percent);
@@ -761,7 +940,7 @@ fn the_lobby_surfaces_stay_inside_the_window_at_both_heights(cx: &mut TestAppCon
     });
     for window_h in [480., 400.] {
         resize(cx, &w.o, 680., window_h);
-        for id in ["feed", "composer", "member-list", "voice-bar"] {
+        for id in ["feed", "composer", "member-list", "voice-section"] {
             assert!(
                 inside(
                     one(cx, &w.o, id),
@@ -777,7 +956,10 @@ fn the_lobby_surfaces_stay_inside_the_window_at_both_heights(cx: &mut TestAppCon
 }
 
 fn collapsed(cx: &mut TestAppContext, o: &Opened) -> bool {
-    cx.read(|cx| o.shell.read(cx).lobbies.read(cx).sidebar_collapsed())
+    cx.read(|cx| {
+        let lobbies = o.shell.read(cx).lobbies.read(cx);
+        lobbies.nodes_away().contains(SIDE_ID)
+    })
 }
 
 #[gpui_kit::test]
@@ -795,7 +977,7 @@ fn the_sidebar_is_put_away_past_its_minimum_and_comes_back_at_its_last_width(
         cx.run_until_parked();
     };
     resize(cx, o, 1100., 700.);
-    drag_edge(cx, o, -60.);
+    drag_edge(cx, o, 60.);
     assert_eq!(sidebar_w(cx, o), 324.);
     assert!(
         element(cx, o, "members-toggle").is_none(),
@@ -803,33 +985,28 @@ fn the_sidebar_is_put_away_past_its_minimum_and_comes_back_at_its_last_width(
     );
     let feed = one(cx, o, "feed");
 
-    // A drag that overshoots the minimum by a hair keeps the sidebar.
-    drag_edge(cx, o, 104.);
+    // A drag that overshoots the minimum keeps the sidebar until dragged past collapse slack.
+    drag_edge(cx, o, -124.);
     assert_eq!(sidebar_w(cx, o), lobby_view::SIDEBAR_MIN);
     assert!(!collapsed(cx, o));
-    drag_edge(cx, o, 10.);
+    drag_edge(cx, o, -50.);
     assert_eq!(
         sidebar_w(cx, o),
         lobby_view::SIDEBAR_MIN,
         "within the slack"
     );
-    drag_edge(cx, o, -104.);
+    drag_edge(cx, o, 124.);
     assert_eq!(sidebar_w(cx, o), 324.);
 
-    // Well past it, the sidebar goes: no icon rail, the feed takes the room, Voice moves to the
-    // strip, and the title bar's button is how it comes back.
-    drag_edge(cx, o, 150.);
+    drag_edge(cx, o, -210.);
     assert!(collapsed(cx, o));
     assert_eq!(
         saved_width(cx, o),
         Some(lobby_view::SIDEBAR_MIN),
         "the width it had at the edge of the minimum is kept"
     );
-    assert!(
-        !drawn(cx, o, "members") && !drawn(cx, o, "voice-bar"),
-        "nothing is left of it"
-    );
-    assert!(drawn(cx, o, "voice-strip") && element(cx, o, "members-toggle").is_some());
+    assert!(!drawn(cx, o, "members"), "nothing is left of it");
+    assert!(element(cx, o, "members-toggle").is_some());
     assert!(
         one(cx, o, "feed").size.width > feed.size.width,
         "the feed has the room"
@@ -847,11 +1024,11 @@ fn the_sidebar_is_put_away_past_its_minimum_and_comes_back_at_its_last_width(
     );
 
     // The keyboard: stepping past the minimum puts it away, widening brings it back.
-    press(cx, o, "ctrl-alt-right");
-    assert!(collapsed(cx, o), "one step past the minimum");
-    press(cx, o, "ctrl-alt-right");
-    assert!(collapsed(cx, o));
     press(cx, o, "ctrl-alt-left");
+    assert!(collapsed(cx, o), "one step past the minimum");
+    press(cx, o, "ctrl-alt-left");
+    assert!(collapsed(cx, o));
+    press(cx, o, "ctrl-alt-right");
     assert!(!collapsed(cx, o));
     assert_eq!(
         sidebar_w(cx, o),
@@ -860,7 +1037,7 @@ fn the_sidebar_is_put_away_past_its_minimum_and_comes_back_at_its_last_width(
     );
 
     // A window too narrow to dock folds it into the sheet, put away or not.
-    press(cx, o, "ctrl-alt-right");
+    press(cx, o, "ctrl-alt-left");
     resize(cx, o, NARROW_BELOW - 10., 480.);
     assert!(element(cx, o, "members-toggle").is_some() && !drawn(cx, o, "member-list"));
     click_toggle(cx);

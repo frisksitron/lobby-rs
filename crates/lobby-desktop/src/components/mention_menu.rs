@@ -2,24 +2,20 @@
 //! feed above the composer, so nothing moves when it comes and goes.
 
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    Styled as _, TestSupportExt as _, assets::IconName, div, prelude::FluentBuilder as _,
+    App, Corners, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _, assets::IconName, div,
+    prelude::FluentBuilder as _,
 };
 use lobby_client::compose::MentionTarget;
 
-use super::{
-    Avatar, AvatarSize, Callback, ICON_SM, LINE_H, floating_sheet,
-    mention_chip::fill,
-    tokens::{BORDER, nested_radius},
-};
+use super::{Avatar, AvatarSize, Callback, ICON_SM, LINE_H, mention_chip::fill, tokens::BORDER};
 use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::Icon;
+use crate::ui::{Icon, Surface};
 
 const WIDTH: f32 = 200.;
 const PAD: f32 = 4.;
-const RADIUS: f32 = 11.;
-const SELECTED_WASH: f32 = 0.1;
+const RADIUS: f32 = crate::ui::overlay_radius(BORDER + PAD);
 
 /// The sheet over `targets`, the `selected` one lit. A press on a row calls `on_pick` with its
 /// place in `targets`.
@@ -29,15 +25,16 @@ pub fn mention_menu(
     on_pick: Callback<usize>,
     cx: &App,
 ) -> impl IntoElement {
-    let fg = cx.theme().foreground;
+    let theme = cx.theme();
+    let (fg, hover, active) = (theme.foreground, theme.accent, theme.secondary_active);
     let everyone_fill = fill(cx);
-    let accent = cx.theme().primary;
-    floating_sheet(cx)
+    let accent = theme.link;
+    Surface::Menu
+        .div(Corners::all(RADIUS), cx)
         .id("mention-menu")
         .test_support()
         .w(u(WIDTH))
         .p(u(PAD))
-        .rounded(u(RADIUS))
         .flex()
         .flex_col()
         .children(targets.iter().enumerate().map(|(i, target)| {
@@ -66,11 +63,14 @@ pub fn mention_menu(
                 .gap(u(8.))
                 .h(u(LINE_H))
                 .px(u(6.))
-                .rounded(u(nested_radius(RADIUS, BORDER + PAD)))
+                .rounded(u(crate::ui::nested_radius(RADIUS, BORDER + PAD)))
                 .text_sm()
                 .text_color(fg)
-                .when(i == selected, |d| d.bg(fg.opacity(SELECTED_WASH)))
-                .hover(move |d| d.bg(fg.opacity(SELECTED_WASH)))
+                .when_else(
+                    i == selected,
+                    |d| d.bg(active),
+                    |d| d.hover(move |d| d.bg(hover)),
+                )
                 .child(mark)
                 .child(target.name().to_owned())
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {

@@ -400,7 +400,8 @@ mod tests {
     fn the_choices_of_removed_settings_are_ignored() {
         let state = load(
             r#"{"lobbies": [], "settings": {"theme": "gruvbox", "appearance": "light",
-                "last_settings_tab": "voice", "close_to_tray": false}}"#,
+                "selected_theme": {"custom": "Dusk"}, "last_settings_tab": "voice",
+                "close_to_tray": false}}"#,
         );
         assert!(!state.settings.close_to_tray);
         assert_eq!(

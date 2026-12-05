@@ -23,10 +23,10 @@ use tower_http::{
 use tracing::{Span, debug, error, field::Empty, info, info_span};
 
 use crate::{
-    access, account, auth, chat,
+    auth, chat,
     client_ip::{self, ClientIp},
     error::ApiError,
-    landing, media, owner, profile_images,
+    landing, media, members,
     server::App,
     uploads, ws,
 };
@@ -104,7 +104,7 @@ fn table() -> Vec<Route> {
             Json,
             routes::USERS_ME,
             PerWindow(10),
-            patch(account::rename).delete(owner::leave),
+            patch(members::rename).delete(members::leave),
         ),
         // Scrolling back pages quickly, and friends share one NAT.
         route(Json, routes::MESSAGES, PerWindow(300), get(chat::history)),
@@ -115,19 +115,19 @@ fn table() -> Vec<Route> {
             PerWindow(60),
             get(chat::changes),
         ),
-        route(Json, routes::VOUCH, PerWindow(5), post(access::vouch)),
-        route(Json, routes::DECLINE, PerWindow(5), post(access::decline)),
+        route(Json, routes::VOUCH, PerWindow(5), post(members::vouch)),
+        route(Json, routes::DECLINE, PerWindow(5), post(members::decline)),
         route(
             Json,
             routes::REMOVE_MEMBER,
             PerWindow(5),
-            post(owner::remove),
+            post(members::remove),
         ),
         route(
             Json,
             routes::LOBBY_OWNER,
             PerWindow(5),
-            post(owner::transfer),
+            post(members::transfer),
         ),
         route(Json, routes::WS, PerWindow(10), get(ws::upgrade)),
         route(
@@ -140,13 +140,13 @@ fn table() -> Vec<Route> {
             Uploads,
             routes::USERS_ME_AVATAR,
             PerWindow(10),
-            put(profile_images::set_avatar).delete(profile_images::remove_avatar),
+            put(uploads::set_avatar).delete(uploads::remove_avatar),
         ),
         route(
             Uploads,
             routes::LOBBY_ICON,
             PerWindow(10),
-            put(profile_images::set_icon).delete(profile_images::remove_icon),
+            put(uploads::set_icon).delete(uploads::remove_icon),
         ),
         // A history page asks for up to 100 previews, and friends share one NAT.
         route(Media, routes::MEDIA, PerWindow(600), get(media::full)),

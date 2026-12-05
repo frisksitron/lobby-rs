@@ -1,18 +1,20 @@
 //! The automation channel: with the `automation` feature and `LOBBY_AUTOMATION=1`, the app listens
 //! for scenario steps, one JSON object per line, and answers each with one line. On Windows it
-//! listens on `\\.\pipe\lobby-automation-<LOBBY_INSTANCE_ID>`, and `cargo xtask drive` speaks to
+//! listens on `\\.\pipe\lobby-automation-<LOBBY_INSTANCE_ID>`, and `cargo drive` speaks to
 //! it, so a scenario runs against DirectX and DirectWrite without SendInput, focus changes or the
 //! mouse. Elsewhere it listens on the Unix socket `lobby-automation-<LOBBY_INSTANCE_ID>.sock` in
-//! `$XDG_RUNTIME_DIR` (the temp dir when that is unset), and `cargo xtask drive` speaks to it
+//! `$XDG_RUNTIME_DIR` (the temp dir when that is unset), and `cargo drive` speaks to it
 //! there too. Input is synthetic GPUI input and pictures come from `Window::render_to_image`,
 //! which GPUI's Wayland windows lack: there a `shot` fails, and the Linux driver takes the
 //! picture from its compositor instead, after `{"rest_pointer": true}`.
 //!
 //! Every observation draws a fresh frame first. `render_to_image` rasterizes the last frame drawn,
 //! so an off-screen window that has not redrawn would show a picture or bounds older than the model
-//! a `wait` just read. A shot also takes the pointer out of the window (unless `"hover": true`) and
-//! is taken once two frames [`SETTLE_FRAME`] apart agree, or after [`SETTLE_WITHIN`] for what never
-//! holds still (a spinner, live video). A click waits the same way for its target to hold still.
+//! a `wait` just read. Driver-forced draws are excluded from `/window/frames`, but can consume a
+//! pending app draw: leave the measured client untouched during a quiet stretch. A shot also takes
+//! the pointer out of the window (unless `"hover": true`) and is taken once two frames
+//! [`SETTLE_FRAME`] apart agree, or after [`SETTLE_WITHIN`] for what never holds still (a spinner,
+//! live video). A click waits the same way for its target to hold still.
 //!
 //! Requests are the `scenario` steps that act on one window, plus `{"hello": true}`. `shot` and
 //! `dump` take a `"path"` to write to. Answers are `{"ok": true, "ms": ...}` with `dump` or `said`
@@ -24,7 +26,8 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, Global, test::TestWindowExt as _,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, Global, Window,
+    test::TestWindowExt as _,
 };
 use image::RgbaImage;
 use serde_json::{Map, Value, json};
@@ -52,6 +55,23 @@ const SETTLE_FRAME: Duration = Duration::from_millis(50);
 const SETTLE_WITHIN: Duration = Duration::from_secs(1);
 /// Longer than a dialog's exit transition (180 ms, set in `appearance::apply`).
 const COVERED_WITHIN: Duration = Duration::from_secs(2);
+
+/// The count tracks frames drawn for the app's own reasons, so discard the driver's forced draws.
+/// The closure also covers draws hidden inside gpui-kit's input and key helpers.
+pub(super) fn draw_for_driver(
+    window: &mut Window,
+    cx: &mut App,
+    draw: impl FnOnce(&mut Window, &mut App),
+) {
+    let shell = gpui_kit::base::Root::read(window, cx)
+        .view()
+        .clone()
+        .downcast::<Shell>()
+        .expect("automation window must contain Shell");
+    let frames = shell.read(cx).frames;
+    draw(window, cx);
+    shell.update(cx, |shell, _| shell.frames = frames);
+}
 
 #[cfg(windows)]
 pub fn pipe_name(instance: Option<&str>) -> String {
@@ -414,7 +434,7 @@ async fn handle(
 async fn until_still(id: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<(), String> {
     let bounds = |cx: &mut AsyncApp| {
         cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
+            draw_for_driver(window, cx, Window::render_frame);
             element_bounds(window, id)
         })
         .map_err(|e| e.to_string())
@@ -438,7 +458,7 @@ fn capture(
     cx: &mut AsyncApp,
 ) -> Result<RgbaImage, String> {
     cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
+        draw_for_driver(window, cx, Window::render_frame);
         let scale = window.scale_factor();
         let frame = window
             .render_to_image()
@@ -478,7 +498,7 @@ fn snapshot(
 ) -> Result<Value, String> {
     let mut now = cx
         .update_window(window, |_, window, cx| {
-            window.render_frame(cx);
+            draw_for_driver(window, cx, Window::render_frame);
             dump(shell, window, cx)
         })
         .map_err(|e| e.to_string())?;

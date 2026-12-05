@@ -1,7 +1,6 @@
 //! The Settings page: an in-window route that takes the place of the body under the title bar, so
-//! it fits the small window. A header with the way back, then the Voice, Window and Updates
-//! sections in a column that scrolls. Everything here is for this computer, none of it for a
-//! Lobby. A change is written through `Lobbies` at once and the Shell applies what it shows.
+//! it fits the small window. Everything here is for this computer. A change is written through
+//! `Lobbies` at once and the Shell applies it.
 
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, FontWeight,
@@ -13,13 +12,16 @@ use gpui_kit::{
     div,
 };
 use lobby_client::{
-    UI_SCALE_MAX, UI_SCALE_MIN, copy, step_ui_scale,
+    UI_SCALE_MAX, UI_SCALE_MIN, copy,
     update::{Check, UpdateStatus},
 };
 
 use crate::scale::u;
 use crate::{
-    components::{ICON_MD, PAGE_CONTROL_H, PERCENT_W, READOUT_GAP, section_label},
+    components::{
+        BODY_LINE_HEIGHT, BODY_TEXT_SIZE, ICON_MD, PAGE_CONTROL_H, PERCENT_W, READOUT_GAP,
+        section_label,
+    },
     kit::ActiveTheme as _,
     lobbies::Lobbies,
     lobby_view::VoiceDevices,
@@ -31,16 +33,18 @@ use crate::{
 
 /// The rows keep to a readable column on a wide window.
 const COLUMN_MAX_W: f32 = 520.;
-const HEADER_H: f32 = 44.;
+const HEADER_H: f32 = PAGE_CONTROL_H + 4.;
+const SECTION_TITLE_SIZE: f32 = 16.;
+const SECTION_TITLE_LINE: f32 = 22.;
 const CLOSE_TO_TRAY: &str = "Keep Lobby running in the tray when the window closes";
 /// The air left of the Back arrow in its square button, which the header takes back so the
 /// arrow, not its hover box, lines up with the section labels: (36 - 16) / 2.
 const BACK_INSET: f32 = (PAGE_CONTROL_H - ICON_MD) / 2.;
 /// Sections stand well apart, and each heading sits close to what it names.
-pub(crate) const SECTION_GAP: f32 = 44.;
-pub(crate) const HEADING_GAP: f32 = 16.;
+pub(crate) const SECTION_GAP: f32 = 32.;
+pub(crate) const HEADING_GAP: f32 = 12.;
 /// Groups inside a section stand apart by less, rows inside a group by less still.
-pub(crate) const GROUP_GAP: f32 = 28.;
+pub(crate) const GROUP_GAP: f32 = 24.;
 pub(crate) const LABEL_GAP: f32 = 8.;
 pub(crate) const ROW_GAP: f32 = 8.;
 /// A row is as tall as its tallest control, so a control that comes and goes moves nothing.
@@ -52,6 +56,7 @@ const ROW_WRAP_GAP: f32 = 6.;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsEvent {
     Close,
+    OpenCustom,
 }
 
 pub struct SettingsView {
@@ -138,15 +143,16 @@ impl SettingsView {
             );
         };
         let check = |checking: bool| {
-            let updates = updates.clone();
             ui::Button::new("update-check")
                 .debug_selector(|| "update-check".into())
-                .variant(ui::Variant::Outline)
+                .variant(ui::Variant::Other)
                 .size(ui::Size::Page)
                 .label(copy::UPDATE_CHECK_NOW)
                 .loading(checking)
                 .disabled(checking)
-                .on_click(move |_, _, cx| updates.read(cx).check_now())
+                .on_click(move |_, window, cx| {
+                    crate::commands::dispatch(crate::commands::Id::UpdatesCheck, window, cx)
+                })
                 .into_any_element()
         };
         let (line, control): (String, _) = match updates.read(cx).status().clone() {
@@ -162,31 +168,31 @@ impl SettingsView {
                 copy::updates_downloading(&version.to_string(), received, total),
                 div().into_any_element(),
             ),
-            UpdateStatus::Ready { version, .. } => {
-                let updates = updates.clone();
-                (
-                    copy::updates_ready(&version.to_string()),
-                    ui::Button::new("settings-update-restart")
-                        .debug_selector(|| "settings-update-restart".into())
-                        .variant(ui::Variant::Primary)
-                        .size(ui::Size::Page)
-                        .label(copy::UPDATE_RESTART)
-                        .on_click(move |_, _, cx| updates.update(cx, |u, cx| u.restart(cx)))
-                        .into_any_element(),
-                )
-            }
+            UpdateStatus::Ready { version, .. } => (
+                copy::updates_ready(&version.to_string()),
+                ui::Button::new("settings-update-restart")
+                    .debug_selector(|| "settings-update-restart".into())
+                    .variant(ui::Variant::Main)
+                    .size(ui::Size::Page)
+                    .label(copy::UPDATE_RESTART)
+                    .on_click(move |_, window, cx| {
+                        crate::commands::dispatch(crate::commands::Id::UpdatesRestart, window, cx)
+                    })
+                    .into_any_element(),
+            ),
             UpdateStatus::Failed { version, .. } => {
                 (copy::updates_failed(&version.to_string()), check(false))
             }
         };
-        let url = updates.read(cx).changelog_url().to_owned();
         let changelog = ui::Button::new("update-changelog")
             .debug_selector(|| "update-changelog".into())
-            .variant(ui::Variant::Outline)
+            .variant(ui::Variant::Other)
             .size(ui::Size::Page)
             .icon(IconName::ExternalLink)
             .label(copy::UPDATE_CHANGELOG)
-            .on_click(move |_, _, cx| crate::links::open_external(&url, cx));
+            .on_click(move |_, window, cx| {
+                crate::commands::dispatch(crate::commands::Id::UpdatesNotes, window, cx)
+            });
         section(
             copy::UPDATES,
             div()
@@ -197,6 +203,22 @@ impl SettingsView {
                 .child(row(line, control, cx))
                 .child(div().flex().child(changelog))
                 .test_support(),
+            cx,
+        )
+    }
+
+    fn custom_section(&self, cx: &Context<Self>) -> impl IntoElement {
+        section(
+            "Keys",
+            div().flex().child(
+                ui::Button::new("open-custom-folder")
+                    .debug_selector(|| "open-custom-folder".into())
+                    .variant(ui::Variant::Other)
+                    .size(ui::Size::Page)
+                    .icon(IconName::FolderOpen)
+                    .label("Open folder")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenCustom))),
+            ),
             cx,
         )
     }
@@ -213,7 +235,12 @@ impl SettingsView {
                     .checked(close_to_tray)
                     .accessibility_label(CLOSE_TO_TRAY)
                     .on_change(move |on, _, cx| {
-                        lobbies.update(cx, |l, cx| l.update_settings(|s| s.close_to_tray = on, cx));
+                        crate::commands::setting(
+                            crate::commands::Id::CloseToTray,
+                            Some(on),
+                            &lobbies,
+                            cx,
+                        );
                     }),
                 cx,
             )
@@ -224,11 +251,7 @@ impl SettingsView {
                 .flex()
                 .flex_col()
                 .gap(u(ROW_GAP))
-                .child(row(
-                    "Size",
-                    size_stepper(ui_scale, self.lobbies.clone()),
-                    cx,
-                ))
+                .child(row("Size", size_stepper(ui_scale), cx))
                 .children(tray_row),
             cx,
         )
@@ -237,7 +260,11 @@ impl SettingsView {
 
 /// The column the header and the sections share, so their left edges line up.
 fn column() -> gpui_kit::Div {
-    div().w_full().max_w(u(COLUMN_MAX_W)).mx_auto().px_4()
+    div()
+        .w_full()
+        .max_w(u(COLUMN_MAX_W))
+        .mx_auto()
+        .px(u(ui::PAGE_INSET))
 }
 
 /// A named run of settings: its heading, then what it holds.
@@ -252,7 +279,8 @@ pub(crate) fn section(
         .gap(u(HEADING_GAP))
         .child(
             div()
-                .text_base()
+                .text_size(u(SECTION_TITLE_SIZE))
+                .line_height(u(SECTION_TITLE_LINE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(cx.theme().foreground)
                 .child(title),
@@ -275,9 +303,8 @@ pub(crate) fn group(
 }
 
 /// The UI scale as a percent between a Smaller and a Bigger button, each disabled at its end.
-fn size_stepper(percent: u16, lobbies: Entity<Lobbies>) -> impl IntoElement {
+fn size_stepper(percent: u16) -> impl IntoElement {
     let button = |id: &'static str, label: &'static str, icon: IconName, bigger: bool| {
-        let lobbies = lobbies.clone();
         let at_end = if bigger {
             percent >= UI_SCALE_MAX
         } else {
@@ -285,16 +312,21 @@ fn size_stepper(percent: u16, lobbies: Entity<Lobbies>) -> impl IntoElement {
         };
         ui::Button::new(id)
             .debug_selector(move || id.into())
-            .variant(ui::Variant::Outline)
             .size(ui::Size::Page)
             .icon(icon)
             .accessibility_label(label)
             .tooltip(label)
             .disabled(at_end)
-            .on_click(move |_, _, cx| {
-                lobbies.update(cx, |l, cx| {
-                    l.update_settings(|s| s.ui_scale = step_ui_scale(s.ui_scale, bigger), cx)
-                });
+            .on_click(move |_, window, cx| {
+                crate::commands::dispatch(
+                    if bigger {
+                        crate::commands::Id::ZoomIn
+                    } else {
+                        crate::commands::Id::ZoomOut
+                    },
+                    window,
+                    cx,
+                );
             })
     };
     div()
@@ -312,7 +344,8 @@ fn size_stepper(percent: u16, lobbies: Entity<Lobbies>) -> impl IntoElement {
                 .id("size-percent")
                 .w(u(PERCENT_W))
                 .text_center()
-                .text_sm()
+                .text_size(u(BODY_TEXT_SIZE))
+                .line_height(u(BODY_LINE_HEIGHT))
                 .font_weight(FontWeight::MEDIUM)
                 .child(format!("{percent}%"))
                 .test_support(),
@@ -344,7 +377,8 @@ pub(crate) fn row(
             div()
                 .flex_auto()
                 .min_w_0()
-                .text_sm()
+                .text_size(u(BODY_TEXT_SIZE))
+                .line_height(u(BODY_LINE_HEIGHT))
                 .text_color(cx.theme().foreground)
                 .child(label.into()),
         )
@@ -359,12 +393,14 @@ impl Render for SettingsView {
             self.voice =
                 Some(cx.new(|cx| VoiceSettingsView::new(lobbies, devices, session, window, cx)));
         }
-        let background = cx.theme().background;
         let window_section = self.window_section(cx);
+        let custom_section = self.custom_section(cx);
         let updates_section = self.updates_section(cx);
         let focus = self.focus.clone();
-        let page = div()
+        div()
             .id("settings")
+            .role(gpui_kit::Role::Region)
+            .aria_label("Settings")
             .debug_selector(|| "settings".into())
             .track_focus(&self.focus)
             .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
@@ -376,7 +412,9 @@ impl Render for SettingsView {
             .w_full()
             .flex()
             .flex_col()
-            .bg(background)
+            .text_size(u(BODY_TEXT_SIZE))
+            .line_height(u(BODY_LINE_HEIGHT))
+            .text_color(cx.theme().foreground)
             .child(
                 div().h(u(HEADER_H)).flex_shrink_0().child(
                     column().h_full().flex().items_center().child(
@@ -405,12 +443,13 @@ impl Render for SettingsView {
                             .track_scroll(&self.scroll)
                             .child(
                                 column()
-                                    .pb_4()
+                                    .pb(u(ui::PAGE_INSET))
                                     .flex()
                                     .flex_col()
                                     .gap(u(SECTION_GAP))
                                     .children(self.voice.clone())
                                     .child(window_section)
+                                    .child(custom_section)
                                     .child(updates_section),
                             )
                             .test_support(),
@@ -419,9 +458,10 @@ impl Render for SettingsView {
                         div()
                             .absolute()
                             .inset_0()
+                            .right(u(2.))
                             .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
                     ),
-            );
-        crate::scale::round_bottom_to_window(page, window, cx).test_support()
+            )
+            .test_support()
     }
 }

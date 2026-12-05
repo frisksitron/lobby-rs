@@ -265,7 +265,7 @@ pub async fn seed_members(config: &Config, names: &[&str]) -> Vec<Profile> {
     seed_members_at(&config.database.path, names).await
 }
 
-/// [`seed_members`] for dev tools that have no runtime of their own (`cargo xtask drive`).
+/// [`seed_members`] for dev tools that have no runtime of their own (`cargo drive`).
 pub fn seed_members_blocking(database: &Path, names: &[&str]) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -294,7 +294,7 @@ async fn seed_members_at(database: &Path, names: &[&str]) -> Vec<Profile> {
         );
     }
     if let Some(first) = profiles.first() {
-        crate::db::owner::set_first(&mut writer, &first.id, UnixMs::now())
+        crate::db::settings::set_first_owner(&mut writer, &first.id, UnixMs::now())
             .await
             .expect("set the owner");
     }
@@ -872,5 +872,166 @@ async fn shape(
                 }
             }
         }
+    }
+}
+
+impl RunningServer {
+    /// `bytes` staged as an upload of `kind` would be, without a request.
+    async fn stage(
+        &self,
+        kind: crate::blobs::BlobKind,
+        bytes: &[u8],
+        name: &str,
+    ) -> crate::domain::Staged {
+        let body = futures_util::stream::iter([Ok::<_, std::io::Error>(
+            axum::body::Bytes::copy_from_slice(bytes),
+        )]);
+        crate::domain::Staged::upload(&self.app.blobs, &self.app.cpu, kind, Some(name), body)
+            .await
+            .expect("the seeded file is staged")
+    }
+
+    /// Holds the writer task: writes accepted meanwhile wait, in order, until the hold drops.
+    pub async fn hold_writes(&self) -> crate::domain::HeldWrites {
+        self.app.domain.hold().await
+    }
+
+    /// Waits until at least `n` accepted writes have not finished.
+    pub async fn writes_in_flight(&self, n: usize) {
+        self.app.domain.in_flight_at_least(n).await;
+    }
+
+    /// Waits until every accepted write has finished.
+    pub async fn writes_settled(&self) {
+        self.app.domain.settled().await;
+    }
+
+    /// Waits until the files the server let go of so far are deleted.
+    pub async fn files_settled(&self) {
+        self.app.blobs.discarded().await;
+    }
+
+    /// `POST /auth/magic-code` from this machine, through its own handler.
+    pub async fn request_code(&self, email: Email) -> lobby_protocol::MagicChallenge {
+        let req = crate::error::AppJson(lobby_protocol::MagicCodeRequest { email });
+        let client = axum::Extension(crate::client_ip::ClientIp::this_machine());
+        crate::auth::magic::request_code(axum::extract::State(self.app.clone()), client, req)
+            .await
+            .expect("a code is requested")
+            .0
+            .challenge
+    }
+
+    /// `POST /auth/magic-code/verify`, through its own handler.
+    pub async fn verify_code(
+        &self,
+        challenge: lobby_protocol::MagicChallenge,
+        code: MagicCode,
+    ) -> VerifyOutcome {
+        let req = crate::error::AppJson(lobby_protocol::MagicCodeVerify { challenge, code });
+        crate::auth::magic::verify_code(axum::extract::State(self.app.clone()), req)
+            .await
+            .expect("the code is verified")
+            .0
+    }
+
+    pub async fn user_id_of(&self, username: &str) -> UserId {
+        let id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?1")
+            .bind(username)
+            .fetch_one(self.app.db.readers())
+            .await
+            .expect("the Member exists");
+        id.parse().expect("a stored user id parses")
+    }
+
+    /// Stores one Message by `author` claiming a chat attachment of `bytes`, uploaded as `name`
+    /// (sanitized as an upload is), as an upload and a `MESSAGE_SEND` would.
+    pub async fn seed_file_message(
+        &self,
+        author: &UserId,
+        bytes: &[u8],
+        name: &str,
+        content: &str,
+        nonce: &str,
+    ) -> Attachment {
+        let staged = self
+            .stage(crate::blobs::BlobKind::ChatAttachment, bytes, name)
+            .await;
+        let blob = self
+            .app
+            .domain
+            .store_upload(author.clone(), staged)
+            .await
+            .expect("the seeded upload is stored");
+        self.app
+            .domain
+            .send_message(
+                author.clone(),
+                crate::tiers::ConnId(0),
+                nonce.parse().expect("a seeded nonce is a rid"),
+                content.to_owned(),
+                vec![blob.id.clone()],
+            )
+            .await
+            .expect("the seeded Message is stored");
+        blob
+    }
+
+    /// One cleanup pass as of `now`, so a test ages expiries without waiting.
+    pub async fn run_cleanup_at(&self, now: UnixMs) -> crate::jobs::CleanupReport {
+        crate::jobs::run_cleanup(
+            &self.cleanup,
+            now,
+            tokio::time::Instant::now(),
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("the cleanup runs")
+    }
+
+    pub fn counts(&self) -> crate::lobby::Counts {
+        self.app.lobby.counts()
+    }
+
+    /// How many Voice media connections the SFU saw end without a leave.
+    pub fn sfu_peers_lost(&self) -> usize {
+        self.app.sfu.peers_lost()
+    }
+
+    /// How many offers restarted ICE.
+    pub fn sfu_ice_restarts(&self) -> usize {
+        self.app.sfu.ice_restarts()
+    }
+
+    /// Bytes of every datagram the SFU sent by UDP, to every peer.
+    pub fn sfu_udp_bytes_sent(&self) -> u64 {
+        self.app.sfu.udp_bytes_sent()
+    }
+
+    /// How the SFU sends `user`'s media now, once it has sent any.
+    pub fn sfu_media_path(&self, user: &UserId) -> Option<crate::sfu::MediaPath> {
+        self.app.sfu.media_path(user)
+    }
+
+    pub fn fake_media_connected(&self, user: &UserId, vsid: lobby_protocol::VoiceSessionId) {
+        self.fake_sfu_event(user, vsid, crate::sfu::SfuEventKind::Connected);
+    }
+
+    pub fn fake_share_video_started(&self, user: &UserId, vsid: lobby_protocol::VoiceSessionId) {
+        self.fake_sfu_event(user, vsid, crate::sfu::SfuEventKind::ShareVideoStarted);
+    }
+
+    fn fake_sfu_event(
+        &self,
+        user: &UserId,
+        vsid: lobby_protocol::VoiceSessionId,
+        kind: crate::sfu::SfuEventKind,
+    ) {
+        let ev = crate::sfu::SfuEvent {
+            user: user.clone(),
+            vsid,
+            kind,
+        };
+        self.app.lobby.on_sfu_event(ev, tokio::time::Instant::now());
     }
 }

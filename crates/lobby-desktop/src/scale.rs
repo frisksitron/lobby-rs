@@ -10,9 +10,8 @@ use gpui_kit::{App, Pixels, Rems, Size, Styled, Window, px, rems, size};
 pub const BASE_REM: f32 = 16.;
 /// The kit's monospace size at 100%.
 pub const BASE_MONO: f32 = 13.;
-/// The kit's radii at 100%.
-pub const BASE_RADIUS: f32 = 6.;
-pub const BASE_RADIUS_LG: f32 = 8.;
+/// The one control corner, in design pixels. Surface corners add their inset to this.
+pub const CONTROL_RADIUS: f32 = 8.;
 
 /// A size in design pixels (what it measures at 100%) as a length that scales. Exact at 100%:
 /// the division and the rem size are powers of two.
@@ -57,20 +56,6 @@ pub fn round_to_window<E: Styled>(el: E, window: &Window, cx: &App) -> E {
 
 #[cfg(not(target_os = "linux"))]
 pub fn round_to_window<E: Styled>(el: E, _window: &Window, _cx: &App) -> E {
-    el
-}
-
-/// [`round_to_window`] for a surface that ends at the window's bottom edge only, such as a page
-/// under the title bar.
-#[cfg(target_os = "linux")]
-pub fn round_bottom_to_window<E: Styled>(el: E, window: &Window, cx: &App) -> E {
-    let radii = crate::kit::window_corner_radii(window, cx);
-    el.rounded_bl(radii.bottom_left)
-        .rounded_br(radii.bottom_right)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn round_bottom_to_window<E: Styled>(el: E, _window: &Window, _cx: &App) -> E {
     el
 }
 

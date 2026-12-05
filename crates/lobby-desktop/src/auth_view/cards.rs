@@ -8,12 +8,12 @@ use lobby_client::{Closed, EntryStep, NamePath, Resend, copy};
 
 use super::AuthView;
 use crate::components::{
-    AuthScreen, CodeInput, Feedback, STEP_MARK, SURFACE_INNER_RADIUS, StepRail, back_button,
-    busy_line, control_row, feedback_line, inline_row, primary_button, quiet_link, status_mark,
-    step_input, tag, voice_accent, waiting_mark,
+    AuthScreen, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, CodeInput, Feedback, STEP_MARK, StepRail,
+    auth::step_label, back_button, busy_line, control_row, feedback_line, inline_row,
+    primary_button, quiet_link, status_mark, step_input, tag, waiting_mark,
 };
 use crate::kit::ActiveTheme as _;
-use crate::scale::device_in;
+use crate::scale::u;
 use crate::ui::{self, Icon};
 
 /// What every step's screen shares, read once per render.
@@ -124,7 +124,8 @@ impl AuthView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_sm()
+                .text_size(u(BODY_TEXT_SIZE))
+                .line_height(u(BODY_LINE_HEIGHT))
                 .text_color(muted)
                 .child(Icon::new(IconName::RotateCw).text_color(muted))
                 .child(copy::SEND_NEW_CODE_WAIT)
@@ -186,30 +187,21 @@ impl AuthView {
         let lead = if admitted {
             status_mark(IconName::CircleCheck, cx.theme().success, STEP_MARK).into_any_element()
         } else {
-            waiting_mark(IconName::Hourglass, voice_accent(cx.theme()), STEP_MARK)
-                .into_any_element()
+            waiting_mark(IconName::Hourglass, cx.theme().info, STEP_MARK).into_any_element()
         };
         let title = if admitted {
             copy::VOUCHED_IN
         } else {
             copy::WAITING_TITLE
         };
+        let labels = [copy::CHECK_NOW, copy::CHECKING, copy::OPENING_LOBBY];
+        let shown = if admitted { 2 } else { usize::from(busy) };
         let check = ui::Button::new("check-again")
-            .variant(ui::Variant::Outline)
+            .variant(ui::Variant::Other)
             .size(ui::Size::Step)
-            .rounded(device_in(SURFACE_INNER_RADIUS, cx))
-            .icon(if busy {
-                IconName::LoaderCircle
-            } else {
-                IconName::RefreshCw
-            })
-            .label(if admitted {
-                copy::OPENING_LOBBY
-            } else if busy {
-                copy::CHECKING
-            } else {
-                copy::CHECK_NOW
-            })
+            .icon(IconName::RefreshCw)
+            .accessibility_label(labels[shown])
+            .child(step_label(labels, shown))
             .loading(busy)
             .disabled(s.held && !busy)
             .on_click(cx.listener(|this, _, window, cx| this.check_join(window, cx)));

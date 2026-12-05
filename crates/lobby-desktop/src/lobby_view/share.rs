@@ -5,8 +5,8 @@ use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Size, Task, TestSupportExt as _, WeakEntity, Window,
-    px, size,
+    KeyDownEvent, ParentElement as _, Pixels, Size, StatefulInteractiveElement as _, Task,
+    TestSupportExt as _, WeakEntity, Window, px, size,
 };
 use lobby_client::{
     Intent, LobbyState, ScreenSource, SourceId, StrainWarning, Thumbnails, list_sources,
@@ -115,15 +115,16 @@ impl Picker {
 }
 
 impl LobbyView {
+    pub(super) fn share_settle_until(&self) -> Option<std::time::Instant> {
+        self.in_voice_since.map(|since| since + SHARE_SETTLE)
+    }
+
     /// The picker lists the sources off the UI thread. Share Screen sits where Join Voice's middle
     /// button was, so the second click of a double-click on Join could land on it: a click within
     /// [`SHARE_SETTLE`] of Voice connecting is dropped.
     pub fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        if self
-            .in_voice_since
-            .is_some_and(|since| now.duration_since(since) < SHARE_SETTLE)
-        {
+        if self.share_settle_until().is_some_and(|until| now < until) {
             tracing::debug!("Share Screen right after Voice connected: taken as a double-click");
             return;
         }
@@ -307,6 +308,28 @@ impl LobbyView {
     /// this computer, so the network watch, if any, stops. A Watch of the Sharer shown still goes
     /// to the Session, which knows whether it takes back a switch.
     pub fn show(&mut self, to: Sharer, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::commands::{Args, Call, Id};
+        let call = match &to.whose {
+            Whose::Mine => Call::new(Id::SharePreview, Args::None),
+            Whose::Member(user) => {
+                let name = self
+                    .session
+                    .read(cx)
+                    .state()
+                    .and_then(|s| s.members.get(user))
+                    .map(|m| m.username.to_string());
+                let Some(name) = name else {
+                    return;
+                };
+                Call::new(Id::Watch, Args::Member(name))
+            }
+        };
+        if let Err(problem) = self.run_command(call, window, cx) {
+            tracing::debug!(%problem, "share command unavailable");
+        }
+    }
+
+    pub(super) fn show_share(&mut self, to: Sharer, window: &mut Window, cx: &mut Context<Self>) {
         match &to.whose {
             Whose::Mine if self.viewing.shown().is_some_and(|s| s.own) => {}
             Whose::Mine => {
@@ -356,11 +379,12 @@ impl LobbyView {
         cx.notify();
     }
 
-    /// Every change of [`Viewing`] goes through here: the sidebar's own row says Watching from it.
+    /// Every change of [`Viewing`] goes through here: the member list's own row says Watching
+    /// from it.
     fn set_viewing(&mut self, viewing: Viewing, cx: &mut Context<Self>) -> Viewing {
         let own_shown = viewing.shown().is_some_and(|shown| shown.own);
-        self.sidebar
-            .update(cx, |s, cx| s.set_own_shown(own_shown, cx));
+        self.members
+            .update(cx, |m, cx| m.set_own_shown(own_shown, cx));
         std::mem::replace(&mut self.viewing, viewing)
     }
 
@@ -426,14 +450,13 @@ impl LobbyView {
         }
     }
 
-    /// The share on screen above the feed: the picture's box between the column's gutters
-    /// (`main_w` wide, `main_h` high), as [`panel_fit`] says, with its toolbar over its top.
     pub(super) fn viewer_panel(
         &self,
         main_w: f32,
-        main_h: f32,
-        folded: bool,
+        fit_height: f32,
+        available_height: f32,
         scale: f32,
+        radius: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let Viewing::Panel(shown) = &self.viewing else {
@@ -441,10 +464,15 @@ impl LobbyView {
         };
         self.follow_sharer(shown, cx);
         let viewer = shown.view.clone();
-        let (tile_w, tile_h) = panel_fit(main_w, main_h, folded, viewer.read(cx).stats().size);
+        let size = viewer.read(cx).stats().size;
+        let (tile_w, tile_h) = panel_fit(main_w, fit_height, size);
+        let tile_h = tile_h.min(available_height.floor()).max(1.);
         let strain = self.strain_of(shown, cx);
         viewer.update(cx, |v, _| {
-            v.set_place(Place::Panel(window_px(tile_w, tile_h, scale)));
+            v.set_place(Place::Panel {
+                size: window_px(tile_w, tile_h, scale),
+                radius,
+            });
             v.set_strain(strain);
         });
         self.show_ink(shown, cx);
@@ -475,10 +503,10 @@ impl LobbyView {
             at,
             draw,
             forward(cx, |v: &mut Self, (), window, cx| {
-                v.toggle_fullscreen(window, cx)
+                v.command(crate::commands::Id::Fullscreen, window, cx)
             }),
             forward(cx, |v: &mut Self, (), window, cx| {
-                v.close_viewer(window, cx)
+                v.command(crate::commands::Id::Unwatch, window, cx)
             }),
         )
     }
@@ -514,6 +542,8 @@ impl LobbyView {
         Some(
             fullscreen_frame(toolbar, view, cx)
                 .id("share-fullscreen-overlay")
+                .role(gpui_kit::Role::Region)
+                .aria_label("Screen Share")
                 .debug_selector(|| "share-fullscreen-overlay".into())
                 .track_focus(&self.fullscreen_focus)
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {

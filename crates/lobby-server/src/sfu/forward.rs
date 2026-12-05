@@ -250,7 +250,7 @@ impl Sfu {
             if need != p.need_bps {
                 p.rtc
                     .bwe()
-                    .set_desired_bitrate(Bitrate::bps(desired_bps(need)));
+                    .set_bitrate(Bitrate::ZERO, Bitrate::bps(desired_bps(need)));
                 p.need_bps = need;
             }
         }

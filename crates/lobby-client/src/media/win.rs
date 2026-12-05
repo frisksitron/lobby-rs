@@ -69,7 +69,7 @@ pub(crate) fn blocks_capture(hwnd: *mut c_void) -> bool {
 }
 
 /// The window is minimized: Windows Graphics Capture never delivers a frame of one.
-pub(crate) fn is_minimized(hwnd: *mut c_void) -> bool {
+pub fn is_minimized(hwnd: *mut c_void) -> bool {
     // SAFETY: a stale handle only makes the call answer false.
     unsafe { IsIconic(HWND(hwnd)) }.as_bool()
 }
@@ -91,7 +91,7 @@ pub(crate) fn exclusive_fullscreen() -> Option<(isize, isize)> {
 
 /// A window's picture as `width * height * 4` bytes of BGRA without row padding, drawn by the
 /// window itself (`PrintWindow` with `PW_RENDERFULLCONTENT`). The alpha byte is not meaningful.
-pub(crate) fn print_window(hwnd: *mut c_void) -> Option<(u32, u32, Vec<u8>)> {
+pub fn print_window(hwnd: *mut c_void) -> Option<(u32, u32, Vec<u8>)> {
     let hwnd = HWND(hwnd);
     let mut rect = RECT::default();
     // SAFETY: the out pointer is a live RECT; a stale handle only makes the call fail.

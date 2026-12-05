@@ -6,11 +6,10 @@
 use std::{rc::Rc, sync::OnceLock};
 
 use gpui_kit::{
-    AnyElement, App, Background, ClickEvent, Decorations, Hsla, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement, Refineable as _, RenderOnce, Rgba,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, TestSupportExt as _,
-    Window, WindowButton, WindowButtonLayout, assets::IconName, base::InteractiveElementExt as _,
-    div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _,
+    AnyElement, App, ClickEvent, Decorations, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement, Refineable as _, RenderOnce, StatefulInteractiveElement as _, StyleRefinement,
+    Styled, Subscription, TestSupportExt as _, Window, WindowButton, WindowButtonLayout,
+    assets::IconName, base::InteractiveElementExt as _, div, prelude::FluentBuilder as _,
 };
 
 use crate::kit::{ActiveTheme as _, window_corner_radii};
@@ -21,8 +20,6 @@ const CONTROL: f32 = 24.;
 const CONTROL_ICON: f32 = 16.;
 const CONTROL_GAP: f32 = 6.;
 const CONTROL_EDGE: f32 = 8.;
-/// What the bar keeps free left of its content when no button is there, as the kit's bar does.
-const CONTENT_INSET: f32 = 12.;
 
 const REST: f32 = 0.09;
 const HOVER: f32 = 0.18;
@@ -69,22 +66,6 @@ impl ParentElement for LinuxBar {
     }
 }
 
-/// Between the bar's own fill and the window's, lighter at the top, as the kit's bar is.
-fn fill(title_bar: Hsla, background: Hsla) -> Background {
-    let (bar, back) = (title_bar.to_rgb(), background.to_rgb());
-    let mixed = Hsla::from(Rgba {
-        r: bar.r * 0.55 + back.r * 0.45,
-        g: bar.g * 0.55 + back.g * 0.45,
-        b: bar.b * 0.55 + back.b * 0.45,
-        a: bar.a * 0.55 + back.a * 0.45,
-    });
-    linear_gradient(
-        180.,
-        linear_color_stop(mixed, 0.),
-        linear_color_stop(title_bar, 1.),
-    )
-}
-
 struct Drag {
     armed: bool,
 }
@@ -117,17 +98,11 @@ impl RenderOnce for LinuxBar {
         // it is its own, as in any GNOME or KDE app.
         let client = matches!(window.window_decorations(), Decorations::Client { .. });
         let controls = client && !window.is_fullscreen();
-        let active = window.is_window_active();
         let drag = window.use_state(cx, |_, _| Drag { armed: false });
         window.use_state(cx, |window, _| {
             LayoutWatch(window.observe_button_layout_changed(|window, _| window.refresh()))
         });
         let radii = window_corner_radii(window, cx);
-        let theme = cx.theme();
-        let (fill, border) = (
-            fill(theme.title_bar, theme.background),
-            theme.title_bar_border,
-        );
 
         let (left, right) = if controls {
             let layout = button_layout(cx);
@@ -166,47 +141,45 @@ impl RenderOnce for LinuxBar {
             .flex_row()
             .flex_shrink_0()
             .items_center()
-            .border_b_1()
-            .border_color(border)
-            .bg(fill)
             .rounded_tl(radii.top_left)
             .rounded_tr(radii.top_right)
             .when(has_left, |bar| bar.pl(u(CONTROL_EDGE)))
-            .when(!has_left, |bar| bar.pl(u(CONTENT_INSET)))
+            .when(!has_left, |bar| bar.pl(u(super::SURFACE_PAD)))
             .when(has_right, |bar| bar.pr(u(CONTROL_EDGE)));
         bar.style().refine(&self.style);
-        bar.on_double_click(|_, window, _| window.zoom_window())
-            .test_support()
-            .on_mouse_down_out(window.listener_for(&drag, |drag, _, _, _| drag.armed = false))
-            .on_mouse_down(
-                MouseButton::Left,
-                window.listener_for(&drag, |drag, _, _, _| drag.armed = true),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                window.listener_for(&drag, |drag, _, _, _| drag.armed = false),
-            )
-            .on_mouse_move(window.listener_for(&drag, |drag, _, window, _| {
-                if std::mem::take(&mut drag.armed) {
-                    window.start_window_move();
-                }
-            }))
-            .when(menu, |bar| {
-                bar.on_mouse_down(MouseButton::Right, |event, window, _| {
-                    window.show_window_menu(event.position)
-                })
+        bar.on_double_click(|_, window, cx| {
+            crate::commands::dispatch(crate::commands::Id::Maximize, window, cx)
+        })
+        .test_support()
+        .on_mouse_down_out(window.listener_for(&drag, |drag, _, _, _| drag.armed = false))
+        .on_mouse_down(
+            MouseButton::Left,
+            window.listener_for(&drag, |drag, _, _, _| drag.armed = true),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            window.listener_for(&drag, |drag, _, _, _| drag.armed = false),
+        )
+        .on_mouse_move(window.listener_for(&drag, |drag, _, window, _| {
+            if std::mem::take(&mut drag.armed) {
+                window.start_window_move();
+            }
+        }))
+        .when(menu, |bar| {
+            bar.on_mouse_down(MouseButton::Right, |event, window, _| {
+                window.show_window_menu(event.position)
             })
-            .when(has_left, |bar| bar.child(strip(left).mr(u(CONTROL_GAP))))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .when(!active, |content| content.opacity(BACKDROP))
-                    .children(self.children),
-            )
-            .when(has_right, |bar| bar.child(strip(right).ml(u(CONTROL_GAP))))
+        })
+        .when(has_left, |bar| bar.child(strip(left).mr(u(CONTROL_GAP))))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .children(self.children),
+        )
+        .when(has_right, |bar| bar.child(strip(right).ml(u(CONTROL_GAP))))
     }
 }
 
@@ -260,8 +233,12 @@ impl RenderOnce for Control {
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 match button {
-                    WindowButton::Minimize => window.minimize_window(),
-                    WindowButton::Maximize => window.zoom_window(),
+                    WindowButton::Minimize => {
+                        crate::commands::dispatch(crate::commands::Id::Minimize, window, cx)
+                    }
+                    WindowButton::Maximize => {
+                        crate::commands::dispatch(crate::commands::Id::Maximize, window, cx)
+                    }
                     WindowButton::Close => match &on_close_window {
                         Some(f) => f(&ClickEvent::default(), window, cx),
                         None => window.remove_window(),

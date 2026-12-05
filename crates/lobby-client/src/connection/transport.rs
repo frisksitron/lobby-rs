@@ -97,6 +97,7 @@ pub(super) async fn dial(url: &str) -> Result<Socket, DialError> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(RESPONSE_MAX_BYTES))
         .max_frame_size(Some(RESPONSE_MAX_BYTES));
+    crate::client::ensure_tls_provider();
     tokio_tungstenite::client_async_tls_with_config(url, stream, Some(config), None)
         .await
         .map(|(ws, _response)| ws)

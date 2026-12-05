@@ -7,12 +7,12 @@ pub mod auth_view;
 #[cfg(feature = "automation")]
 pub mod automation;
 pub mod clipboard;
+mod commands;
 pub mod components;
+pub mod custom;
 pub mod entry_entity;
 pub mod files;
 pub mod fonts;
-#[cfg(feature = "gallery")]
-pub mod gallery;
 pub mod hand_over;
 pub mod host;
 pub mod host_env;

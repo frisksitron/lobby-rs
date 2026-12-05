@@ -10,7 +10,7 @@ use std::{io, path::Path};
 use serde_json::Value;
 
 const CLIENT: &str = "lobby-client";
-const FORMAT_VERSION: u64 = 57;
+const FORMAT_VERSION: u64 = 61;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -45,9 +45,7 @@ fn rustdoc_json(workspace: &Path, package: &str) -> io::Result<Value> {
     // Cargo reads a relative target dir from where it runs, which is the workspace. A target dir
     // of its own, because `RUSTC_BOOTSTRAP` makes the next clippy and test build recompile
     // every dependency in the shared one.
-    let target = workspace
-        .join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or("target".into()))
-        .join("check-api");
+    let target = crate::target_dir(workspace).join("check-api");
     let status = crate::workspace_cargo(cargo)
         .current_dir(workspace)
         .env("RUSTC_BOOTSTRAP", "1")

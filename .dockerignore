@@ -2,9 +2,12 @@
 # Every workspace member's Cargo.toml and src/ must stay: --locked resolves the whole workspace.
 target/
 .git/
+.agents/
 .audit/
 .claude/
-crates/lobby-desktop/assets/
+assets/
+dist/
+packaging/
 data/
 *.db
 *.db-wal

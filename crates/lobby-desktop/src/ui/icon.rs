@@ -28,7 +28,7 @@ impl Icon {
         self
     }
 
-    fn has_size(&self) -> bool {
+    pub(super) fn has_size(&self) -> bool {
         self.style.size.width.is_some() || self.style.size.height.is_some()
     }
 }

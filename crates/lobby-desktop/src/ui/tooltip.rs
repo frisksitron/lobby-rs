@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 use crate::kit::ActiveTheme as _;
+use crate::scale::u;
 
 const ENTER: Duration = Duration::from_millis(150);
 const SLIDE: Duration = Duration::from_millis(200);
@@ -216,7 +217,7 @@ impl Render for TooltipText {
                 .text_sm()
                 .border_1()
                 .border_color(theme.border)
-                .rounded(theme.radius)
+                .rounded(u(crate::scale::CONTROL_RADIUS))
                 .shadow_md()
                 .child(div().child(self.0.clone())),
         )

@@ -222,15 +222,7 @@ impl Render for InkOverlay {
                 PaneAt::Whole => &self.whole_tags,
                 PaneAt::Picture { .. } => &self.picture_tags,
             };
-            let canvas = ink_canvas(
-                strokes,
-                bounds.size,
-                None,
-                Rc::default(),
-                None,
-                tags,
-                window,
-            );
+            let canvas = ink_canvas(strokes, bounds.size, None, Rc::default(), None, tags, cx);
             panes.push(
                 div()
                     .absolute()

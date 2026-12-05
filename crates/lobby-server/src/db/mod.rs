@@ -5,11 +5,10 @@
 pub mod admission;
 pub mod blobs;
 mod error;
-pub mod icon;
 mod lock;
 pub mod messages;
-pub mod owner;
 pub mod sessions;
+pub mod settings;
 #[cfg(test)]
 mod tests;
 pub mod users;

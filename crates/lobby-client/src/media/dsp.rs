@@ -13,8 +13,6 @@
 //! RNNoise, DPDFNet and the compressor allocate nothing per frame. sonora's suppressor and AEC3
 //! do (measured: about 2 and 40 allocations per frame), inside their crate; the encoder thread
 //! has 200 ms of slack, so that is the cost of choosing them.
-//!
-//! Each frame is metered at the four points of the chain into a [`DspMeter`].
 
 use std::sync::{
     Arc,
@@ -27,7 +25,7 @@ use sonora::{
     config::{EchoCanceller, NoiseSuppression as WebrtcNs, NoiseSuppressionLevel},
 };
 
-use super::{SAMPLE_RATE, dpdfnet::Dpdfnet, meter::DspMeter};
+use super::{SAMPLE_RATE, dpdfnet::Dpdfnet};
 use crate::{Compressor, CompressorAmount, NoiseEngine, NoiseSuppression, Settings};
 
 /// 10 ms at 48 kHz: the frame the WebRTC processing, RNNoise and DPDFNet all work in.
@@ -165,7 +163,7 @@ impl RenderTap {
         if !self.control.get().cancels_echo() {
             return;
         }
-        for chunk in mix.chunks_exact(DSP_FRAME) {
+        for chunk in mix.as_chunks::<DSP_FRAME>().0 {
             let mut frame = [0.0; DSP_FRAME];
             frame.copy_from_slice(chunk);
             let _ = self.ring.push(frame);
@@ -281,27 +279,19 @@ impl Dsp {
         }
     }
 
-    /// Cleans `pcm` in place, a whole number of 10 ms frames, metering each into `meter`.
-    pub fn process(&mut self, pcm: &mut [f32], mut meter: Option<&mut DspMeter>) {
+    /// Cleans `pcm` in place, a whole number of 10 ms frames.
+    pub fn process(&mut self, pcm: &mut [f32]) {
         debug_assert_eq!(pcm.len() % DSP_FRAME, 0);
-        for frame in pcm.chunks_exact_mut(DSP_FRAME) {
-            let mic = rms(frame);
-            if self.config.studio() {
-                if let Some(meter) = meter.as_deref_mut() {
-                    meter.frame([mic; 4], 0.0, 0.0);
-                }
-                continue;
+        if self.config.studio() {
+            return;
+        }
+        for frame in pcm.as_chunks_mut::<DSP_FRAME>().0 {
+            if let Some(echo) = &mut self.echo {
+                let done = echo.process_capture_f32(&[&*frame], &mut [&mut self.output]);
+                debug_assert!(done.is_ok(), "{done:?}");
+                frame.copy_from_slice(&self.output);
             }
-            let after_echo = match &mut self.echo {
-                Some(echo) => {
-                    let done = echo.process_capture_f32(&[&*frame], &mut [&mut self.output]);
-                    debug_assert!(done.is_ok(), "{done:?}");
-                    frame.copy_from_slice(&self.output);
-                    rms(frame)
-                }
-                None => mic,
-            };
-            let after_noise = match &mut self.noise {
+            match &mut self.noise {
                 Some(Suppressor::Rnnoise(rnnoise)) => {
                     for (scaled, s) in self.input.iter_mut().zip(&*frame) {
                         *scaled = s * I16_SCALE;
@@ -310,31 +300,18 @@ impl Dsp {
                     for (s, scaled) in frame.iter_mut().zip(&self.output) {
                         *s = scaled / I16_SCALE;
                     }
-                    rms(frame)
                 }
                 Some(Suppressor::Webrtc(webrtc)) => {
                     let done = webrtc.process_capture_f32(&[&*frame], &mut [&mut self.output]);
                     debug_assert!(done.is_ok(), "{done:?}");
                     frame.copy_from_slice(&self.output);
-                    rms(frame)
                 }
-                Some(Suppressor::Dpdfnet(dpdfnet)) => {
-                    dpdfnet.process(frame.try_into().expect("a whole frame"));
-                    rms(frame)
-                }
-                None => after_echo,
-            };
-            let (reduction, limit) = self.dynamics.process(frame);
-            if let Some(meter) = meter.as_deref_mut() {
-                meter.frame([mic, after_echo, after_noise, rms(frame)], reduction, limit);
+                Some(Suppressor::Dpdfnet(dpdfnet)) => dpdfnet.process(frame),
+                None => {}
             }
+            self.dynamics.process(frame);
         }
     }
-}
-
-fn rms(frame: &[f32]) -> f32 {
-    let sum: f32 = frame.iter().map(|s| s * s).sum();
-    (sum / frame.len() as f32).sqrt()
 }
 
 /// Where the compressor starts and how hard it works, from its Amount. The one place the knob
@@ -379,7 +356,6 @@ struct Dynamics {
     threshold: f32,
     makeup: f32,
     slope: f32,
-    curve: Curve,
 }
 
 /// The one-pole coefficient that closes 63% of the distance in `ms`.
@@ -403,7 +379,6 @@ impl Dynamics {
             threshold: 1.0,
             makeup: 1.0,
             slope: 0.0,
-            curve: Curve::of(compressor.amount),
         };
         dynamics.tune(compressor);
         dynamics
@@ -419,14 +394,10 @@ impl Dynamics {
             1.0
         };
         self.slope = 1.0 / curve.ratio - 1.0;
-        self.curve = curve;
     }
 
-    /// The frame through the compressor and the limiter. Returns how far the compressor turned
-    /// the frame's loudest moment down, and how far the limiter did, in dB.
-    fn process(&mut self, frame: &mut [f32]) -> (f32, f32) {
-        let mut loudest = 0.0f32;
-        let mut deepest_limit = 1.0f32;
+    /// The frame through the compressor and the limiter.
+    fn process(&mut self, frame: &mut [f32]) {
         for s in frame {
             let x = if s.is_finite() { *s } else { 0.0 };
             let mut gain = 1.0;
@@ -438,7 +409,6 @@ impl Dynamics {
                     self.release
                 };
                 self.envelope += coefficient * (level - self.envelope);
-                loudest = loudest.max(self.envelope);
                 gain = self.makeup;
                 if self.envelope > self.threshold {
                     gain *= (self.envelope / self.threshold).powf(self.slope);
@@ -451,37 +421,25 @@ impl Dynamics {
                 1.0
             };
             self.limit = (self.limit + (1.0 - self.limit) * self.limit_release).min(needed);
-            deepest_limit = deepest_limit.min(self.limit);
             *s = (y * self.limit).clamp(-CEILING, CEILING);
         }
-        let limit_db = -20.0 * deepest_limit.log10();
-        if !self.compressing || loudest <= self.threshold {
-            return (0.0, limit_db);
-        }
-        (self.curve.reduction_db(20.0 * loudest.log10()), limit_db)
     }
 }
 
 /// The chain as `lobby-voice-tx` holds it: the settings it follows, the chain built from them,
-/// the echo reference and the meter.
+/// and the echo reference.
 pub(crate) struct CaptureDsp {
     control: DspControl,
     dsp: Dsp,
     reference: rtrb::Consumer<Frame>,
-    meter: DspMeter,
 }
 
 impl CaptureDsp {
-    pub fn new(
-        control: DspControl,
-        reference: rtrb::Consumer<Frame>,
-        meter: DspMeter,
-    ) -> CaptureDsp {
+    pub fn new(control: DspControl, reference: rtrb::Consumer<Frame>) -> CaptureDsp {
         CaptureDsp {
             dsp: Dsp::new(control.get()),
             control,
             reference,
-            meter,
         }
     }
 
@@ -504,14 +462,18 @@ impl CaptureDsp {
                 self.dsp.render(&frame);
             }
         }
-        self.dsp.process(pcm, Some(&mut self.meter));
+        self.dsp.process(pcm);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::meter::{DspLevels, DspReading};
+
+    fn rms(frame: &[f32]) -> f32 {
+        let sum: f32 = frame.iter().map(|s| s * s).sum();
+        (sum / frame.len() as f32).sqrt()
+    }
 
     /// The speakers playing white noise from a fixed seed, and a microphone that hears them a
     /// frame later at half the level, as a call through speakers does.
@@ -519,7 +481,6 @@ mod tests {
         control: DspControl,
         tap: RenderTap,
         dsp: CaptureDsp,
-        levels: DspLevels,
         seed: u32,
         echo: Frame,
     }
@@ -528,19 +489,17 @@ mod tests {
         fn new(config: DspConfig) -> Room {
             let control = DspControl::new(config);
             let (tap, reference) = render_ring(control.clone());
-            let levels = DspLevels::default();
             Room {
-                dsp: CaptureDsp::new(control.clone(), reference, DspMeter::new(levels.clone())),
+                dsp: CaptureDsp::new(control.clone(), reference),
                 control,
                 tap,
-                levels,
                 seed: 1,
                 echo: [0.0; DSP_FRAME],
             }
         }
 
-        /// `frames` of 10 ms. Returns how far below the microphone the echo canceller's output
-        /// read at its worst, in dB.
+        /// `frames` of 10 ms. Returns how far below the microphone the chain's output fell at its
+        /// worst, in dB.
         fn run(&mut self, frames: u32) -> f32 {
             let mut least = f32::MAX;
             for _ in 0..frames {
@@ -554,11 +513,12 @@ mod tests {
                 }
                 self.tap.push(&played);
                 let mut mic = self.echo.map(|s| s * 0.5);
+                let before = rms(&mic);
                 self.echo = played;
                 self.dsp.sync();
                 self.dsp.process(&mut mic);
-                let read = self.levels.read();
-                least = least.min(read.mic_db - read.after_echo_db);
+                let after = rms(&mic).max(1e-9);
+                least = least.min(20.0 * (before / after).log10());
             }
             least
         }
@@ -659,7 +619,7 @@ mod tests {
             })
             .collect();
         let mut pcm = noisy.clone();
-        dsp.process(&mut pcm, None);
+        dsp.process(&mut pcm);
 
         let settled = hiss_alone - DSP_FRAME * 100..hiss_alone;
         let removed_db = 20.0 * (rms(&noisy[settled.clone()]) / rms(&pcm[settled])).log10();
@@ -706,7 +666,7 @@ mod tests {
             .collect();
         let before = pcm.clone();
         dsp.render(&[0.5; DSP_FRAME]);
-        dsp.process(&mut pcm, None);
+        dsp.process(&mut pcm);
         assert_eq!(pcm, before, "no suppression, no compressor, no limiter");
     }
 
@@ -717,10 +677,10 @@ mod tests {
             .collect()
     }
 
-    /// The tone through the chain with only the compressor in question: what came out, the RMS
-    /// of its last 100 ms, and what the meter read. The echo canceller stays in, with nothing to
-    /// cancel, so that the compressor off is not the all-off chain, which skips the limiter.
-    fn through(compressor: Compressor, amplitude: f32) -> (Vec<f32>, f32, DspReading) {
+    /// The tone through the chain with only the compressor in question: what came out and the RMS
+    /// of its last 100 ms. The echo canceller stays in, with nothing to cancel, so that the
+    /// compressor off is not the all-off chain, which skips the limiter.
+    fn through(compressor: Compressor, amplitude: f32) -> (Vec<f32>, f32) {
         let mut dsp = Dsp::new(DspConfig {
             noise: NoiseSuppression {
                 on: false,
@@ -729,12 +689,10 @@ mod tests {
             echo_cancellation: true,
             compressor,
         });
-        let levels = DspLevels::default();
-        let mut meter = DspMeter::new(levels.clone());
         let mut pcm = tone(amplitude);
-        dsp.process(&mut pcm, Some(&mut meter));
+        dsp.process(&mut pcm);
         let tail = rms(&pcm[pcm.len() - DSP_FRAME * 10..]);
-        (pcm, tail, levels.read())
+        (pcm, tail)
     }
 
     #[test]
@@ -744,33 +702,25 @@ mod tests {
             amount: CompressorAmount::new(amount),
         };
         let input = rms(&tone(0.5));
-        let (_, gentle, gentle_read) = through(at(20), 0.5);
-        let (_, heavy, heavy_read) = through(at(80), 0.5);
-        let (gentle_reduction, heavy_reduction) =
-            (gentle_read.reduction_db, heavy_read.reduction_db);
+        let (_, gentle) = through(at(20), 0.5);
+        let (_, heavy) = through(at(80), 0.5);
         assert!(
             heavy < gentle && gentle < input,
             "{heavy} < {gentle} < {input}"
-        );
-        assert!(
-            heavy_reduction > gentle_reduction && gentle_reduction > 0.0,
-            "the meter: {heavy_reduction} > {gentle_reduction} > 0"
         );
 
         let off = Compressor {
             on: false,
             ..at(80)
         };
-        let (_, _, read) = through(off, 0.5);
-        assert_eq!((read.reduction_db, read.limit_db), (0.0, 0.0));
-        // The echo canceller clips at full scale, so the limiter has 1 dB to take at most.
-        let (pcm, _, read) = through(off, 1.5);
+        let (_, off_tail) = through(off, 0.5);
+        assert!(
+            (off_tail - input).abs() < 0.02,
+            "untouched: {off_tail} vs {input}"
+        );
+        // The echo canceller clips at full scale, so the limiter caps peaks below the ceiling.
+        let (pcm, _) = through(off, 1.5);
         let peak = pcm.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak <= CEILING, "the limiter still caps: {peak}");
-        assert!(
-            read.limit_db > 0.5,
-            "and the meter sees it: {}",
-            read.limit_db
-        );
     }
 }

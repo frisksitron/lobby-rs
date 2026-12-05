@@ -376,6 +376,7 @@ impl Shell {
             });
             return;
         };
+        let initial = heirs.clone();
         dialog::open(window, cx, move |dialog, window, cx| {
             let (ok, origin, closed) = (ok.clone(), origin.clone(), closed.clone());
             let hand_over = move |heir, cx: &mut gpui_kit::App| {
@@ -408,6 +409,7 @@ impl Shell {
                 })
                 .on_close(move |_, _, cx| closed(cx))
         });
+        initial.update(cx, |v, cx| v.focus_first(window, cx));
     }
 
     /// The Leave goes to the open Lobby's Session, or to the errand that asked.

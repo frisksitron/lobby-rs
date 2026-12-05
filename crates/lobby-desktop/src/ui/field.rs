@@ -68,7 +68,7 @@ impl Field {
             id: None,
             editor,
             style: StyleRefinement::default(),
-            size: Size::default(),
+            size: Size::Dock,
             disabled: false,
             appearance: true,
             focus_ring: true,
@@ -124,9 +124,9 @@ impl Styled for Field {
 
 fn metrics(size: Size) -> (f32, f32, f32) {
     match size {
-        Size::Step => (12., 10., 16.),
-        Size::Inline | Size::Bar | Size::Corner => (4., 0., 12.),
-        Size::Row | Size::Word | Size::Page => (10., 8., 14.),
+        Size::Step => (12., 10., super::BODY_TEXT_SIZE),
+        Size::Bar => (4., 0., 12.),
+        Size::Page | Size::Dock => (10., 8., 14.),
     }
 }
 
@@ -312,7 +312,10 @@ impl RenderOnce for Field {
         } else {
             theme.input_background()
         };
-        let (edge, radius) = (theme.input, theme.radius);
+        let (edge, radius) = (
+            super::contrast::colours(cx).field_edge,
+            u(crate::scale::CONTROL_RADIUS),
+        );
         let ringed = self.appearance && self.focus_ring;
         let disabled = self.disabled;
         let paste = self.on_paste.filter(|_| editable);

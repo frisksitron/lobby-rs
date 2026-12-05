@@ -3,7 +3,7 @@
 
 use gpui_kit::{App, Entity, ParentElement as _, Styled as _, Window, base::input::InputState};
 
-use super::{PAGE_CONTROL_H, PAGE_CONTROL_RADIUS, SURFACE_INNER_RADIUS};
+use super::PAGE_CONTROL_H;
 use crate::kit::{
     WindowExt as _,
     dialog::{AlertDialog, DialogFooter},
@@ -14,16 +14,13 @@ use crate::scale::u;
 use crate::ui;
 
 pub fn step_input(state: &Entity<InputState>, id: &'static str) -> ui::Field {
-    ui::Field::new(state)
-        .id(id)
-        .size(ui::Size::Step)
-        .rounded(u(SURFACE_INNER_RADIUS))
+    ui::Field::new(state).id(id).size(ui::Size::Step)
 }
 
 /// An alert that asks before something that cannot be undone: Cancel, then the action in the danger
 /// colour, both at the page control height. The kit's own alert footer takes no size, so this one
-/// brings its own buttons. A press runs its callback and then closes the dialog; Enter and Esc
-/// run the same callbacks.
+/// brings its own buttons. Cancel takes focus on open so Tab reaches the confirming button and
+/// Enter activates the focused button; Esc cancels.
 pub fn confirm_alert(
     alert: AlertDialog,
     cancel_label: &'static str,
@@ -44,7 +41,7 @@ pub fn confirm_alert(
         )
         .child(
             ui::Button::new("confirm-ok")
-                .variant(ui::Variant::Danger)
+                .variant(ui::Variant::Destructive)
                 .size(ui::Size::Page)
                 .label(ok_label)
                 .on_click(move |_, window, cx| {
@@ -66,13 +63,16 @@ pub fn confirm_alert(
 }
 
 /// A page's select at the page control height, at its row's full width unless the caller sets one.
-pub fn page_select<D>(state: &Entity<SelectState<D>>, label: &'static str) -> Select<D>
+pub fn page_select<D>(state: &Entity<SelectState<D>>, label: &'static str, cx: &App) -> Select<D>
 where
     D: SearchableListDelegate + 'static,
     <D::Item as SearchableListItem>::Value: PartialEq + Clone,
 {
     Select::new(state)
+        .border_color(ui::contrast::colours(cx).field_edge)
         .h(u(PAGE_CONTROL_H))
-        .rounded(u(PAGE_CONTROL_RADIUS))
+        .rounded(u(crate::scale::CONTROL_RADIUS))
+        .text_size(u(super::BODY_TEXT_SIZE))
+        .line_height(u(super::BODY_LINE_HEIGHT))
         .accessibility_label(label)
 }

@@ -3,7 +3,11 @@
 //! a burst, off the UI thread. The Quit flow writes whatever is still due ([`Lobbies::flush_now`]).
 //! A failed write is an Issue for the Shell to show.
 
-use std::{collections::HashSet, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    path::PathBuf,
+    time::Duration,
+};
 
 use gpui_kit::{Context, EventEmitter, Hsla, SharedString, Task};
 use lobby_client::{
@@ -222,26 +226,41 @@ impl Lobbies {
         }
     }
 
-    pub fn sidebar_width(&self) -> Option<f32> {
-        self.state.sidebar_width.map(|w| w as f32)
+    /// The sizes the person dragged layout nodes to, by node id, in design pixels.
+    pub fn node_sizes(&self) -> &BTreeMap<String, u32> {
+        &self.state.node_sizes
     }
 
-    /// Saved in whole pixels, so a drag's sub-pixel moves write nothing new.
-    pub fn set_sidebar_width(&mut self, width: Option<f32>, cx: &mut Context<Self>) {
-        let width = width.map(|w| w.round().max(0.) as u32);
-        if self.state.sidebar_width != width {
-            self.state.sidebar_width = width;
-            self.changed(cx);
+    pub fn node_size(&self, id: &str) -> Option<f32> {
+        self.state.node_sizes.get(id).map(|size| *size as f32)
+    }
+
+    /// `None` gives the node back the size the layout has for it. Saved in whole pixels, so a
+    /// drag's sub-pixel moves write nothing new.
+    pub fn set_node_size(&mut self, id: &str, size: Option<f32>, cx: &mut Context<Self>) {
+        let size = size.map(|s| s.round().max(0.) as u32);
+        if self.state.node_sizes.get(id).copied() == size {
+            return;
         }
+        match size {
+            Some(size) => self.state.node_sizes.insert(id.to_owned(), size),
+            None => self.state.node_sizes.remove(id),
+        };
+        self.changed(cx);
     }
 
-    pub fn sidebar_collapsed(&self) -> bool {
-        self.state.sidebar_collapsed
+    /// The layout nodes the person put away, by node id.
+    pub fn nodes_away(&self) -> &BTreeSet<String> {
+        &self.state.nodes_away
     }
 
-    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
-        if self.state.sidebar_collapsed != collapsed {
-            self.state.sidebar_collapsed = collapsed;
+    pub fn set_node_away(&mut self, id: &str, away: bool, cx: &mut Context<Self>) {
+        let changed = if away {
+            self.state.nodes_away.insert(id.to_owned())
+        } else {
+            self.state.nodes_away.remove(id)
+        };
+        if changed {
             self.changed(cx);
         }
     }

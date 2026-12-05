@@ -235,7 +235,7 @@ pub(crate) fn shrink(
         .resize(&src, &mut out, &options)
         .map_err(|e| MediaError::Video(format!("scaling: {e}")))?;
     let mut bgra = out.into_vec();
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     Ok(Thumbnail {
@@ -246,7 +246,7 @@ pub(crate) fn shrink(
 }
 
 /// A made-up picture for `id`: a gradient whose hue follows the source, with a lighter window
-/// shape on it. For fake media and the gallery, so nothing real is ever captured.
+/// shape on it. For fake media, so nothing real is ever captured.
 pub fn synthetic(id: &SourceId) -> Thumbnail {
     let mut hasher = DefaultHasher::new();
     id.hash(&mut hasher);
@@ -259,7 +259,7 @@ pub fn synthetic(id: &SourceId) -> Thumbnail {
         (30.0 + base * 90.0 * (0.6 + 0.4 * t)) as u8
     };
     let mut bgra = vec![255u8; (w * h * 4) as usize];
-    for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+    for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (i as u32 % w, i as u32 / w);
         let t = (x + y) as f32 / (w + h) as f32;
         let inside = x > w / 8 && x < w * 7 / 8 && y > h / 6 && y < h * 5 / 6;
@@ -306,7 +306,11 @@ mod system {
     /// Nothing but black: what `PrintWindow` leaves of a window that draws itself on the GPU in a
     /// way it cannot ask.
     fn is_blank(t: &Thumbnail) -> bool {
-        t.bgra.chunks_exact(4).all(|px| px[..3] == [0, 0, 0])
+        t.bgra
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[..3] == [0, 0, 0])
     }
 
     pub fn grab(id: &SourceId, budget: &Budget) -> Option<Thumbnail> {
@@ -418,7 +422,7 @@ mod probe {
     fn luma(t: &Thumbnail) -> (f64, f64) {
         let n = (t.width * t.height) as f64;
         let (mut sum, mut lit) = (0.0, 0.0);
-        for px in t.bgra.chunks_exact(4) {
+        for px in t.bgra.as_chunks::<4>().0 {
             let y =
                 0.0722 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.2126 * f64::from(px[2]);
             sum += y;

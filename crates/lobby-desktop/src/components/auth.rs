@@ -1,6 +1,6 @@
 //! The auth screens reserve space for feedback, so it never moves what is below it.
 //! Each step's content enters while the rail stays fixed. Narrow windows reduce the column's
-//! side air down to [`SIDE_AIR`].
+//! side air down to the page inset.
 
 use std::{rc::Rc, time::Duration};
 
@@ -12,42 +12,41 @@ use gpui_kit::{
 };
 use lobby_client::{Chip, ChipAt, Stage, copy};
 
-use super::{Avatar, AvatarSize, Callback, ICON_SM, ICON_XS, PULSE_FPS, SURFACE_INNER_RADIUS};
+use super::{
+    Avatar, AvatarSize, BAR_CONTROL_H, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, Callback, ICON_SM,
+    ICON_XS, PULSE_FPS,
+};
 use crate::kit::ActiveTheme as _;
-use crate::scale::{device_in, u};
+use crate::scale::u;
 use crate::ui::{self, Icon, Spinner};
 
 /// The default window (680) less 48 of side air each way.
 const COLUMN_W: f32 = 584.;
-/// The least side air, at the small window's 480.
-const SIDE_AIR: f32 = 16.;
+const BOTTOM_AIR: f32 = 12.;
 const TOP_AIR: f32 = 28.;
-const TOP_AIR_MIN: f32 = 16.;
+const TOP_AIR_MIN: f32 = 12.;
 const QUESTION_GAP: f32 = 56.;
-const QUESTION_GAP_MIN: f32 = 20.;
-const QUESTION_SIZE: f32 = 28.;
-const QUESTION_LINE: f32 = 34.;
+const QUESTION_GAP_MIN: f32 = 12.;
+const QUESTION_SIZE: f32 = 20.;
+const QUESTION_LINE: f32 = 26.;
 const SUBTITLE_GAP: f32 = 6.;
-const BODY_GAP: f32 = 20.;
+const BODY_GAP: f32 = 16.;
 const CONTROL_GAP: f32 = 8.;
-/// Room for a whole email or name: a longer button goes under the field.
-const FIELD_MIN_W: f32 = 260.;
+/// Room to edit an address in a dialog before the action wraps under it.
+const FIELD_MIN_W: f32 = 216.;
 /// Two lines of small text, reserved under the field so feedback never moves what is below it.
-const FEEDBACK_HEIGHT: f32 = 40.;
+const FEEDBACK_HEIGHT: f32 = 2. * BODY_LINE_HEIGHT;
 const FEEDBACK_GAP: f32 = 8.;
-const LINK_H: f32 = 28.;
-const CHIP_H: f32 = 28.;
+const CHIP_H: f32 = BAR_CONTROL_H;
 const CHIP_PAD_X: f32 = 10.;
-const CHIP_TEXT: f32 = 13.;
 const RAIL_GAP: f32 = 8.;
 /// Tighter between wrapped rows: the small window's rail takes three of them.
-const RAIL_ROW_GAP: f32 = 6.;
+const RAIL_ROW_GAP: f32 = 4.;
 /// A chevron sits against the chip it leads into, so a wrapped row never ends on an arrow. The
 /// small gap keeps the small window's longest email, with its chevron, on one line.
 const CHEVRON_GAP: f32 = 4.;
 /// The status mark above Waiting's and Closed's question.
 pub const STEP_MARK: f32 = 20.;
-const MARK_GAP: f32 = 6.;
 /// What the waiting mark's ring adds to its disc, and so what a still mark reserves.
 const MARK_RING: f32 = 6.;
 
@@ -98,8 +97,8 @@ pub fn feedback_slot(content: Option<AnyElement>) -> impl IntoElement {
         .overflow_hidden()
         .flex()
         .items_start()
-        .text_sm()
-        .line_height(u(18.))
+        .text_size(u(BODY_TEXT_SIZE))
+        .line_height(u(BODY_LINE_HEIGHT))
         .children(content)
         .test_support()
 }
@@ -192,15 +191,49 @@ pub fn primary_button(
     label: &str,
     busy_label: &str,
     busy: bool,
-    cx: &App,
+    _cx: &App,
 ) -> ui::Button {
+    let shown = if busy { busy_label } else { label }.to_owned();
+    let spinner_slot = ICON_SM + 8.;
     ui::Button::new(id)
-        .variant(ui::Variant::Primary)
+        .variant(ui::Variant::Main)
         .size(ui::Size::Step)
-        .rounded(device_in(SURFACE_INNER_RADIUS, cx))
-        .label(if busy { busy_label } else { label }.to_owned())
-        .when(busy, |b| b.icon(IconName::LoaderCircle))
+        .accessibility_label(shown.clone())
+        .child(
+            div()
+                .relative()
+                .child(
+                    step_label([label, busy_label], usize::from(busy))
+                        .pr(u(spinner_slot))
+                        .invisible(),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(u(8.))
+                        .when(busy, |d| d.child(Spinner::new().size(u(ICON_SM))))
+                        .child(shown),
+                ),
+        )
         .loading(busy)
+}
+
+/// Both labels contribute to the button's width so the field beside it stays put.
+pub(crate) fn step_label<const N: usize>(labels: [&str; N], shown: usize) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .text_center()
+        .children(labels.into_iter().enumerate().map(|(index, text)| {
+            div()
+                .whitespace_nowrap()
+                .when(shown != index, |d| d.h_0().invisible())
+                .child(text.to_owned())
+        }))
 }
 
 pub fn quiet_link(
@@ -209,8 +242,7 @@ pub fn quiet_link(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> ui::Button {
     ui::Button::new(id)
-        .h(u(LINK_H))
-        .px(u(8.))
+        .size(ui::Size::Bar)
         .ml(u(-8.))
         .label(label)
         .on_click(on_click)
@@ -218,11 +250,11 @@ pub fn quiet_link(
 
 /// The one look of every "go back" action on the step screens: a bordered quiet button with an
 /// arrow, at the field's height.
-pub fn back_button(id: &'static str, label: impl Into<SharedString>, cx: &App) -> ui::Button {
+pub fn back_button(id: &'static str, label: impl Into<SharedString>, _cx: &App) -> ui::Button {
     ui::Button::new(id)
-        .variant(ui::Variant::Outline)
+        .variant(ui::Variant::Other)
         .size(ui::Size::Step)
-        .rounded(device_in(SURFACE_INNER_RADIUS, cx))
+        .rounded(u(crate::scale::CONTROL_RADIUS))
         .icon(IconName::ArrowLeft)
         .label(label)
 }
@@ -286,7 +318,7 @@ impl RenderOnce for StepRail {
             theme.secondary,
             theme.secondary_hover,
             theme.sidebar_accent,
-            theme.primary,
+            theme.sidebar_accent_foreground,
         );
         let lobby = self.lobby;
         let chips = self.rail.into_iter().enumerate().map(|(ix, chip)| {
@@ -297,14 +329,15 @@ impl RenderOnce for StepRail {
                 .debug_selector(move || id.into())
                 .min_h(u(CHIP_H))
                 .max_w_full()
+                .min_w_0()
                 .px(u(CHIP_PAD_X))
                 .py(u(4.))
                 .flex()
                 .items_center()
                 .gap(u(6.))
-                .rounded(u(CHIP_H / 2.))
-                .text_size(u(CHIP_TEXT))
-                .line_height(u(18.))
+                .rounded(u(crate::scale::CONTROL_RADIUS))
+                .text_size(u(BODY_TEXT_SIZE))
+                .line_height(u(BODY_LINE_HEIGHT))
                 .font_weight(FontWeight::SEMIBOLD);
             let chip_el = match chip.at {
                 ChipAt::Done { value, back } => {
@@ -340,6 +373,7 @@ impl RenderOnce for StepRail {
                 .items_center()
                 .gap(u(CHEVRON_GAP))
                 .max_w_full()
+                .min_w_0()
                 .when(ix > 0, |d| {
                     d.child(
                         Icon::new(IconName::ChevronRight)
@@ -413,23 +447,24 @@ impl AuthScreen {
 }
 
 impl RenderOnce for AuthScreen {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (fg, muted, background) = (theme.foreground, theme.muted_foreground, theme.background);
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let question = div()
             .w_full()
             .flex()
-            .flex_col()
             .items_start()
-            .gap(u(MARK_GAP))
-            .children(
-                self.lead
-                    .map(|lead| div().debug_selector(|| "auth-mark".into()).child(lead)),
-            )
+            .gap_2()
+            .children(self.lead.map(|lead| {
+                div()
+                    .debug_selector(|| "auth-mark".into())
+                    .flex_shrink_0()
+                    .child(lead)
+            }))
             .child(
                 div()
                     .debug_selector(|| "auth-title".into())
-                    .w_full()
+                    .flex_1()
                     .min_w_0()
                     .text_size(u(QUESTION_SIZE))
                     .line_height(u(QUESTION_LINE))
@@ -450,8 +485,8 @@ impl RenderOnce for AuthScreen {
                 div()
                     .debug_selector(|| "auth-subtitle".into())
                     .mt(u(SUBTITLE_GAP))
-                    .text_sm()
-                    .line_height(u(20.))
+                    .text_size(u(BODY_TEXT_SIZE))
+                    .line_height(u(BODY_LINE_HEIGHT))
                     .text_color(muted)
                     .child(self.subtitle),
             )
@@ -464,10 +499,13 @@ impl RenderOnce for AuthScreen {
                     .items_start()
                     .children(self.body),
             )
-            .children(
-                self.link
-                    .map(|link| div().min_h(u(LINK_H)).flex().items_center().child(link)),
-            )
+            .children(self.link.map(|link| {
+                div()
+                    .min_h(u(BAR_CONTROL_H))
+                    .flex()
+                    .items_center()
+                    .child(link)
+            }))
             // What the steps leave free goes below them, once the gaps above are full.
             .child(div().flex_grow(1.));
         // The rail stays put. What is under it fades in and rises into the place it already has,
@@ -501,7 +539,6 @@ impl RenderOnce for AuthScreen {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
-            .bg(background)
             .child(
                 div()
                     .w_full()
@@ -509,12 +546,12 @@ impl RenderOnce for AuthScreen {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .px(u(SIDE_AIR))
-                    .pb(u(SIDE_AIR))
+                    .px(u(ui::PAGE_INSET))
+                    .pb(u(BOTTOM_AIR))
                     .child(air(TOP_AIR_MIN, TOP_AIR))
                     .child(column),
             );
-        crate::scale::round_bottom_to_window(screen, window, cx).test_support()
+        screen.test_support()
     }
 }
 
@@ -582,7 +619,8 @@ pub fn busy_screen(id: &'static str, text: &'static str, cx: &App) -> impl IntoE
         .items_center()
         .justify_center()
         .gap_3()
-        .text_sm()
+        .text_size(u(BODY_TEXT_SIZE))
+        .line_height(u(BODY_LINE_HEIGHT))
         .text_color(muted)
         .child(Spinner::new().color(muted))
         .child(text)

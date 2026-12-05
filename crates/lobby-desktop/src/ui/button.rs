@@ -1,7 +1,7 @@
 //! Lobby's button. `base::Button` owns press, Enter and Space, focus and the accessibility role;
 //! this adds Lobby's look for a [`Variant`] at a [`Size`], an icon, loading and a tooltip. A
-//! button with a fill or an edge at rest is a key that a press pushes down (`ui::key`); one with
-//! neither is flat and answers with colour alone.
+//! Main, Other and Destructive are keys that a press pushes down (`ui::key`). Quiet answers
+//! with colour alone.
 //!
 //! ```ignore
 //! Button::new("settings-toggle")
@@ -23,19 +23,17 @@ use gpui_kit::{
     base::{self, GlobalState, Selectable, StyledExt as _, h_flex},
     div,
     prelude::FluentBuilder as _,
-    relative,
+    relative, white,
 };
 
 use super::{
-    Icon, Size, Spinner, focus,
+    Icon, Size, Spinner, contrast, focus,
     key::{self, Key},
     motion,
     tooltip::with_tooltip,
 };
-use crate::kit::{ActiveTheme as _, Colorize as _, menu::DropdownMenu};
+use crate::kit::{ActiveTheme as _, menu::DropdownMenu};
 use crate::scale::u;
-
-const LOADING_OPACITY: f32 = 0.8;
 
 /// The key context of a control that Enter and Space press while it has the focus. GPUI runs a
 /// key binding before the focused element sees the key, so without this a dialog's Enter =
@@ -52,59 +50,14 @@ pub(super) fn init(cx: &mut App) {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Variant {
     /// The default commit of its surface, the one Enter runs.
-    Primary,
+    Main,
     /// A quiet command among others: toolbars, the title bar, Cancel.
     #[default]
-    Ghost,
-    /// A filled, edged command that stands on its own, such as a toggle that is off.
-    Secondary,
-    /// A command that needs an edge to read as one, beside a primary or on its own on a page.
-    Outline,
+    Quiet,
+    /// A command that stands on its own.
+    Other,
     /// A commit that destroys or leaves something.
-    Danger,
-    /// A domain colour its component owns, such as a Member row's wash.
-    Custom(Custom),
-}
-
-/// The colours of a [`Variant::Custom`] button. Selected and pressed share one colour.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Custom {
-    bg: Hsla,
-    fg: Hsla,
-    hover: Hsla,
-    active: Hsla,
-    disabled: Option<Hsla>,
-}
-
-impl Custom {
-    /// Flat: `bg` behind `fg` in every state until [`Self::hover`] and [`Self::active`] say
-    /// otherwise.
-    pub fn new(bg: Hsla, fg: Hsla) -> Self {
-        Self {
-            bg,
-            fg,
-            hover: bg,
-            active: bg,
-            disabled: None,
-        }
-    }
-
-    pub fn hover(mut self, bg: Hsla) -> Self {
-        self.hover = bg;
-        self
-    }
-
-    /// The fill while pressed and while selected.
-    pub fn active(mut self, bg: Hsla) -> Self {
-        self.active = bg;
-        self
-    }
-
-    /// The fill while disabled, in place of a faint wash of the rest fill.
-    pub fn disabled(mut self, bg: Hsla) -> Self {
-        self.disabled = Some(bg);
-        self
-    }
+    Destructive,
 }
 
 #[derive(IntoElement)]
@@ -122,6 +75,10 @@ pub struct Button {
     toggled: Option<bool>,
     disabled: bool,
     loading: bool,
+    on_chrome: bool,
+    hover_bg: Option<Hsla>,
+    hover_fg: Option<Hsla>,
+    active_bg: Option<Hsla>,
     on_click: Option<ClickHandler>,
     leads: Option<PressLink>,
     follows: Option<PressLink>,
@@ -159,6 +116,10 @@ impl Button {
             toggled: None,
             disabled: false,
             loading: false,
+            on_chrome: false,
+            hover_bg: None,
+            hover_fg: None,
+            active_bg: None,
             on_click: None,
             leads: None,
             follows: None,
@@ -175,8 +136,8 @@ impl Button {
         self
     }
 
-    /// Drawn before the label at the size's icon size. A button with an icon and nothing else is
-    /// square.
+    /// Drawn before the label, using the button size's default when the icon has no size.
+    /// A button with an icon and nothing else is square.
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
         self
@@ -205,8 +166,13 @@ impl Button {
         self
     }
 
-    /// Makes the button a toggle that is on or off for a screen reader, such as Mute. Only
-    /// [`Self::selected`] changes its look.
+    /// Keeps an Other key down while its command is on, even during a cooldown.
+    pub(crate) fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.base = self.base.tab_stop(tab_stop);
+        self
+    }
+
+    /// Makes the button a toggle that is on or off for a screen reader, such as Mute.
     pub fn toggled(mut self, on: bool) -> Self {
         self.toggled = Some(on);
         self
@@ -217,9 +183,30 @@ impl Button {
         self
     }
 
-    /// While its work runs: the button ignores presses, dims and turns its icon into a spinner.
+    /// While its work runs: the button ignores presses and turns its icon into a spinner.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    pub(crate) fn on_chrome(mut self) -> Self {
+        self.on_chrome = true;
+        self
+    }
+
+    /// Overrides the hover fill of a Quiet button when it sits on a tinted or recessed surface.
+    pub(crate) fn hover_bg(mut self, bg: Hsla) -> Self {
+        self.hover_bg = Some(bg);
+        self
+    }
+
+    pub(crate) fn hover_fg(mut self, fg: Hsla) -> Self {
+        self.hover_fg = Some(fg);
+        self
+    }
+
+    pub(crate) fn active_bg(mut self, bg: Hsla) -> Self {
+        self.active_bg = Some(bg);
         self
     }
 
@@ -246,12 +233,11 @@ impl Button {
 }
 
 impl Selectable for Button {
-    fn selected(self, selected: bool) -> Self {
-        Button::selected(self, selected)
-    }
-
     fn is_selected(&self) -> bool {
         self.selected
+    }
+    fn selected(self, selected: bool) -> Self {
+        Button::selected(self, selected)
     }
 }
 
@@ -276,10 +262,10 @@ impl InteractiveElement for Button {
 }
 
 #[derive(Clone, Copy)]
-struct Paint {
-    bg: Background,
-    fg: Hsla,
-    edge: Option<Hsla>,
+pub(super) struct Paint {
+    pub(super) bg: Background,
+    pub(super) fg: Hsla,
+    pub(super) edge: Option<Hsla>,
 }
 
 impl Paint {
@@ -330,134 +316,93 @@ impl Paint {
     }
 }
 
-type States = (Paint, Paint, Paint, Paint, Paint);
-
-fn edged(states: States, edge: Hsla, faded: Hsla) -> States {
-    let (rest, hover, active, selected, disabled) = states;
-    (
-        rest.edge(edge),
-        hover.edge(edge),
-        active.edge(edge),
-        selected.edge(edge),
-        disabled.edge(faded),
-    )
-}
-
-struct Look {
+pub(super) struct Look {
     rest: StyleRefinement,
-    paint: Paint,
-    hover: Paint,
-    active: Paint,
-    selected: Paint,
-    disabled: Paint,
+    pub(super) paint: Paint,
+    pub(super) hover: Paint,
+    pub(super) active: Paint,
+    pub(super) selected: Paint,
+    pub(super) disabled: Paint,
 }
 
-/// Reads the kit's `button_*` theme slots, which the kit's own buttons (in its dialogs and
-/// toasts) read too, so the two never drift apart.
-fn look(variant: Variant, size: Size, cx: &App) -> Look {
+pub(super) fn look(variant: Variant, size: Size, cx: &App) -> Look {
     let theme = cx.theme();
-    let tokens = &theme.tokens;
     let clear = theme.transparent;
-    let off = theme.muted_foreground.opacity(0.5);
-    let filled = |rest: Background, hover, active, fg, edge, fill: Hsla| {
-        edged(
-            (
-                Paint::new(rest, fg),
-                Paint::new(hover, fg),
-                Paint::new(active, fg),
-                Paint::new(active, fg),
-                Paint::new(rest.opacity(0.15), off),
-            ),
-            edge,
-            fill.opacity(0.15),
+    let off = theme.muted_foreground;
+    let filled = |rest: Hsla, hover: Hsla, active: Hsla, fg, edge: Hsla| {
+        let edge = edge.blend(white().opacity(0.58));
+        let face = |fill: Hsla| {
+            let fill = fill.alpha(1.);
+            let ink = contrast::colour(contrast::raised(
+                contrast::bytes(fg),
+                &[contrast::bytes(fill)],
+                contrast::TEXT,
+            ));
+            Paint::new(fill, ink).edge(edge)
+        };
+        let disabled_fill = motion::mix(theme.background, rest, 0.25).alpha(1.);
+        let disabled_ink = contrast::colour(contrast::raised(
+            contrast::bytes(off),
+            &[contrast::bytes(disabled_fill)],
+            contrast::TEXT,
+        ));
+        (
+            face(rest),
+            face(hover),
+            face(active),
+            face(active),
+            Paint::new(disabled_fill, disabled_ink).edge(edge.opacity(0.35)),
         )
     };
     let (rest, hover, active, selected, disabled) = match variant {
-        Variant::Primary => filled(
-            tokens.button_primary.into(),
-            tokens.button_primary_hover,
-            tokens.button_primary_active,
+        Variant::Main => filled(
+            theme.button_primary,
+            theme.button_primary_hover,
+            theme.button_primary_active,
             theme.button_primary_foreground,
             theme.primary,
-            theme.button_primary,
         ),
-        Variant::Secondary => {
+        Variant::Other => {
+            let face = |fill, edge_alpha, ink| {
+                Paint::new(fill, contrast::key_ink(ink, fill, theme))
+                    .edge(white().opacity(edge_alpha))
+            };
             let ink = theme.button_foreground;
-            edged(
-                (
-                    Paint::new(tokens.button, ink),
-                    Paint::new(tokens.button_hover, ink),
-                    Paint::new(tokens.button_active, ink),
-                    Paint::new(tokens.button_active, ink),
-                    Paint::new(theme.input_background().opacity(0.5), off),
-                ),
-                theme.input,
-                theme.input.opacity(0.5),
+            (
+                face(white().opacity(0.16), 0.38, ink),
+                face(white().opacity(0.19), 0.38, ink),
+                face(white().opacity(0.13), 0.38, ink),
+                face(theme.button_active.alpha(1.), 0.17, ink),
+                face(white().opacity(0.07), 0.10, off),
             )
         }
-        Variant::Danger => filled(
-            tokens.button_danger.into(),
-            tokens.button_danger_hover,
-            tokens.button_danger_active,
+        Variant::Destructive => filled(
+            theme.button_danger,
+            theme.button_danger_hover,
+            theme.button_danger_active,
             theme.button_danger_foreground,
             theme.button_danger,
-            theme.button_danger,
         ),
-        Variant::Ghost => {
+        Variant::Quiet => {
             let ink = theme.secondary_foreground;
-            let accent: Background = tokens.accent.into();
-            let hover = if theme.mode.is_dark() {
-                accent.opacity(0.5)
-            } else {
-                accent
-            };
             (
                 Paint::new(clear, ink),
-                Paint::new(hover, theme.accent_foreground),
-                Paint::new(tokens.button_active, ink),
-                Paint::new(tokens.secondary_active, ink),
+                Paint::new(ink.opacity(0.06), ink),
+                Paint::new(ink.opacity(0.10), ink),
+                Paint::new(theme.secondary_active, ink),
                 Paint::new(clear, off),
             )
         }
-        Variant::Outline => {
-            let (ink, edge) = (theme.button_foreground, theme.input);
-            let pressed = edge.mix_oklab(clear, 0.7);
-            edged(
-                (
-                    Paint::new(theme.input_background(), ink),
-                    Paint::new(edge.mix_oklab(clear, 0.5), ink),
-                    Paint::new(pressed, ink),
-                    Paint::new(pressed, ink),
-                    Paint::new(theme.input_background().opacity(0.5), off),
-                ),
-                edge,
-                edge.opacity(0.5),
-            )
-        }
-        Variant::Custom(c) => edged(
-            (
-                Paint::new(c.bg, c.fg),
-                Paint::new(c.hover, c.fg),
-                Paint::new(c.active, c.fg),
-                Paint::new(c.active, c.fg),
-                Paint::new(c.disabled.unwrap_or(c.bg.opacity(0.15)), off),
-            ),
-            c.bg,
-            c.bg.opacity(0.15),
-        ),
     };
     let mut geometry = StyleRefinement::default()
         .flex_shrink_0()
         .cursor_default()
         .h(size.height())
         .px(size.pad_x())
-        .rounded(size.radius(cx))
+        .rounded(u(crate::scale::CONTROL_RADIUS))
         .line_height(relative(1.25));
     if let Some(weight) = size.weight() {
         geometry = geometry.font_weight(weight);
-    }
-    if matches!(variant, Variant::Secondary | Variant::Outline) {
-        geometry = geometry.border_1();
     }
     geometry.refine(&rest.refinement());
     Look {
@@ -484,15 +429,32 @@ impl RenderOnce for Button {
         let Look {
             rest,
             paint,
-            hover,
-            active,
+            mut hover,
+            mut active,
             selected,
             disabled,
         } = look(self.variant, self.size, cx);
+        let is_selected = self.selected;
         let interactive = !(self.disabled || self.loading);
         let square = self.icon.is_some() && self.label.is_none() && self.children.is_empty();
         let mut base = self.base;
         let instance = base.style().clone();
+        if self.variant == Variant::Quiet
+            && let Some(ink) = instance.text.color
+        {
+            hover.fg = ink;
+            active.fg = ink;
+        }
+        if let Some(bg) = self.hover_bg {
+            hover.bg = bg.into();
+        }
+        if let Some(fg) = self.hover_fg {
+            hover.fg = fg;
+            active.fg = fg;
+        }
+        if let Some(bg) = self.active_bg {
+            active.bg = bg.into();
+        }
         let focus = window
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
@@ -509,7 +471,7 @@ impl RenderOnce for Button {
             None => window.use_keyed_state((self.id.clone(), "pressed"), cx, |_, _| false),
         };
         let held = *state.read(cx) || self.follows.is_some_and(|PressLink(link)| *link.read(cx));
-        let live = interactive && !self.selected;
+        let live = interactive && !is_selected;
         let pressed = live && held;
         let pressed = motion::snap_in((self.id.clone(), "press"), pressed, window, cx);
 
@@ -520,25 +482,34 @@ impl RenderOnce for Button {
         }
         base.style().refine(&instance);
 
-        let at_rest = paint.under(&instance);
+        let apply_instance = |paint: Paint| {
+            let mut paint = paint.under(&instance);
+            if self.variant == Variant::Other
+                && instance.text.color.is_some()
+                && let Some(wash) = paint.bg.as_solid()
+            {
+                paint.fg = contrast::key_ink(paint.fg, wash, cx.theme());
+            }
+            paint
+        };
+        let at_rest = apply_instance(paint);
+        let hovered = live.then(|| hover.toward(active, pressed));
         let shown = if self.disabled {
-            disabled.under(&instance)
+            apply_instance(disabled)
         } else if self.selected {
-            selected.under(&instance)
+            apply_instance(selected)
+        } else if loading {
+            at_rest
         } else {
             at_rest.toward(active, pressed)
         };
-        let hovered = live.then(|| hover.toward(active, pressed));
-        let edged = base
-            .style()
-            .border_widths
-            .top
-            .is_some_and(|width| width.to_pixels(window.rem_size()) > Pixels::ZERO);
         // A key's face, not the button's box, goes down under a press: the box is the layout and
         // the place a click lands, and stays put.
-        let key = key::lip(at_rest.bg, at_rest.edge.filter(|_| edged)).map(|wall| {
-            let latched = self.selected || !interactive;
-            Key::new(base.style(), wall, pressed, latched, window)
+        let key = (self.variant != Variant::Quiet).then(|| {
+            let wall = key::lip(paint.bg, self.on_chrome, cx);
+            let flush = is_selected || !interactive;
+            let sink = if flush { 0. } else { pressed };
+            Key::new(base.style(), self.size, wall, sink, flush, window)
         });
         let clear = cx.theme().transparent;
         let on_hover = match (hovered, key) {
@@ -557,9 +528,7 @@ impl RenderOnce for Button {
                 (quiet.clone(), quiet)
             }
             None => {
-                if pressed > 0. {
-                    base.style().refine(&shown.refinement());
-                }
+                base.style().refine(&shown.refinement());
                 let (mut on_selected, mut on_disabled) =
                     (selected.refinement(), disabled.refinement());
                 on_selected.refine(&instance);
@@ -571,8 +540,10 @@ impl RenderOnce for Button {
         let icon = self.icon.map(|icon| {
             if loading {
                 Spinner::new().size(icon_size).into_any_element()
-            } else {
+            } else if !icon.has_size() {
                 icon.size(icon_size).into_any_element()
+            } else {
+                icon.into_any_element()
             }
         });
         let content = h_flex()
@@ -583,6 +554,11 @@ impl RenderOnce for Button {
             .whitespace_nowrap()
             .justify_center()
             .text_sm()
+            .when(matches!(self.size, Size::Page | Size::Step), |content| {
+                content
+                    .text_size(u(super::BODY_TEXT_SIZE))
+                    .line_height(u(super::BODY_LINE_HEIGHT))
+            })
             .gap(self.size.gap())
             .children(icon)
             .when_some(self.label.clone(), |this, label| {
@@ -596,14 +572,11 @@ impl RenderOnce for Button {
             })
             .children(self.children)
             .when_some(
-                key.map(Key::sunk).filter(|sunk| *sunk > 0.),
-                |content, sunk| content.relative().top(u(sunk)),
+                key.map(Key::sunk).filter(|sunk| *sunk != Pixels::ZERO),
+                |content, sunk| content.relative().top(sunk),
             );
         let ring_color = cx.theme().ring;
-        let ring = focused.then(|| match key {
-            Some(key) => key.ring(base.style(), window, cx),
-            None => focus::ring(base.style(), window, cx),
-        });
+        let ring = focused.then(|| focus::ring(base.style(), window, cx));
         let face = key.map(|key| {
             let rim = if focused {
                 ring_color
@@ -631,7 +604,7 @@ impl RenderOnce for Button {
                     .selected(|style| style.refine_style(&on_selected))
                     .disabled(|style| style.refine_style(&on_disabled))
             })
-            .selected(self.selected)
+            .selected(is_selected)
             .disabled(self.disabled)
             .when_some(self.toggled, |this, on| {
                 this.aria_toggled(if on { Toggled::True } else { Toggled::False })
@@ -645,9 +618,6 @@ impl RenderOnce for Button {
             .when_some(tooltip.clone(), |this, text| this.aria_description(text))
             .children(face)
             .child(content)
-            .when(loading && !self.disabled, |this| {
-                this.opacity(LOADING_OPACITY)
-            })
             .when(!self.disabled, |this| {
                 let state = state.clone();
                 this.on_mouse_down(MouseButton::Left, move |_, window, cx| {

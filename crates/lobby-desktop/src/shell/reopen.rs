@@ -308,7 +308,7 @@ fn replace_window(this: &WeakEntity<Shell>, cx: &mut AsyncApp) {
     let focus = left.focus;
     let opened = cx.update(|cx| {
         let options = Shell::window_options(&setup, Some(bounds), cx);
-        gpui_kit::open_window(options, cx, {
+        Shell::open_window(options, cx, {
             let shell = shell.clone();
             move |window, cx| {
                 shell.update(cx, |shell, cx| shell.window_is_back(window, focus, cx));

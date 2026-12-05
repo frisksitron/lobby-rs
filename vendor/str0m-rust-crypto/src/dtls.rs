@@ -82,50 +82,55 @@ impl DtlsProvider for RustCryptoDtlsProvider {
 fn self_signed_p256() -> Result<DtlsCert, String> {
     use std::str::FromStr as _;
 
-    use p256::ecdsa::{DerSignature, SigningKey, signature::Signer as _};
-    use p256::pkcs8::{EncodePrivateKey as _, EncodePublicKey as _};
-    use rand_core::{OsRng, RngCore as _};
-    use x509_cert::der::{Decode as _, Encode as _, asn1::BitString, oid::ObjectIdentifier};
-    use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
-    use x509_cert::{Certificate, TbsCertificate, Version, name::Name, serial_number::SerialNumber, time::Validity};
+    use p256::ecdsa::{DerSignature, SigningKey};
+    use p256::elliptic_curve::Generate as _;
+    use p256::pkcs8::EncodePrivateKey as _;
+    use x509_cert::builder::{Builder as _, CertificateBuilder, profile::BuilderProfile};
+    use x509_cert::der::Encode as _;
+    use x509_cert::ext::Extension;
+    use x509_cert::spki::{SubjectPublicKeyInfoOwned, SubjectPublicKeyInfoRef};
+    use x509_cert::{TbsCertificate, name::Name, serial_number::SerialNumber, time::Validity};
 
-    const ECDSA_WITH_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
+    struct DtlsProfile(Name);
+
+    impl BuilderProfile for DtlsProfile {
+        fn get_issuer(&self, _subject: &Name) -> Name {
+            self.0.clone()
+        }
+
+        fn get_subject(&self) -> Name {
+            self.0.clone()
+        }
+
+        fn build_extensions(
+            &self,
+            _spk: SubjectPublicKeyInfoRef<'_>,
+            _issuer_spk: SubjectPublicKeyInfoRef<'_>,
+            _tbs: &TbsCertificate,
+        ) -> x509_cert::builder::Result<Vec<Extension>> {
+            Ok(Vec::new())
+        }
+    }
+
     const ONE_YEAR: std::time::Duration = std::time::Duration::from_secs(365 * 24 * 3600);
 
-    let key = SigningKey::random(&mut OsRng);
-    let spki_der = key
-        .verifying_key()
-        .to_public_key_der()
-        .map_err(|e| e.to_string())?;
-    let spki = SubjectPublicKeyInfoOwned::from_der(spki_der.as_bytes()).map_err(|e| e.to_string())?;
+    let key = SigningKey::try_generate().map_err(|e| e.to_string())?;
+    let spki = SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).map_err(|e| e.to_string())?;
     let mut serial = [0u8; 16];
-    OsRng.fill_bytes(&mut serial);
+    getrandom::fill(&mut serial).map_err(|e| e.to_string())?;
     // DER INTEGERs are signed: keep it positive and non-zero.
     serial[0] = (serial[0] & 0x7f) | 0x01;
     let name = Name::from_str("O=DTLS,CN=DTLS Peer").map_err(|e| e.to_string())?;
-    let algorithm = AlgorithmIdentifierOwned {
-        oid: ECDSA_WITH_SHA256,
-        parameters: None,
-    };
-    let tbs = TbsCertificate {
-        version: Version::V3,
-        serial_number: SerialNumber::new(&serial).map_err(|e| e.to_string())?,
-        signature: algorithm.clone(),
-        issuer: name.clone(),
-        validity: Validity::from_now(ONE_YEAR).map_err(|e| e.to_string())?,
-        subject: name,
-        subject_public_key_info: spki,
-        issuer_unique_id: None,
-        subject_unique_id: None,
-        extensions: None,
-    };
-    let tbs_der = tbs.to_der().map_err(|e| e.to_string())?;
-    let signature: DerSignature = key.sign(&tbs_der);
-    let cert = Certificate {
-        tbs_certificate: tbs,
-        signature_algorithm: algorithm,
-        signature: BitString::from_bytes(signature.as_bytes()).map_err(|e| e.to_string())?,
-    };
+    let builder = CertificateBuilder::new(
+        DtlsProfile(name),
+        SerialNumber::new(&serial).map_err(|e| e.to_string())?,
+        Validity::from_now(ONE_YEAR).map_err(|e| e.to_string())?,
+        spki,
+    )
+    .map_err(|e| e.to_string())?;
+    let cert = builder
+        .build::<_, DerSignature>(&key)
+        .map_err(|e| e.to_string())?;
     Ok(DtlsCert {
         certificate: cert.to_der().map_err(|e| e.to_string())?,
         private_key: key
@@ -167,7 +172,7 @@ impl DtlsInstance for RustCryptoDtlsInstance {
         self.dtls.handle_timeout(now)
     }
 
-    fn send_application_data(&mut self, data: &[u8]) -> Result<(), DtlsImplError> {
+    fn send_application_data(&mut self, data: &[u8]) -> Result<usize, DtlsImplError> {
         self.dtls.send_application_data(data)
     }
 

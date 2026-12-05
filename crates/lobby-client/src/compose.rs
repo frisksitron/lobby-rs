@@ -222,20 +222,6 @@ impl Format {
         }
     }
 
-    pub fn keystroke(self) -> &'static str {
-        match self {
-            Format::Bold => "ctrl-b",
-            Format::Italic => "ctrl-i",
-            Format::Strike => "ctrl-shift-x",
-            Format::Code => "ctrl-e",
-            Format::CodeBlock => "ctrl-shift-c",
-            Format::BulletList => "ctrl-shift-8",
-            Format::NumberedList => "ctrl-shift-7",
-            Format::Quote => "ctrl-shift-9",
-            Format::Link => "ctrl-k",
-        }
-    }
-
     pub fn shortcut(self) -> &'static str {
         match self {
             Format::Bold => "Ctrl+B",

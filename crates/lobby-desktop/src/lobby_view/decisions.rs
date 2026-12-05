@@ -64,6 +64,27 @@ impl LobbyView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let command = match what {
+            Decide::Vouch => crate::commands::Id::Vouch,
+            Decide::Decline => crate::commands::Id::Decline,
+            Decide::Undo => crate::commands::Id::UndoDecline,
+        };
+        self.command_decide(id, command, window, cx);
+    }
+
+    pub(super) fn command_decide(
+        &mut self,
+        id: AccessRequestId,
+        command: crate::commands::Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let what = match command {
+            crate::commands::Id::Vouch => Decide::Vouch,
+            crate::commands::Id::Decline => Decide::Decline,
+            crate::commands::Id::UndoDecline => Decide::Undo,
+            _ => return,
+        };
         if what != Decide::Undo {
             self.drop_decision_toast(&id, window, cx);
         }

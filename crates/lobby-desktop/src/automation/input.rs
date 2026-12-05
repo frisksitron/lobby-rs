@@ -12,7 +12,7 @@ use gpui_kit::{
     test::TestWindowExt as _,
 };
 
-use super::scenario::PenStep;
+use super::{pipe::draw_for_driver, scenario::PenStep};
 use crate::shell::{IDLE_AFTER, Shell};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +62,7 @@ pub enum StepError {
     BadKey(String, String),
     #[error("unknown action {0:?}")]
     UnknownAction(String),
-    #[error("{0} is not possible here (the real app only: cargo xtask drive)")]
+    #[error("{0} is not possible here (the real app only: cargo drive)")]
     Unsupported(String),
     #[error("{to:?} did not come into view in {list:?}")]
     OutOfReach { list: String, to: String },
@@ -127,7 +127,7 @@ fn covered(window: &Window, target: &ElementSnapshot) -> bool {
 
 /// The pointer moved to the middle of the element.
 fn move_to(window: &mut Window, id: &str, cx: &mut App) -> Result<(), StepError> {
-    window.render_frame(cx);
+    draw_for_driver(window, cx, Window::render_frame);
     let at = clickable(window, id)?.bounds().center();
     let modifiers = window.modifiers();
     let event = PlatformInput::MouseMove(MouseMoveEvent {
@@ -136,7 +136,7 @@ fn move_to(window: &mut Window, id: &str, cx: &mut App) -> Result<(), StepError>
         modifiers,
     });
     window.dispatch_event(event, cx);
-    window.render_frame(cx);
+    draw_for_driver(window, cx, Window::render_frame);
     Ok(())
 }
 
@@ -151,7 +151,7 @@ fn press(
     button: MouseButton,
     cx: &mut App,
 ) -> Result<(), StepError> {
-    window.render_frame(cx);
+    draw_for_driver(window, cx, Window::render_frame);
     let target = clickable(window, id)?;
     if covered(window, &target) {
         return Err(StepError::Covered(id.into()));
@@ -180,7 +180,7 @@ fn press(
     ];
     for event in events {
         window.dispatch_event(event, cx);
-        window.render_frame(cx);
+        draw_for_driver(window, cx, Window::render_frame);
     }
     Ok(())
 }
@@ -193,7 +193,7 @@ const DRAG_START: f32 = 3.;
 /// GPUI starts a drag only after the pointer moves a little, and measures from there. That first
 /// move goes across the drag's direction, so the element follows `by` exactly.
 fn drag(window: &mut Window, id: &str, by: (f32, f32), cx: &mut App) -> Result<(), StepError> {
-    window.render_frame(cx);
+    draw_for_driver(window, cx, Window::render_frame);
     let from = clickable(window, id)?.bounds().center();
     let modifiers = window.modifiers();
     let at = |i: usize| {
@@ -242,7 +242,7 @@ fn drag(window: &mut Window, id: &str, by: (f32, f32), cx: &mut App) -> Result<(
     }));
     for event in events {
         window.dispatch_event(event, cx);
-        window.render_frame(cx);
+        draw_for_driver(window, cx, Window::render_frame);
     }
     Ok(())
 }
@@ -250,7 +250,7 @@ fn drag(window: &mut Window, id: &str, by: (f32, f32), cx: &mut App) -> Result<(
 /// The left button on the ink canvas, at fractions of the picture it covers: down there, moved
 /// there while held, or up where the pointer is.
 fn pen(window: &mut Window, step: PenStep, cx: &mut App) -> Result<(), StepError> {
-    window.render_frame(cx);
+    draw_for_driver(window, cx, Window::render_frame);
     let modifiers = window.modifiers();
     let on_canvas = |window: &Window, x: f32, y: f32| -> Result<_, StepError> {
         let b = clickable(window, INK_CANVAS)?.bounds();
@@ -291,7 +291,7 @@ fn pen(window: &mut Window, step: PenStep, cx: &mut App) -> Result<(), StepError
     };
     for event in events {
         window.dispatch_event(event, cx);
-        window.render_frame(cx);
+        draw_for_driver(window, cx, Window::render_frame);
     }
     Ok(())
 }
@@ -304,7 +304,7 @@ fn drop_files(
     paths: &[PathBuf],
     cx: &mut App,
 ) -> Result<(), StepError> {
-    window.render_frame(cx);
+    draw_for_driver(window, cx, Window::render_frame);
     let at = clickable(window, id)?.bounds().center();
     let mut dragged = ExternalPaths::default();
     dragged.0.extend(paths.iter().cloned());
@@ -317,7 +317,7 @@ fn drop_files(
     ];
     for event in events {
         window.dispatch_event(PlatformInput::FileDrop(event), cx);
-        window.render_frame(cx);
+        draw_for_driver(window, cx, Window::render_frame);
     }
     Ok(())
 }
@@ -358,7 +358,7 @@ const SCROLL_NOTCHES: usize = 60;
 fn scroll(window: &mut Window, list: &str, to: &str, cx: &mut App) -> Result<(), StepError> {
     let mut last = None;
     for _ in 0..SCROLL_NOTCHES {
-        window.render_frame(cx);
+        draw_for_driver(window, cx, Window::render_frame);
         let area = clickable(window, list)?.bounds();
         let target = matching(window, to);
         let Some(target) = target.first() else {
@@ -408,7 +408,7 @@ fn scroll(window: &mut Window, list: &str, to: &str, cx: &mut App) -> Result<(),
             cx,
         );
     }
-    window.render_frame(cx);
+    draw_for_driver(window, cx, Window::render_frame);
     if matching(window, to).is_empty() {
         return Err(StepError::NotDrawn(to.into()));
     }
@@ -426,7 +426,7 @@ const LINES_PER_NOTCH: f32 = 3.;
 fn wheel(window: &mut Window, id: &str, notches: i32, cx: &mut App) -> Result<(), StepError> {
     let step = LINES_PER_NOTCH * notches.signum() as f32;
     for _ in 0..notches.unsigned_abs() {
-        window.render_frame(cx);
+        draw_for_driver(window, cx, Window::render_frame);
         let at = clickable(window, id)?.bounds().center();
         window.dispatch_event(
             PlatformInput::Scroll(ScrollEvent {
@@ -439,7 +439,7 @@ fn wheel(window: &mut Window, id: &str, notches: i32, cx: &mut App) -> Result<()
             cx,
         );
     }
-    window.render_frame(cx);
+    draw_for_driver(window, cx, Window::render_frame);
     Ok(())
 }
 
@@ -457,12 +457,12 @@ pub fn perform(
             if let Some(id) = into {
                 click(window, id, cx)?;
             }
-            window.input(text, cx);
+            draw_for_driver(window, cx, |window, cx| window.input(text, cx));
         }
         WindowStep::Press(key) => {
             gpui_kit::Keystroke::parse_with_os(key, cx.platform_info().os)
                 .map_err(|e| StepError::BadKey(key.clone(), e.to_string()))?;
-            window.press(key, cx);
+            draw_for_driver(window, cx, |window, cx| window.press(key, cx));
         }
         WindowStep::Scroll { list, to } => scroll(window, list, to, cx)?,
         WindowStep::Wheel { id, notches } => wheel(window, id, *notches, cx)?,
@@ -473,7 +473,7 @@ pub fn perform(
         WindowStep::Paste { id, item } => {
             click(window, id, cx)?;
             cx.write_to_clipboard(item.clone());
-            window.press("ctrl-v", cx);
+            draw_for_driver(window, cx, |window, cx| window.press("ctrl-v", cx));
         }
     }
     Ok(())
@@ -489,6 +489,29 @@ fn action(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), StepError> {
+    for (prefix, release, held) in [
+        ("key-down:", false, false),
+        ("key-repeat:", false, true),
+        ("key-up:", true, false),
+    ] {
+        if let Some(key) = name.strip_prefix(prefix) {
+            let keystroke = gpui_kit::Keystroke::parse_with_os(key, cx.platform_info().os)
+                .map_err(|error| StepError::BadKey(key.into(), error.to_string()))?;
+            let event = if release {
+                PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke })
+            } else {
+                PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke,
+                    is_held: held,
+                    prefer_character_input: false,
+                })
+            };
+            draw_for_driver(window, cx, |window, cx| {
+                window.dispatch_event(event, cx);
+            });
+            return Ok(());
+        }
+    }
     if let Some(link) = name.strip_prefix("open-link:") {
         shell.update(cx, |s, cx| s.open_link(link, window, cx));
         return Ok(());
@@ -508,8 +531,8 @@ fn action(
         // and shown through the same host as in the person's session. `window:close` is the close
         // button.
         "tray:show" => shell.update(cx, |s, cx| s.show_window(cx)),
-        "tray:quit" => shell.update(cx, |s, cx| s.quit(cx)),
-        "window:close" => shell.update(cx, |s, cx| s.on_close_requested(cx)),
+        "tray:quit" => crate::commands::dispatch(crate::commands::Id::Quit, window, cx),
+        "window:close" => crate::commands::dispatch(crate::commands::Id::Close, window, cx),
         // The OS window is resized by the automation channel itself, outside any update
         // (`pipe`); in process there is no OS window to resize.
         _ if resize_target(name).is_some() => return Err(StepError::Unsupported(name.into())),

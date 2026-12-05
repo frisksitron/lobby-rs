@@ -30,6 +30,15 @@ const H2_PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// development: every Lobby on the internet is HTTPS behind Caddy, which speaks HTTP/2.
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Installs `ring` as rustls's process-wide crypto provider for reqwest (`rustls-no-provider`)
+/// and tokio-tungstenite. Idempotent: a second call sees the existing provider and does nothing.
+pub(crate) fn ensure_tls_provider() {
+    // ring is the repo's one rustls provider (aws-lc is forbidden by check-deps).
+    #[allow(deprecated)]
+    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("could not initialize the HTTP client: {0}")]
 pub struct BuildError(#[source] reqwest::Error);
@@ -56,8 +65,9 @@ impl Client {
         store: Arc<dyn TokenStore>,
         policy: HttpPolicy,
     ) -> Result<Client, BuildError> {
+        ensure_tls_provider();
         let http = reqwest::Client::builder()
-            .use_rustls_tls()
+            .tls_backend_rustls()
             .connect_timeout(CONNECT_TIMEOUT)
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .http2_keep_alive_interval(H2_PING_INTERVAL)

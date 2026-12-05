@@ -508,7 +508,7 @@ fn decode(path: &Path, variant: Variant) -> Result<DecodedImage, MediaCacheError
     img.apply_orientation(orientation);
     let (width, height) = (img.width(), img.height());
     let mut bgra = img.into_rgba8().into_raw();
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     Ok(DecodedImage {

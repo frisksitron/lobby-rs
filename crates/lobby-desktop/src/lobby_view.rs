@@ -1,25 +1,18 @@
-//! The Lobby view: the title bar (the Lobby, tinted while the connection is not calm, and the
-//! Notification Center), the feed plus the composer, and the right sidebar (one list of sections,
-//! with the Voice controls pinned at its foot). The Screen Share on screen, another Member's or
-//! one's own, has its viewer above the feed. What goes wrong is a notification (a toast plus a
-//! Center entry), never a line that moves the content. The connection says itself by the bar's
-//! tint and a live Center entry, with a toast only where the person must act.
-//!
-//! Below [`NARROW_BELOW`] the sidebar folds behind a title-bar button and Voice's controls dock in
-//! a strip above the composer. The view observes the `SessionEntity` and forwards intents; the
-//! [`ComposerView`] and the [`MemberSidebar`] own their own state and report up by events.
+mod body;
 mod chrome;
+mod commands;
 mod composer;
 mod decisions;
 mod feed_placeholder;
 mod feed_view;
 mod ink;
 mod member_list;
+mod members;
 mod notifications;
 mod overlay;
 mod own_card;
+pub mod place;
 mod share;
-mod sidebar;
 mod toasts;
 mod voice;
 
@@ -28,9 +21,8 @@ use std::{rc::Rc, time::Duration};
 use gpui_kit::{
     AnyElement, AnyView, AppContext as _, ClipboardItem, Context, DragMoveEvent, Entity,
     EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent,
-    ParentElement as _, Render, SharedString, StyleRefinement, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, actions, base::GlobalState, canvas, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _,
+    ParentElement, Render, SharedString, StyleRefinement, Styled, Subscription, Task,
+    TestSupportExt as _, Window, base::GlobalState, canvas, div, prelude::FluentBuilder as _,
 };
 use lobby_client::{Intent, Issue, IssueKind, LobbyState, Phase, UiEffect, local_time};
 use lobby_protocol::{AccessRequestId, Attachment, MessageId, UnixMs};
@@ -41,12 +33,14 @@ pub use composer::{ComposerEvent, ComposerView, RESTORE_AFTER_PAUSE};
 pub(crate) use feed_placeholder::feed_placeholder;
 pub use feed_view::FeedView;
 pub use member_list::{MemberGroups, OpenPanel, member_groups, sharers};
-pub use share::{ESC_HINT_FOR, Esc, Picker, Shown, Viewing};
-pub use sidebar::{
-    FOLDED_SHEET_W, MAIN_MIN, MemberSidebar, NARROW_BELOW, SHEET_INSET, SIDEBAR_MAX, SIDEBAR_MIN,
-    SIDEBAR_SLIM_W, SIDEBAR_STEP, SIDEBAR_W, SidebarEvent, SidebarLayout, unfolded_sheet,
+pub use members::{MemberList, MembersEvent, MembersPlace, unfolded_sheet};
+pub(crate) use place::page_corner;
+pub use place::{
+    FOLDED_SHEET_W, MAIN_MIN, MembersAt, NARROW_BELOW, SIDE_ID, SIDEBAR_MAX, SIDEBAR_MIN,
+    SIDEBAR_SLIM_W, SIDEBAR_STEP, SIDEBAR_W,
 };
-pub use toasts::toast_right_margin;
+pub use share::{ESC_HINT_FOR, Esc, Picker, Shown, Viewing};
+pub use toasts::toast_margin;
 pub(crate) use toasts::{connection_toast, issue_toast};
 pub use voice::VoiceDevices;
 
@@ -56,9 +50,9 @@ use crate::{
     components::attachment_dialog::dialog_width,
     components::{
         ActionContext, AppTitleBar, AttachmentDialog, Callback, CardAction, ConnectionNotice,
-        LobbySwitcher, MediaImages, MessageChange, SwitcherCurrent, SwitcherPick, TITLE_BAR_HEIGHT,
-        TypingLine, VoiceBarActions, VoiceBarModel, VoiceStatsDialog, busy_screen,
-        connection_notice, voice_bar_model,
+        ContentColumn, LobbySwitcher, MediaImages, MessageChange, SwitcherCurrent, SwitcherPick,
+        TITLE_BAR_HEIGHT, TypingLine, VoiceBarActions, VoiceBarModel, VoiceStatsDialog,
+        busy_screen, connection_notice, voice_bar_model,
     },
     issues::IssueCenter,
     lobbies::Lobbies,
@@ -81,11 +75,7 @@ fn forward<V: 'static, A: 'static>(
 /// on Join Voice, which stood in the same place.
 pub const SHARE_SETTLE: Duration = Duration::from_millis(500);
 
-actions!(lobby, [WidenSidebar, NarrowSidebar]);
-
 const COPIED_FOR: Duration = Duration::from_millis(1500);
-/// The air between the title bar and the tops of the share and the member sheet.
-pub const BODY_TOP: f32 = 4.;
 /// The window height, in design pixels, below which the empty feed is one line: the icon, title
 /// and description no longer fit between the title bar and the composer.
 const EMPTY_STATE_MIN_H: f32 = 300.;
@@ -101,7 +91,7 @@ pub enum LobbyViewEvent {
 }
 
 fn voice_active(state: &LobbyState) -> bool {
-    matches!(voice_bar_model(state), VoiceBarModel::InVoice { .. })
+    matches!(voice_bar_model(state), VoiceBarModel::InVoice(_))
 }
 
 fn saved_or_live_name(
@@ -130,7 +120,9 @@ pub struct LobbyView {
     lobbies: Entity<Lobbies>,
     devices: VoiceDevices,
     pub composer: Entity<ComposerView>,
-    pub sidebar: Entity<MemberSidebar>,
+    pub members: Entity<MemberList>,
+    /// The docked member sidebar and its drag handle, drawn cached.
+    sidebar: Entity<body::Sidebar>,
     pub feed: Entity<FeedView>,
     /// The decoded attachment images: one owner, which frees their atlas tiles.
     pub images: Entity<MediaImages>,
@@ -147,8 +139,8 @@ pub struct LobbyView {
     /// A page that takes the place of the body under the title bar (Settings). The feed and the
     /// composer stay as they were.
     page: Option<AnyView>,
-    /// Join, Leave, Mute and Share, for the sidebar's controls and the folded strip alike.
-    voice: VoiceBarActions,
+    /// Where a drag took the sidebar's right edge while it goes on.
+    grab: Option<body::Grab>,
     last_connected: Option<SharedString>,
     was_connected: bool,
     reconnects: u32,
@@ -222,21 +214,33 @@ impl LobbyView {
         });
         composer.update(cx, |c, cx| c.focus(window, cx));
         let voice = VoiceBarActions {
-            join: Rc::new(cx.listener(|this, _, window, cx| this.join_voice(window, cx))),
-            leave: Rc::new(cx.listener(|this, _, window, cx| this.leave_voice(window, cx))),
-            mute: Rc::new(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
-            deafen: Rc::new(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))),
-            share: Rc::new(cx.listener(|this, _, window, cx| this.open_picker(window, cx))),
-            stop_share: Rc::new(cx.listener(|this, _, window, cx| this.stop_share(window, cx))),
+            join: Rc::new(
+                cx.listener(|this, _, w, cx| this.command(crate::commands::Id::VoiceJoin, w, cx)),
+            ),
+            leave: Rc::new(
+                cx.listener(|this, _, w, cx| this.command(crate::commands::Id::VoiceLeave, w, cx)),
+            ),
+            mute: Rc::new(
+                cx.listener(|this, _, w, cx| this.command(crate::commands::Id::VoiceMute, w, cx)),
+            ),
+            deafen: Rc::new(
+                cx.listener(|this, _, w, cx| this.command(crate::commands::Id::VoiceDeafen, w, cx)),
+            ),
+            share: Rc::new(
+                cx.listener(|this, _, w, cx| this.command(crate::commands::Id::ShareStart, w, cx)),
+            ),
+            stop_share: Rc::new(
+                cx.listener(|this, _, w, cx| this.command(crate::commands::Id::ShareStop, w, cx)),
+            ),
         };
-        let sidebar = cx.new(|cx| {
-            MemberSidebar::new(
-                session.clone(),
-                lobbies.clone(),
-                images.clone(),
-                voice.clone(),
-                cx,
-            )
+        let members = cx
+            .new(|cx| MemberList::new(session.clone(), lobbies.clone(), images.clone(), voice, cx));
+        let lobby = cx.weak_entity();
+        let sidebar = cx.new(|_| {
+            body::Sidebar::new(body::Hands {
+                lobby,
+                members: members.clone(),
+            })
         });
         let mut subscriptions = vec![
             cx.observe_in(&session, window, |this, _, window, cx| {
@@ -254,7 +258,7 @@ impl LobbyView {
             cx.observe(&lobbies, |_, _, cx| cx.notify()),
             // The bell's "Send again" and the members button follow these two.
             cx.observe(&composer, |_, _, cx| cx.notify()),
-            cx.observe(&sidebar, |_, _, cx| cx.notify()),
+            cx.observe(&members, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &session,
                 window,
@@ -275,21 +279,27 @@ impl LobbyView {
                 },
             ),
             cx.subscribe_in(
-                &sidebar,
+                &members,
                 window,
-                |this, _, ev: &SidebarEvent, window, cx| match ev {
-                    SidebarEvent::Watch(sharer) => {
-                        // A folded sheet would cover the picture it was just asked for.
-                        this.sidebar
-                            .update(cx, |s, cx| s.set_open(false, window, cx));
+                |this, _, ev: &MembersEvent, window, cx| match ev {
+                    MembersEvent::Watch(sharer) => {
+                        // An unfolded sheet would cover the picture it was just asked for.
+                        this.members
+                            .update(cx, |m, cx| m.set_open(false, window, cx));
                         this.show(sharer.clone(), window, cx)
                     }
-                    SidebarEvent::StopWatching => this.close_viewer(window, cx),
-                    SidebarEvent::VoiceStats => this.open_voice_stats(window, cx),
-                    SidebarEvent::SignOut => this.sign_out(cx),
-                    SidebarEvent::Notify(issue) => this.notify(issue.clone(), window, cx),
-                    SidebarEvent::Folded | SidebarEvent::CardClosed => {
-                        this.focus_composer(window, cx)
+                    MembersEvent::StopWatching => {
+                        this.command(crate::commands::Id::Unwatch, window, cx)
+                    }
+                    MembersEvent::VoiceStats => {
+                        this.command(crate::commands::Id::VoiceStats, window, cx)
+                    }
+                    MembersEvent::SignOut => this.sign_out(cx),
+                    MembersEvent::Dnd => this.command(crate::commands::Id::Dnd, window, cx),
+                    MembersEvent::Notify(issue) => this.notify(issue.clone(), window, cx),
+                    MembersEvent::Folded | MembersEvent::CardClosed => {
+                        this.focus_composer(window, cx);
+                        cx.notify();
                     }
                 },
             ),
@@ -301,6 +311,7 @@ impl LobbyView {
             lobbies,
             devices,
             composer,
+            members,
             sidebar,
             feed,
             images,
@@ -312,7 +323,7 @@ impl LobbyView {
             fullscreen_focus: cx.focus_handle(),
             picker: None,
             page: None,
-            voice,
+            grab: None,
             last_connected: None,
             was_connected: false,
             reconnects: 0,
@@ -463,19 +474,20 @@ impl LobbyView {
         cx.notify();
     }
 
-    /// A frame when the nearest of the Join and unmute cooldowns ends, so the control wakes up on
-    /// its own; then the next one, if the other is still running.
     fn arm_waits(&mut self, waits: [Option<std::time::Instant>; 2], cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let next = waits.into_iter().flatten().filter(|at| *at > now).min();
+        let next = waits
+            .into_iter()
+            .chain([self.share_settle_until()])
+            .flatten()
+            .filter(|at| *at > now)
+            .min();
         self.waits_timer = next.map(|at| {
             let timer = cx.background_executor().timer(at - now);
             cx.spawn(async move |this, cx| {
                 timer.await;
                 let _ = this.update(cx, |v, cx| {
                     v.arm_waits(waits, cx);
-                    // The sidebar's Voice controls show the waits too, and are drawn cached.
-                    v.sidebar.update(cx, |_, cx| cx.notify());
                     cx.notify();
                 });
             })
@@ -491,7 +503,7 @@ impl LobbyView {
 
     pub fn set_page(&mut self, page: Option<AnyView>, cx: &mut Context<Self>) {
         if page.is_some() {
-            self.sidebar.update(cx, |s, cx| s.close_card(cx));
+            self.members.update(cx, |m, cx| m.close_card(cx));
         }
         self.page = page;
         cx.notify();
@@ -552,7 +564,7 @@ impl LobbyView {
                         window.push_notification(toast, cx);
                     }
                 }
-                // The sidebar closes the Member panel the owner acted from.
+                // The member list closes the Member Card the owner acted from.
                 UiEffect::OwnerActed { .. } => {}
                 UiEffect::NeedsAuth(_) | UiEffect::PersistLobby(_) | UiEffect::Left => {}
                 // The own Member Card follows its own answers.
@@ -682,9 +694,13 @@ impl LobbyView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(cx.theme().background)
-            .child(AppTitleBar::new().left(LobbySwitcher::still(self.bar_lobby.clone())))
-            .child(busy_screen(id, label, cx));
+            .bg(crate::ui::window_chrome(cx))
+            .child(
+                AppTitleBar::new()
+                    .chrome()
+                    .left(LobbySwitcher::still(self.bar_lobby.clone())),
+            )
+            .child(crate::ui::full_page(busy_screen(id, label, cx), cx));
         crate::scale::round_to_window(screen, window, cx).into_any_element()
     }
 
@@ -696,15 +712,7 @@ impl LobbyView {
             .flatten();
         // A Lobby not reached since it was opened, after its first try: the feed says so calmly
         // instead of a skeleton that never resolves.
-        let before_ready = state.me.is_none();
-        let unreached = (before_ready && !matches!(state.phase, Phase::Connecting { attempt: 0 }))
-            .then(|| self.connection_notice(cx))
-            .flatten()
-            .map(|notice| {
-                let color = origin
-                    .map_or_else(|| cx.theme().primary, |o| self.lobbies.read(cx).color_of(o));
-                (color, notice)
-            });
+        let unreached = self.unreached(state, cx);
         let copied = self
             .copied_until
             .is_some_and(|u| u > cx.background_executor().now());
@@ -723,40 +731,43 @@ impl LobbyView {
         )
     }
 
-    /// The feed's area: whatever the feed holds stays in it, never over the viewer.
+    fn unreached(
+        &self,
+        state: &LobbyState,
+        cx: &gpui_kit::App,
+    ) -> Option<(gpui_kit::Hsla, ConnectionNotice)> {
+        if state.me.is_some() || matches!(state.phase, Phase::Connecting { attempt: 0 }) {
+            return None;
+        }
+        let notice = self.connection_notice(cx)?;
+        let color = self.session.read(cx).origin().map_or_else(
+            || cx.theme().primary,
+            |origin| self.lobbies.read(cx).color_of(origin),
+        );
+        Some((color, notice))
+    }
+
+    /// The feed's area: whatever the feed holds stays in it, never over what stands beside it.
     fn feed_area(
         &self,
         feed: AnyElement,
         typing: Option<SharedString>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let background = cx.theme().background;
+        column: ContentColumn,
+    ) -> impl IntoElement + Styled + ParentElement + use<> {
         div()
             .id("feed")
             .debug_selector(|| "feed".into())
             .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(feed)
-            // Who is typing floats over the foot, of the rows or of an empty feed, so nothing
-            // moves. Here, outside the cached feed, its dots render this view and not the rows.
-            .child(TypingLine::new(typing))
-            // A soft edge where the feed meets the viewer or the title bar, instead of a hard cut
-            // through a line of text.
             .child(
                 div()
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(u(12.))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(background, 0.),
-                        linear_color_stop(background.opacity(0.), 1.),
-                    )),
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(div().size_full().child(feed)),
             )
+            // Who is typing floats over the foot, of the rows or of an empty feed, so nothing
+            // moves. Here, outside the cached feed, its dots render this view and not the rows.
+            .child(TypingLine::new(typing, column))
             // The kit's text selection starts from a press anywhere in the window. Only the chat
             // has text to select, and when Windows moves or resizes the window the mouse-up never
             // reaches the app, so a selection started on the frame would follow the pointer.
@@ -775,7 +786,6 @@ impl LobbyView {
                 .inset_0(),
             )
             .test_support()
-            .into_any_element()
     }
 }
 
@@ -786,14 +796,17 @@ impl Render for LobbyView {
         self.paint_overlay(cx);
         let (width, height) = design_viewport(window);
         let scale = window_scale(window);
-        let layout = self.sidebar.read(cx).layout(window, cx);
-        let folded = layout.docked().is_none();
-        let main_w = width - layout.taken();
-        // Toasts sit in the main column, never over the member panel.
-        let toast_right = toast_right_margin(layout, scale);
-        if cx.theme().notification.margins.right != toast_right {
+        let placed = self.placed(window, cx);
+        // Toasts stand in the feed's top right corner, never over what stands beside it.
+        let (top, right) = (
+            toast_margin(placed.toasts.top, scale),
+            toast_margin(placed.toasts.right, scale),
+        );
+        let margins = &cx.theme().notification.margins;
+        if margins.top != top || margins.right != right {
             cx.defer(move |cx| {
-                Theme::global_mut(cx).notification.margins.right = toast_right;
+                let margins = &mut Theme::global_mut(cx).notification.margins;
+                (margins.top, margins.right) = (top, right);
                 cx.refresh_windows();
             });
         }
@@ -801,8 +814,53 @@ impl Render for LobbyView {
         let Some(state) = session.state() else {
             return self.closing(session.signing_out, window, cx);
         };
-        let title_bar = self.title_bar(state, layout, window, cx);
-        let strip = folded.then(|| self.voice_strip(state, cx));
+        let before_ready = state.me.is_none();
+        let sheet_open = placed.members == MembersAt::Sheet
+            && !self.viewing.is_fullscreen()
+            && self.members.read(cx).is_open();
+        use crate::components::voice_bar::{Waits, voice_face};
+        let ready = state
+            .me
+            .as_ref()
+            .is_some_and(|me| state.members.contains_key(me));
+        let model = voice_bar_model(state);
+        let now = cx.background_executor().now();
+        let waits = Waits {
+            share: self.share_settle_until().is_some_and(|until| now < until),
+            ..Waits::of(state, now)
+        };
+        let list_voice = voice_face(&model, waits, ready);
+        let title_bar = self.title_bar(state, &placed, window, cx);
+        let lobby = div()
+            .id("lobby")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(crate::ui::window_chrome(cx))
+            .child(title_bar);
+        let standalone = self
+            .page
+            .clone()
+            .map(IntoElement::into_any_element)
+            .or_else(|| {
+                before_ready.then(|| {
+                    if let Some((color, notice)) = self.unreached(state, cx) {
+                        feed_placeholder::unreached_lobby(
+                            &self.lobby_name(cx),
+                            color,
+                            &notice,
+                            cx.weak_entity(),
+                        )
+                    } else {
+                        feed_placeholder::loading_rows(cx)
+                    }
+                })
+            });
+        if let Some(page) = standalone {
+            let screen = lobby.child(crate::ui::full_page(page, cx));
+            return crate::scale::round_to_window(screen, window, cx).into_any_element();
+        }
         let placeholder = self
             .feed
             .read(cx)
@@ -816,84 +874,58 @@ impl Render for LobbyView {
             .read(cx)
             .typing_line(now)
             .map(SharedString::from);
-        let feed = match placeholder {
-            Some(placeholder) => placeholder,
-            None => {
-                self.feed.update(cx, |f, _| f.column_w = main_w);
-                AnyView::from(self.feed.clone())
-                    .cached(StyleRefinement::default().size_full())
-                    .into_any_element()
-            }
-        };
-        let main_h = height - TITLE_BAR_HEIGHT;
-        let column_h = main_h - BODY_TOP - SHEET_INSET;
-        let viewer = self.viewer_panel(main_w, column_h, folded, scale, cx);
         // Fullscreen covers the body's padding too.
-        let fullscreen = self.fullscreen_overlay(width, main_h, scale, cx);
-        let main = div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .children(viewer)
-            .child(self.feed_area(feed, typing, cx))
-            .children(strip)
-            .child(div().px_4().pt_2().child(self.composer.clone()));
-        // One padding for both columns: the share's top lines up with the member sheet's, and the
-        // composer's bottom with the sheet's.
+        let fullscreen = self.fullscreen_overlay(width, height - TITLE_BAR_HEIGHT, scale, cx);
+        self.place_member_list(&placed, list_voice, cx);
+        let mut parts = body::Parts {
+            placeholder,
+            typing,
+            scale,
+        };
+        let members_over = (!placed.members.on_screen()).then(|| {
+            AnyView::from(self.members.clone())
+                .cached(StyleRefinement::default().absolute().inset_0())
+        });
         let body = div()
-            .id("lobby-body")
             .relative()
             .flex_1()
             .min_h_0()
             .flex()
-            .flex_row()
-            .pt(u(BODY_TOP))
-            .pb(u(SHEET_INSET))
-            .child(main)
-            .on_drag_move(cx.listener(
-                |this, e: &DragMoveEvent<sidebar::SidebarDrag>, window, cx| {
-                    let from_right = f32::from(e.bounds.right() - e.event.position.x);
-                    this.sidebar
-                        .update(cx, |s, cx| s.drag(from_right, window, cx));
-                },
-            ))
-            .child(MemberSidebar::cached(&self.sidebar, window, cx))
+            .pl(u(placed.insets.left))
+            .pr(u(placed.insets.right))
+            .pt(u(placed.insets.top))
+            .pb(u(placed.insets.bottom))
+            .when(fullscreen.is_none(), |body| {
+                let insets = placed.insets;
+                body.children(crate::ui::chrome_gutters(
+                    insets.left,
+                    insets.top,
+                    insets.right,
+                    insets.bottom,
+                ))
+            });
+        let body = self
+            .body_content(body, &placed, &mut parts, cx)
+            .id("lobby-body")
+            .children(members_over)
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<body::SidebarDrag>, window, cx| {
+                    this.drag_sidebar(e.event.position, window, cx);
+                }),
+            )
             .children(fullscreen);
-        let sheet_open = layout == SidebarLayout::Sheet
-            && self.page.is_none()
-            && !self.viewing.is_fullscreen()
-            && self.sidebar.read(cx).is_open();
-        let card_open = self.page.is_none() && self.sidebar.read(cx).member_panel.is_some();
-        let lobby = div()
-            .id("lobby")
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(cx.theme().background)
-            .on_action(cx.listener(|this, _: &WidenSidebar, window, cx| {
-                this.sidebar
-                    .update(cx, |s, cx| s.step(SIDEBAR_STEP, window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &NarrowSidebar, window, cx| {
-                this.sidebar
-                    .update(cx, |s, cx| s.step(-SIDEBAR_STEP, window, cx));
-            }))
+        let card_open = self.members.read(cx).member_panel.is_some();
+        let lobby = lobby
             // Escape reaches the open card or sheet wherever the keyboard is.
             .when(sheet_open || card_open, |d| {
                 d.capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
-                        this.sidebar.update(cx, |s, cx| s.escape(window, cx));
+                        this.members.update(cx, |m, cx| m.escape(window, cx));
                         cx.stop_propagation();
                     }
                 }))
             })
-            .child(title_bar)
-            .child(match &self.page {
-                Some(page) => page.clone().into_any_element(),
-                None => body.into_any_element(),
-            });
+            .child(body);
         crate::scale::round_to_window(lobby, window, cx).into_any_element()
     }
 }

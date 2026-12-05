@@ -86,7 +86,7 @@ async fn requests_with_an_origin_header_get_403() {
     req.headers_mut()
         .insert("Origin", HeaderValue::from_static("https://evil.example"));
     match tokio_tungstenite::connect_async(req).await {
-        Err(tungstenite::Error::Http(res)) => assert_eq!(res.status(), 403),
+        Err(tokio_tungstenite::tungstenite::Error::Http(res)) => assert_eq!(res.status(), 403),
         other => panic!("upgrade with Origin must be refused, got {other:?}"),
     }
     assert!(env.shutdown().await.is_clean());

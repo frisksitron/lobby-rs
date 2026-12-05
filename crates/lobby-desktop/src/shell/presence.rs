@@ -76,7 +76,11 @@ impl Shell {
     fn on_host_event(&mut self, event: HostEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             HostEvent::Show => self.show_window(cx),
-            HostEvent::Quit => self.quit(cx),
+            HostEvent::Quit => self.command(
+                crate::commands::Call::new(crate::commands::Id::Quit, crate::commands::Args::None),
+                window,
+                cx,
+            ),
             HostEvent::QuitForSetup => {
                 crate::updates::AppUpdates::keep_update_staged(cx);
                 self.quit(cx);

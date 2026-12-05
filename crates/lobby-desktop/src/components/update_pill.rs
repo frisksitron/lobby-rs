@@ -2,10 +2,8 @@
 //! becomes the primary Restart to update; failed, it offers another try. There is no close
 //! button: it goes away once the app runs the update.
 
-use std::rc::Rc;
-
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, assets::IconName,
     div, prelude::FluentBuilder as _, relative,
 };
@@ -24,23 +22,30 @@ const RETRY_ICON_W: f32 = 24.;
 pub struct UpdatePill {
     status: UpdateStatus,
     wide: bool,
-    on_restart: Rc<dyn Fn(&mut App)>,
-    on_retry: Rc<dyn Fn(&mut App)>,
+    icon_only: bool,
+    on_restart: super::Callback<()>,
+    on_retry: super::Callback<()>,
 }
 
 impl UpdatePill {
     pub fn new(
         status: UpdateStatus,
         wide: bool,
-        on_restart: Rc<dyn Fn(&mut App)>,
-        on_retry: Rc<dyn Fn(&mut App)>,
+        on_restart: super::Callback<()>,
+        on_retry: super::Callback<()>,
     ) -> Self {
         Self {
             status,
             wide,
+            icon_only: false,
             on_restart,
             on_retry,
         }
+    }
+
+    pub(crate) fn icon_only(mut self, icon_only: bool) -> Self {
+        self.icon_only = icon_only;
+        self
     }
 }
 
@@ -68,8 +73,14 @@ impl RenderOnce for UpdatePill {
                     .relative()
                     .overflow_hidden()
                     .h(u(BAR_CONTROL_H))
-                    .px_2()
-                    .rounded(theme.radius)
+                    .role(Role::ProgressIndicator)
+                    .aria_label(tip.clone())
+                    .when_else(
+                        self.icon_only,
+                        |el| el.w(u(BAR_CONTROL_H)).justify_center(),
+                        |el| el.px_2(),
+                    )
+                    .rounded(u(crate::scale::CONTROL_RADIUS))
                     .bg(theme.secondary)
                     .flex()
                     .items_center()
@@ -87,14 +98,18 @@ impl RenderOnce for UpdatePill {
                             .bg(theme.foreground.opacity(0.08)),
                     )
                     .child(Icon::new(IconName::ArrowDown).size(u(ICON_SM)))
-                    .when(self.wide, |el| el.child(copy::UPDATING_LABEL))
-                    .child(
-                        div()
-                            .w(u(PERCENT_W))
-                            .text_right()
-                            .text_color(theme.foreground)
-                            .child(format!("{:.0}%", (done * 100.).floor())),
-                    )
+                    .when(self.wide && !self.icon_only, |el| {
+                        el.child(copy::UPDATING_LABEL)
+                    })
+                    .when(!self.icon_only, |el| {
+                        el.child(
+                            div()
+                                .w(u(PERCENT_W))
+                                .text_right()
+                                .text_color(theme.foreground)
+                                .child(format!("{:.0}%", (done * 100.).floor())),
+                        )
+                    })
                     .test_support()
                     .into_any_element()
             }
@@ -107,11 +122,17 @@ impl RenderOnce for UpdatePill {
                 };
                 let button = ui::Button::new("update-restart")
                     .debug_selector(|| "update-restart".into())
-                    .variant(ui::Variant::Primary)
-                    .size(ui::Size::Word)
-                    .label(label)
+                    .variant(ui::Variant::Main)
+                    .size(ui::Size::Bar)
+                    .on_chrome()
+                    .accessibility_label(copy::UPDATE_RESTART)
+                    .when_else(
+                        self.icon_only,
+                        |b| b.icon(IconName::RotateCw),
+                        |b| b.label(label),
+                    )
                     .tooltip(copy::update_ready(&version.to_string()))
-                    .on_click(move |_, _, cx| on_restart(cx));
+                    .on_click(move |_, window, cx| on_restart((), window, cx));
                 BarButton::slot(button, None).into_any_element()
             }
             UpdateStatus::Failed { version, .. } => {
@@ -120,15 +141,16 @@ impl RenderOnce for UpdatePill {
                     .debug_selector(|| "update-retry".into())
                     .size(ui::Size::Bar)
                     .icon(IconName::CircleAlert)
+                    .accessibility_label(copy::UPDATE_FAILED)
                     .map(|b| {
-                        if self.wide {
+                        if self.wide && !self.icon_only {
                             b.label(copy::UPDATE_FAILED)
                         } else {
                             b.w(u(RETRY_ICON_W))
                         }
                     })
                     .tooltip(copy::update_failed(&version.to_string()))
-                    .on_click(move |_, _, cx| on_retry(cx));
+                    .on_click(move |_, window, cx| on_retry((), window, cx));
                 BarButton::slot(button, None).into_any_element()
             }
         }

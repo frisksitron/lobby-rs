@@ -20,7 +20,7 @@ use crate::{
     db::{
         self, DbError,
         admission::{self, PendingCounts, WaitState},
-        owner, sessions,
+        sessions, settings,
         users::{self, Profile},
     },
     limits::{CodeSend, Recipient},
@@ -300,7 +300,7 @@ impl Domain {
                     Standing::CreateLobby => {
                         name_free(&mut tx, &username, &email).await?;
                         let profile = users::insert(&mut tx, &username, &email, now).await?;
-                        owner::set_first(&mut tx, &profile.id, now).await?;
+                        settings::set_first_owner(&mut tx, &profile.id, now).await?;
                         let session =
                             sessions::create(&mut tx, &profile.id, &minted.pair(), now).await?;
                         tx.commit().await?;

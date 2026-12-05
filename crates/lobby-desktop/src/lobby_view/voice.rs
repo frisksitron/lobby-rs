@@ -1,25 +1,19 @@
-//! Voice from the Lobby view: which devices a call uses, join, leave, mute and deafen, the Voice
-//! stats dialog, and the strip that docks above the composer when the sidebar is folded.
+//! Voice from the Lobby view: which devices a call uses, join, leave, mute and deafen, and the
+//! Voice stats dialog.
 
 use std::sync::Arc;
 
-use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{AppContext as _, Context, ParentElement as _, Window};
 use lobby_client::{
-    DeviceSource, DspControl, FakeDevices, Intent, IssueKind, LobbyState, MediaConfig, MicLevel,
+    DeviceSource, DspControl, FakeDevices, Intent, IssueKind, MediaConfig, MicLevel,
     MonitorControl, Settings, SystemDevices,
 };
 
-use super::{LobbyView, forward};
-use crate::components::{
-    TilePress, VoiceFace, VoiceStatsDialog, VoiceStrip, Waits, card_surface, pictures,
-    stats_dialog_width, voice_bar_model,
-};
+use super::LobbyView;
+use crate::components::{VoiceStatsDialog, stats_dialog_width};
 use crate::kit::{WindowExt as _, dialog};
-use crate::scale::{design_viewport, device, u};
+use crate::scale::{design_viewport, device};
 use crate::voice_shared::VoiceShared;
-
-/// The air between the feed and the folded window's Voice bar.
-const STRIP_TOP: f32 = 4.;
 
 /// Which devices Voice uses: the ones Settings chose on this computer, or `LOBBY_FAKE_MEDIA=1`'s
 /// tone, no speakers and a fixed list of pretend devices.
@@ -152,38 +146,5 @@ impl LobbyView {
             window.close_dialog(cx);
             cx.notify();
         }
-    }
-
-    /// Folded, Voice's controls dock above the composer beside the faces of who is in it, in the
-    /// order of the member sheet's Voice box. A sharer's face watches them as their tile does, and
-    /// a right-click on any face opens that Member's card.
-    pub(super) fn voice_strip(&self, state: &LobbyState, cx: &Context<Self>) -> gpui_kit::Div {
-        let sidebar = self.sidebar.read(cx);
-        let groups = sidebar.groups(state);
-        let surface = card_surface(cx);
-        let press = forward(cx, |v: &mut Self, press, window, cx| match press {
-            TilePress::Show(sharer) => v.show(sharer, window, cx),
-            TilePress::Stop => v.close_viewer(window, cx),
-        });
-        let card = forward(cx, |v: &mut Self, (user, at), window, cx| {
-            v.sidebar
-                .update(cx, |s, cx| s.open_member_panel(&user, at, window, cx));
-        });
-        let faces = groups
-            .in_voice
-            .into_iter()
-            .map(|row| {
-                VoiceFace::new(row, groups.known, surface)
-                    .pictures(pictures(self.images.clone()))
-                    .on_press(press.clone())
-                    .on_context(card.clone())
-            })
-            .collect();
-        let now = cx.background_executor().now();
-        div().px_4().pt(u(STRIP_TOP)).child(
-            VoiceStrip::new(voice_bar_model(state), self.voice.clone())
-                .waits(Waits::of(state, now))
-                .faces(faces),
-        )
     }
 }

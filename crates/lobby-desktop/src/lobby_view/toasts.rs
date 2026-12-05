@@ -9,7 +9,7 @@ use gpui_kit::{
 use lobby_client::{Issue, Severity, Source, copy};
 use lobby_protocol::AccessRequest;
 
-use super::{LobbyView, SidebarLayout};
+use super::LobbyView;
 use crate::components::{
     ActionContext, ConnectionNotice, Decide, Detail, Lead, NotificationEntry, action_button,
     notification_icon, row_action,
@@ -30,9 +30,14 @@ pub(super) struct DecisionToast;
 const CONNECTION_TOAST: &str = "connection";
 
 /// A toast's frame. The kit clips its content at the padding, so half the bottom padding is
-/// [`toast_body`]'s: room under a button for its lip and its focus ring.
+/// [`toast_body`]'s: room under a button for its focus ring.
 fn toast() -> Notification {
-    Notification::new().pt_2().pb_1().px_3()
+    const RADIUS: f32 = ui::overlay_radius(ui::BORDER + 12.);
+    Notification::new()
+        .pt_2()
+        .pb_1()
+        .px_3()
+        .rounded(crate::scale::u(RADIUS))
 }
 
 /// The toast of an Issue. Even one with an action (Rejoin, Send again) goes away by itself after
@@ -75,8 +80,8 @@ pub(crate) fn connection_toast(
             let button = action.map(|a| {
                 let lobby = lobby.clone();
                 ui::Button::new(SharedString::from(format!("toast-{}", a.id())))
-                    .variant(ui::Variant::Primary)
-                    .size(ui::Size::Word)
+                    .variant(ui::Variant::Main)
+                    .size(ui::Size::Bar)
                     .label(a.label())
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -118,15 +123,15 @@ pub(crate) fn decision_toast(
                 decide(
                     Decide::Vouch,
                     ui::Button::new(SharedString::from(format!("toast-vouch-{name}")))
-                        .variant(ui::Variant::Primary)
-                        .size(ui::Size::Word)
+                        .variant(ui::Variant::Main)
+                        .size(ui::Size::Bar)
                         .label("Vouch"),
                 ),
                 decide(
                     Decide::Decline,
                     ui::Button::new(SharedString::from(format!("toast-decline-{name}")))
-                        .variant(ui::Variant::Outline)
-                        .size(ui::Size::Word)
+                        .variant(ui::Variant::Other)
+                        .size(ui::Size::Bar)
                         .label("Decline"),
                 ),
             ];
@@ -179,10 +184,10 @@ fn issue_action(
     }))
 }
 
-/// The toasts' right margin in real pixels (the theme's own unit) at `scale`: beside the member
-/// sheet, their right edge on the composer's.
-pub fn toast_right_margin(layout: SidebarLayout, scale: f32) -> gpui_kit::Pixels {
-    gpui_kit::px((layout.taken() + 16.) * scale) // px: theme unit
+/// A margin of the toasts in real pixels (the theme's own unit) at `scale`, for a corner of the
+/// feed that is `from_edge` design pixels from the window's top or right edge.
+pub fn toast_margin(from_edge: f32, scale: f32) -> gpui_kit::Pixels {
+    gpui_kit::px(from_edge * scale) // px: theme unit
 }
 
 /// What leads a toast: a Member for a person, an icon disc for everything else.

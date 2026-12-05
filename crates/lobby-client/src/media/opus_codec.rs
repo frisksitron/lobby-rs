@@ -4,8 +4,8 @@ use super::{FRAME, MediaError, SAMPLE_RATE};
 pub(crate) const MAX_PACKET: usize = 1275;
 /// With DTX on, libopus returns a packet this short for a frame not worth sending.
 pub(crate) const DTX_PACKET: usize = 2;
-/// One decoded 20 ms block with room for stereo; the mono result is its first `FRAME` samples.
-pub(crate) type Pcm = [f32; FRAME * 2];
+/// One decoded 20 ms mono block.
+pub(crate) type Pcm = [f32; FRAME];
 const VOICE_BITRATE: i32 = 128_000;
 /// Studio Mode's mono bitrate: CELT at this rate is close to transparent.
 const STUDIO_BITRATE: i32 = 256_000;
@@ -61,25 +61,13 @@ impl VoiceEncoder {
     }
 }
 
-pub(crate) struct VoiceDecoder {
-    decoder: opus::Decoder,
-    stereo: bool,
-}
+pub(crate) struct VoiceDecoder(opus::Decoder);
 
 impl VoiceDecoder {
-    pub fn mono() -> Result<Self, MediaError> {
-        Self::new(opus::Channels::Mono)
-    }
-
-    pub fn stereo() -> Result<Self, MediaError> {
-        Self::new(opus::Channels::Stereo)
-    }
-
-    fn new(channels: opus::Channels) -> Result<Self, MediaError> {
-        Ok(Self {
-            decoder: opus::Decoder::new(SAMPLE_RATE, channels).map_err(codec)?,
-            stereo: channels == opus::Channels::Stereo,
-        })
+    pub fn new() -> Result<Self, MediaError> {
+        Ok(Self(
+            opus::Decoder::new(SAMPLE_RATE, opus::Channels::Mono).map_err(codec)?,
+        ))
     }
 
     pub fn decode(&mut self, packet: &[u8], out: &mut Pcm) -> bool {
@@ -103,24 +91,12 @@ impl VoiceDecoder {
     }
 
     pub fn reset(&mut self) {
-        let _ = self.decoder.reset_state();
+        let _ = self.0.reset_state();
     }
 
-    /// One 20 ms frame into `out[..FRAME]`, as mono.
+    /// One 20 ms mono frame into `out`.
     fn run(&mut self, packet: &[u8], out: &mut Pcm, fec: bool) -> bool {
-        let channels = if self.stereo { 2 } else { 1 };
-        let decoded = self
-            .decoder
-            .decode_float(packet, &mut out[..FRAME * channels], fec);
-        if !matches!(decoded, Ok(n) if n == FRAME) {
-            return false;
-        }
-        if self.stereo {
-            for i in 0..FRAME {
-                out[i] = (out[2 * i] + out[2 * i + 1]) * 0.5;
-            }
-        }
-        true
+        matches!(self.0.decode_float(packet, out, fec), Ok(n) if n == FRAME)
     }
 }
 

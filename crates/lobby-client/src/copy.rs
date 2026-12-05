@@ -16,7 +16,7 @@ pub const PROTOCOL_MISMATCH: &str = "This app and the Lobby run different versio
 pub const LOBBY_MUST_USE_HTTPS: &str =
     "This Lobby needs https://. Only a Lobby on this computer can use http://.";
 /// What a refused sign in says when the Lobby gave no words of its own.
-pub const SIGN_IN_FAILED: &str = "That didn't sign you in. Try again.";
+const SIGN_IN_FAILED: &str = "That didn't sign you in. Try again.";
 /// Tokens are never kept in memory only, so a missing keychain is an error.
 pub const KEYCHAIN_UNAVAILABLE: &str = "Secure token storage unavailable";
 pub const SESSION_EXPIRED: &str = "Session expired. Sign in again.";
@@ -112,7 +112,7 @@ pub fn new_messages(count: usize) -> String {
 /// Voice ends with the realtime connection and is never rejoined by itself.
 pub const VOICE_DISCONNECTED: &str = "The connection dropped. Rejoin once you're back online.";
 pub const VOICE_TIMED_OUT: &str = "The connection timed out. Try joining again.";
-pub const VOICE_CONNECTION_FAILED: &str = "The connection failed. Try joining again.";
+const VOICE_CONNECTION_FAILED: &str = "The connection failed. Try joining again.";
 /// The server refuses mute and unmute while Voice is still joining.
 pub const VOICE_NOT_ACTIVE: &str = "Not connected yet. Try again in a moment.";
 pub const VOICE_NOT_CONFIRMED: &str = "Mute wasn't confirmed. Try again.";
@@ -144,7 +144,7 @@ pub fn quality_need(quality: Quality) -> String {
     format!("· needs {} up", mbps(u64::from(quality.bps())))
 }
 
-pub fn mbps(bits_per_second: u64) -> String {
+fn mbps(bits_per_second: u64) -> String {
     if bits_per_second >= 1_000_000 {
         format!("{} Mbps", (bits_per_second as f64 / 1e6).round())
     } else {
@@ -190,7 +190,7 @@ pub fn window_minimized(window: &str) -> String {
     format!("{window} is minimized. Restore it, then share it.")
 }
 
-pub const VOICE_ENDED_REPLACED: &str = "You signed in on another device.";
+const VOICE_ENDED_REPLACED: &str = "You signed in on another device.";
 
 pub const CONNECTION_LOST: &str = "Connection lost";
 /// A Lobby switched back to: its feed is the one it showed when it was left.
@@ -283,7 +283,6 @@ pub fn stage_label(stage: Stage) -> &'static str {
 
 pub const CONNECT_TITLE: &str = "Connect to a Lobby";
 pub const CONNECT_SUBTITLE: &str = "Enter the address your friends gave you.";
-pub const ADDRESS_LABEL: &str = "Lobby address";
 pub const ADDRESS_PLACEHOLDER: &str = "lobby.example.com";
 pub const CONNECT: &str = "Connect";
 pub const CONNECTING: &str = "Connecting…";
@@ -292,7 +291,6 @@ pub fn welcome_to(lobby: &str) -> String {
     format!("Welcome to {lobby}")
 }
 
-pub const EMAIL_LABEL: &str = "Email";
 pub const EMAIL_PLACEHOLDER: &str = "you@example.com";
 pub const EMAIL_HINT: &str = "We'll email you an 8-digit code.";
 
@@ -317,7 +315,6 @@ pub fn code_hint(label: Option<&RequestLabel>) -> String {
         None => "Paste it or type it in. It expires in 10 minutes.".into(),
     }
 }
-pub const CONTINUE: &str = "Continue";
 pub const CHECKING: &str = "Checking…";
 pub const SEND_NEW_CODE: &str = "Send a new code";
 pub const CODE_RESENT: &str = "A new code is on its way.";
@@ -330,14 +327,13 @@ pub fn ask_to_join_title(lobby: &str) -> String {
     format!("Ask to Join {lobby}")
 }
 
-pub const NAME_LABEL: &str = "Name";
 pub const NAME_PLACEHOLDER: &str = "alice";
 pub const CREATE_LOBBY_HINT: &str = "You'll be its owner and Vouch for everyone who Asks to Join.";
 pub const ASK_TO_JOIN_HINT: &str = "Members see this name when they Vouch for you.";
 
 pub const CREATE_LOBBY: &str = "Create Lobby";
-pub const NAME_LENGTH: &str = "A name is 3 to 32 characters.";
-pub const NAME_CHARACTERS: &str = "A name uses letters, numbers, _ and -.";
+const NAME_LENGTH: &str = "A name is 3 to 32 characters.";
+const NAME_CHARACTERS: &str = "A name uses letters, numbers, _ and -.";
 
 /// What a name the protocol refused says, by the rule it broke.
 pub fn name_rule(typed: &str) -> &'static str {
@@ -351,9 +347,9 @@ pub fn name_rule(typed: &str) -> &'static str {
 pub const SETTING_UP: &str = "Setting up…";
 pub const ASK_TO_JOIN: &str = "Ask to Join";
 pub const ASKING: &str = "Asking…";
-pub const LOCKED_HINT: &str = "This Lobby isn't taking join requests right now.";
+const LOCKED_HINT: &str = "This Lobby isn't taking join requests right now.";
 /// A join refused because nobody has set the Lobby up yet (a race the verify step misses).
-pub const NOT_OPEN_YET: &str = "This Lobby isn't open yet. Try again once its owner set it up.";
+const NOT_OPEN_YET: &str = "This Lobby isn't open yet. Try again once its owner set it up.";
 
 pub const WAITING_TITLE: &str = "Waiting for a Vouch";
 pub const AWAITING_VOUCH_LATER: &str =
@@ -391,8 +387,8 @@ pub fn codes_capped(sent: u32, label: Option<&RequestLabel>) -> String {
 pub const SEND_NEW_CODE_WAIT: &str = "You can send a new code in a minute.";
 pub const CODE_WRONG: &str = "That code isn't right. Check the email and try again.";
 pub const CODE_EXPIRED: &str = "That code has expired. Send a new one.";
-pub const CODE_TOO_MANY: &str = "Too many tries for this code. Send a new one.";
-pub const TICKET_EXPIRED: &str = "Your email check expired. Go back and send a new code.";
+const CODE_TOO_MANY: &str = "Too many tries for this code. Send a new one.";
+const TICKET_EXPIRED: &str = "Your email check expired. Go back and send a new code.";
 pub const USERNAME_TAKEN: &str = "That name is taken. Try another.";
 /// The email became a Member's between its code and the name.
 pub const EMAIL_TAKEN: &str = "You're already a Member here. Go back and send a new code.";
@@ -413,7 +409,7 @@ fn try_again_in(wait: Option<Duration>) -> &'static str {
     }
 }
 
-pub fn too_many_tries(e: &ApiError) -> String {
+fn too_many_tries(e: &ApiError) -> String {
     format!(
         "Too many tries from this network. {}",
         try_again_in(e.retry_after)
@@ -644,6 +640,7 @@ pub fn issue_title(kind: IssueKind) -> &'static str {
         IssueKind::StateCorrupt | IssueKind::StateReadFailed | IssueKind::StateWriteFailed => {
             "Your Lobbies"
         }
+        IssueKind::KeysInvalid => "Keys not applied",
         IssueKind::PayloadTooLarge | IssueKind::AttachRefused => "Not attached",
         IssueKind::UploadFailed => "Upload failed",
         IssueKind::SaveFailed => "Couldn't save",
@@ -697,7 +694,7 @@ pub fn issue_copy(code: ErrorCode) -> &'static str {
 }
 
 /// The routing detail is for the log, not the person.
-pub const NO_ROUTE: &str = "No route from this network. A VPN or firewall may be in the way.";
+const NO_ROUTE: &str = "No route from this network. A VPN or firewall may be in the way.";
 
 /// The Issue of a media fault, which is Voice ended with the reason that fits it best.
 pub fn media_failure(e: &MediaError) -> (IssueKind, String) {
@@ -780,7 +777,7 @@ pub fn lobby_info_failed(origin: &crate::LobbyOrigin, e: &crate::LobbyInfoError)
 }
 
 /// Used when the server's own message is empty.
-pub fn error_code(code: ErrorCode) -> &'static str {
+fn error_code(code: ErrorCode) -> &'static str {
     match code {
         ErrorCode::AuthFailed => SIGN_IN_FAILED,
         ErrorCode::AuthExpired => SESSION_EXPIRED,

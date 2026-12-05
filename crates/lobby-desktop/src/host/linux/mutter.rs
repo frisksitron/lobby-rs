@@ -7,7 +7,7 @@ use std::{
 };
 
 use tracing::{debug, info, warn};
-use zbus::blocking::{Connection, connection::Builder};
+use zbus::{Connection, block_on, connection::Builder};
 
 use super::{POLL, publish};
 
@@ -47,7 +47,7 @@ pub(super) fn watch(stopped: &mpsc::Receiver<()>) {
 }
 
 fn connect() -> Link {
-    let built = Builder::session().and_then(|builder| builder.method_timeout(CALL_TIMEOUT).build());
+    let built = block_on(Builder::session().method_timeout(CALL_TIMEOUT).build());
     match built {
         Ok(connection) => {
             info!("connected to the session bus for the idle time");
@@ -64,8 +64,13 @@ fn connect() -> Link {
 }
 
 fn ask(connection: Connection) -> Link {
-    let reply =
-        connection.call_method(Some(MUTTER), CORE_MONITOR, Some(MUTTER), "GetIdletime", &());
+    let reply = block_on(connection.call_method(
+        Some(MUTTER),
+        CORE_MONITOR,
+        Some(MUTTER),
+        "GetIdletime",
+        &(),
+    ));
     match reply {
         Ok(reply) => match reply.body().deserialize::<u64>() {
             Ok(millis) => {
@@ -79,6 +84,10 @@ fn ask(connection: Connection) -> Link {
         },
         // The bus answered, so the connection is good: Mutter is not there (it restarts, or this
         // is not GNOME). It is asked again at the next poll.
+        Err(zbus::Error::FDO(error)) => {
+            debug!(%error, "Mutter's idle monitor is not on the bus");
+            publish(None);
+        }
         Err(zbus::Error::MethodError(name, ..)) => {
             debug!(%name, "Mutter's idle monitor is not on the bus");
             publish(None);

@@ -316,7 +316,7 @@ impl AuthView {
     }
 
     pub fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.act(EntryIntent::Back, cx);
+        self.command_intent(crate::commands::Id::AuthBack, cx);
     }
 
     pub fn go_to(&mut self, stage: Stage, _: &mut Window, cx: &mut Context<Self>) {
@@ -329,7 +329,7 @@ impl AuthView {
     }
 
     fn resend_code(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.act(EntryIntent::Resend, cx);
+        self.command_intent(crate::commands::Id::AuthResend, cx);
     }
 
     fn code_changed(&mut self, cx: &mut Context<Self>) {
@@ -356,6 +356,18 @@ impl AuthView {
     }
 
     pub fn check_join(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.act(EntryIntent::CheckNow, cx);
+        self.command_intent(crate::commands::Id::AuthCheck, cx);
+    }
+
+    pub(crate) fn command_intent(&mut self, id: crate::commands::Id, cx: &mut Context<Self>) {
+        self.act(
+            match id {
+                crate::commands::Id::AuthBack => EntryIntent::Back,
+                crate::commands::Id::AuthResend => EntryIntent::Resend,
+                crate::commands::Id::AuthCheck => EntryIntent::CheckNow,
+                _ => return,
+            },
+            cx,
+        );
     }
 }

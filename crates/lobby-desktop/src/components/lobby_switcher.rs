@@ -15,7 +15,8 @@ use std::{cell::Cell, rc::Rc};
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, Entity, Hsla, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     assets::IconName,
     base::{ElementExt as _, POPUP_PRIORITY, Positioner},
     deferred, div, point,
@@ -27,6 +28,7 @@ use lobby_protocol::BlobId;
 use crate::components::{
     Avatar, AvatarSize, BAR_CONTROL_H, BarButton, Callback, ICON_SM, ICON_XS, MEMBER_CARD_PAD,
     member_panel::{card_line, line_with_end, separator},
+    member_row::{COMPACT_ROW_GAP, COMPACT_ROW_PAD},
     truncated_text,
 };
 use crate::kit::{
@@ -41,7 +43,7 @@ use crate::ui::{
 /// Keeps the connection label near the name; narrower windows shrink it further.
 pub const TRIGGER_MAX: f32 = 260.;
 /// The trigger's padding, also kept by the lone app mark so it never moves between routes.
-const TRIGGER_PAD_X: f32 = 4.;
+const TRIGGER_PAD_X: f32 = COMPACT_ROW_PAD;
 const ROW_MARK: AvatarSize = AvatarSize::Menu;
 const MENU_WIDTH: f32 = 288.;
 /// In a window too narrow for the menu and a Lobby's menu side by side at full width.
@@ -49,13 +51,13 @@ const MENU_WIDTH_NARROW: f32 = 264.;
 /// What a row leaves of the menu's width: the kit menu's 4 px padding and each item's 8 px, on
 /// both sides. The kit's item does not constrain its content, so the row says its width itself.
 const ROW_INSET: f32 = 2. * 4. + 2. * 8.;
+const CURRENT_ROW_REACH: f32 = 4.;
 const MORE_SIZE: f32 = 24.;
 const LOBBY_MENU_WIDTH: f32 = 184.;
 /// From a row's right edge to its Lobby menu's left edge: the rest of the kit menu (its item
 /// padding, its own padding and border) and a gap.
 const LOBBY_MENU_OFFSET: f32 = 8. + 4. + 1. + 2.;
 const WINDOW_MARGIN: f32 = 8.;
-const DISABLED_OPACITY: f32 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwitcherEntry {
@@ -180,7 +182,7 @@ impl RenderOnce for LobbySwitcher {
             .as_ref()
             .and_then(|c| (self.icons)(&c.origin, c.icon.as_ref(), cx));
         let theme = cx.theme();
-        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        let fg = theme.foreground;
         let name: SharedString = self
             .current
             .as_ref()
@@ -191,12 +193,13 @@ impl RenderOnce for LobbySwitcher {
             Some(c) => Avatar::lobby(c.name.clone(), c.color).image(icon),
             None => Avatar::app(),
         }
-        .size(AvatarSize::Bar);
+        .size(AvatarSize::SwitcherMark)
+        .selector("lobby-switcher-mark");
         let label = div()
             .debug_selector(|| "lobby-switcher-name".into())
             .min_w_0()
             .truncate()
-            .text_sm()
+            .text_size(u(14.))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(fg)
             .child(name.clone());
@@ -204,8 +207,15 @@ impl RenderOnce for LobbySwitcher {
             .min_w_0()
             .flex()
             .items_center()
-            .gap_2()
-            .child(mark)
+            .gap(u(COMPACT_ROW_GAP))
+            .child(
+                div()
+                    .w(u(AvatarSize::CompactRow.px()))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(mark),
+            )
             .child(label);
         // Every ancestor of the name shrinks (min_w_0, no flex_shrink_0), so the name ellipsizes
         // instead of growing the title bar.
@@ -244,7 +254,7 @@ impl RenderOnce for LobbySwitcher {
                     ui::Icon::new(IconName::ChevronsUpDown)
                         .size(u(ICON_XS))
                         .flex_shrink_0()
-                        .text_color(muted),
+                        .text_color(ui::chrome_secondary()),
                 ),
             );
         let state = window.use_keyed_state("lobby-menu", cx, |_, _| LobbyMenu::default());
@@ -325,8 +335,7 @@ fn lobby_menu(
             pick(SwitcherPick::Act(origin.clone(), action), window, cx);
         }
     };
-    // The lines keep their own colours, so the kit's disabled look does not show on them.
-    let dim = |b: ui::Button| b.disabled(true).opacity(DISABLED_OPACITY);
+    let dim = |b: ui::Button| b.disabled(true).text_color(cx.theme().muted_foreground);
     let icon = card_line("lobby-menu-icon", copy::CHANGE_ICON, false, cx)
         .tooltip(if off {
             copy::SIGN_IN_FIRST
@@ -344,6 +353,8 @@ fn lobby_menu(
         ui::Button::new("lobby-menu-icon-remove")
             .debug_selector(|| "lobby-menu-icon-remove".into())
             .accessibility_label("Remove icon")
+            .size(ui::Size::Bar)
+            .variant(ui::Variant::Destructive)
             .label(copy::REMOVE)
             .on_click(act(LobbyAction::RemoveIcon))
     });
@@ -359,7 +370,7 @@ fn lobby_menu(
         .id("lobby-menu")
         .debug_selector(|| "lobby-menu".into())
         .w(u(LOBBY_MENU_WIDTH));
-    let panel = ui::popover_surface(panel, cx)
+    let panel = ui::popover_surface(panel, super::member_panel::MEMBER_CARD_RADIUS, cx)
         .p(u(MEMBER_CARD_PAD))
         .when(!reveal.is_closing(), |panel| {
             // A disabled line stops its press before it bubbles here, so pressing one closes
@@ -404,7 +415,7 @@ fn lobby_row(
     PopupMenuItem::element(move |_, cx| {
         let icon = icons(&entry.origin, entry.icon.as_ref(), cx);
         let theme = cx.theme();
-        let (fg, muted, primary) = (theme.foreground, theme.muted_foreground, theme.primary);
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let name = if entry.name.trim().is_empty() {
             shown_address(&entry.origin)
         } else {
@@ -436,7 +447,7 @@ fn lobby_row(
         let more = ui::Button::new(("switcher-more", ix))
             .debug_selector(move || format!("switcher-more-{ix}"))
             .accessibility_label(copy::LOBBY_MENU)
-            .size(ui::Size::Corner)
+            .size(ui::Size::Bar)
             .w(u(MORE_SIZE))
             .h(u(MORE_SIZE))
             .flex_shrink_0()
@@ -453,6 +464,10 @@ fn lobby_row(
         div()
             .id(("switcher-lobby", ix))
             .debug_selector(move || format!("switcher-lobby-{ix}"))
+            .role(Role::ListItem)
+            .aria_selected(entry.current)
+            .aria_label(name.clone())
+            .relative()
             .w(u(menu_width - ROW_INSET))
             .flex()
             .items_center()
@@ -462,6 +477,17 @@ fn lobby_row(
                 right_click(window, cx)
             })
             .on_prepaint(move |bounds, _, _| drawn.set(bounds))
+            .when(entry.current, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .left(u(-CURRENT_ROW_REACH))
+                        .right(u(-CURRENT_ROW_REACH))
+                        .rounded(u(crate::scale::CONTROL_RADIUS))
+                        .bg(theme.secondary_active),
+                )
+            })
             .child(
                 Avatar::lobby(name.clone(), entry.color)
                     .size(ROW_MARK)
@@ -489,14 +515,6 @@ fn lobby_row(
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
-                    .when(entry.current, |d| {
-                        d.debug_selector(move || format!("switcher-current-{ix}"))
-                            .child(
-                                ui::Icon::new(IconName::Check)
-                                    .size(u(ICON_SM))
-                                    .text_color(primary),
-                            )
-                    })
                     .when(!entry.current && entry.last_used, |d| {
                         d.debug_selector(move || format!("switcher-last-used-{ix}"))
                             .child(div().size(u(6.)).rounded_full().bg(muted))

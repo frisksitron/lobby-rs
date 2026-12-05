@@ -1,5 +1,5 @@
 //! The feed as a view of its own. The Lobby view embeds it cached, so a keystroke in the composer,
-//! a pulse in the sidebar or a frame of a watched share redraws no feed rows. It renders again
+//! a pulse in the member list or a frame of a watched share redraws no feed rows. It renders again
 //! only when the Session, the pictures or the feed itself (a scroll, a hover) changed, when its
 //! bounds did, or at local midnight, when "Today" and "Yesterday" move on.
 
@@ -10,7 +10,7 @@ use lobby_protocol::{Attachment, MessageId};
 
 use super::LobbyView;
 use crate::{
-    components::{Cards, Feed, FeedAction, MediaImages, card_max_w, pictures, previews},
+    components::{Cards, ContentColumn, Feed, FeedAction, MediaImages, pictures, previews},
     session_entity::SessionEntity,
 };
 
@@ -19,9 +19,9 @@ pub struct FeedView {
     session: Entity<SessionEntity>,
     images: Entity<MediaImages>,
     lobby: WeakEntity<LobbyView>,
-    /// The main column's width in design pixels, set by the Lobby view as it lays the column
-    /// out. A new width is a new size for this view too, so it renders again with it.
-    pub column_w: f32,
+    /// The content column, set by the Lobby view as it lays the main column out. A new width is
+    /// a new size for this view too, so it renders again with it.
+    pub column: ContentColumn,
     _subscriptions: [Subscription; 2],
     _midnight: Task<()>,
 }
@@ -59,7 +59,7 @@ impl FeedView {
             session,
             images,
             lobby,
-            column_w: 0.,
+            column: ContentColumn::default(),
             _subscriptions: subscriptions,
             _midnight: midnight,
         };
@@ -94,12 +94,16 @@ impl Render for FeedView {
             return gpui_kit::Empty.into_any_element();
         };
         let lobby = self.lobby.clone();
-        let on_load: FeedAction = Rc::new(move |_, cx| {
-            let _ = lobby.update(cx, |v, cx| v.load_older(cx));
+        let on_load: FeedAction = Rc::new(move |window, cx| {
+            let _ = lobby.update(cx, |v, cx| {
+                v.command(crate::commands::Id::FeedOlder, window, cx)
+            });
         });
-        let this = cx.weak_entity();
-        let on_jump: FeedAction = Rc::new(move |_, cx| {
-            let _ = this.update(cx, |v, cx| v.jump(cx));
+        let lobby = self.lobby.clone();
+        let on_jump: FeedAction = Rc::new(move |window, cx| {
+            let _ = lobby.update(cx, |v, cx| {
+                v.command(crate::commands::Id::FeedLatest, window, cx)
+            });
         });
         let on_link: fn(&str, &mut gpui_kit::App) = crate::links::open_external;
         let lobby = self.lobby.clone();
@@ -107,7 +111,7 @@ impl Render for FeedView {
         let cards = Cards {
             images: previews(self.images.clone()),
             avatars: pictures(self.images.clone()),
-            max_w: card_max_w(self.column_w),
+            max_w: self.column.card_max_w(),
             on_open: Rc::new(move |a: &Attachment, action, window, cx| {
                 let a = a.clone();
                 let _ = lobby.update(cx, |v, cx| v.attachment_action(a, action, window, cx));
@@ -116,7 +120,15 @@ impl Render for FeedView {
                 let _ = changing.update(cx, |v, cx| v.change_message(id, change, window, cx));
             }),
         };
-        self.feed
-            .render(older, on_load, on_jump, on_link, cards, window, cx)
+        self.feed.render(
+            older,
+            on_load,
+            on_jump,
+            on_link,
+            cards,
+            self.column,
+            window,
+            cx,
+        )
     }
 }

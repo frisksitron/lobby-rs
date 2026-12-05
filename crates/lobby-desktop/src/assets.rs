@@ -51,6 +51,8 @@ mod extra {
             Minus,
             Monitor,
             MonitorSmartphone,
+            PanelLeftClose,
+            PanelLeftOpen,
             Paperclip,
             Pencil,
             Phone,
@@ -62,6 +64,7 @@ mod extra {
             RotateCw,
             ScreenShare,
             ScreenShareOff,
+            Send,
             SendHorizontal,
             SquareCode,
             Strikethrough,
@@ -162,6 +165,8 @@ mod tests {
             "icons/activity.svg",
             "icons/pencil.svg",
             "icons/user-pen.svg",
+            "icons/panel-left-open.svg",
+            "icons/panel-left-close.svg",
         ] {
             let svg = LobbyAssets.load(path).unwrap().expect(path);
             // Some SVGs start with an XML prolog.

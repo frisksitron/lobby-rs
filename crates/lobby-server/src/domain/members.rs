@@ -7,7 +7,7 @@ use tracing::info;
 
 use super::{Domain, WriteError};
 use crate::{
-    db::{self, admission, owner, sessions, users},
+    db::{self, admission, sessions, settings, users},
     lobby::Lobby,
 };
 
@@ -74,7 +74,7 @@ impl Domain {
         self.run(move |w| {
             Box::pin(async move {
                 let mut tx = db::begin_immediate(&mut w.conn).await?;
-                if owner::owner(&mut tx).await?.as_ref() != Some(&me) {
+                if settings::owner(&mut tx).await?.as_ref() != Some(&me) {
                     return Err(WriteError::NotOwner);
                 }
                 if user == me {
@@ -94,7 +94,7 @@ impl Domain {
         self.run(move |w| {
             Box::pin(async move {
                 let mut tx = db::begin_immediate(&mut w.conn).await?;
-                if owner::owner(&mut tx).await?.as_ref() == Some(&me) {
+                if settings::owner(&mut tx).await?.as_ref() == Some(&me) {
                     return Err(WriteError::OwnerCannotLeave);
                 }
                 let (ended, disconnected) = end_membership(&w.lobby, tx, &me).await?;
@@ -112,7 +112,7 @@ impl Domain {
             Box::pin(async move {
                 let now = UnixMs::now();
                 let mut tx = db::begin_immediate(&mut w.conn).await?;
-                if owner::owner(&mut tx).await?.as_ref() != Some(&me) {
+                if settings::owner(&mut tx).await?.as_ref() != Some(&me) {
                     return Err(WriteError::NotOwner);
                 }
                 if to == me {
@@ -121,7 +121,7 @@ impl Domain {
                 if users::active_profile(&mut tx, &to).await?.is_none() {
                     return Err(WriteError::NotAMember);
                 }
-                owner::transfer(&mut tx, &to, now).await?;
+                settings::transfer_owner(&mut tx, &to, now).await?;
                 tx.commit().await?;
                 w.lobby.owner_changed(&to);
                 info!(from = %me, to = %to, "ownership transferred");

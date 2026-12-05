@@ -193,13 +193,3 @@ pub fn tone_color(tone: ConnectionTone, cx: &App) -> Hsla {
         ConnectionTone::Danger => theme.danger,
     }
 }
-
-/// The title bar's wash: the glanceable signal that the Lobby is not calm.
-pub fn bar_tint(tone: ConnectionTone, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match tone {
-        ConnectionTone::Busy => theme.warning,
-        ConnectionTone::Attention => theme.muted_foreground,
-        ConnectionTone::Danger => theme.danger,
-    }
-}

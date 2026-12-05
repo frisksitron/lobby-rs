@@ -10,7 +10,7 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext as _, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
+    App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Corners, DragMoveEvent, Entity,
     EventEmitter, ExternalPaths, Focusable as _, ImageFormat, InteractiveElement as _, IntoElement,
     KeyDownEvent, Keystroke, MouseButton, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Task, TestSupportExt as _, Window,
@@ -27,14 +27,15 @@ use lobby_client::{
 };
 use lobby_protocol::MessageId;
 
-use super::{NARROW_BELOW, forward};
-use crate::scale::{design_viewport, device_in, u};
+use super::forward;
+use crate::scale::{u, window_scale};
+use crate::ui::Surface;
 use crate::{
     components::{
-        FORMAT_BAR_HEIGHT, FormatBar, INLINE_H, MediaImages, SURFACE_INNER_RADIUS, SURFACE_PAD,
-        SURFACE_RADIUS,
+        BODY_TEXT_SIZE, BORDER, COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, FormatBar, MediaImages,
+        composer_key,
         context_menu::{menu_frame, menu_item},
-        draft_strip, format_for, mention_chip, mention_menu,
+        draft_strip, mention_chip, mention_menu,
     },
     kit::{
         ActiveTheme as _,
@@ -48,18 +49,9 @@ use crate::{
 /// The mention menu floats this far above the composer's frame.
 const MENTION_MENU_GAP: f32 = 6.;
 
-/// The one-row composer's controls stand in a row this tall, as a line of text does.
-const NARROW_ROW_H: f32 = 36.;
-
-// Attach and Send sit in the composer's corners as the Voice foot sits in the sheet's, the same
-// distance from both edges, so they round to the same corner. Each row centres them, which
-// leaves part of that distance as the row's own air.
-/// Under the formatting bar's row.
-const WIDE_PAD_BOTTOM: f32 = SURFACE_PAD - (FORMAT_BAR_HEIGHT - INLINE_H) / 2.;
-/// Above and under the one-row composer's row.
-const NARROW_PAD_Y: f32 = SURFACE_PAD - (NARROW_ROW_H - INLINE_H) / 2.;
-/// How far right the Send glyph moves to sit optically centred.
-const SEND_NUDGE: f32 = 1.;
+pub(super) const COMPOSER_HEIGHT: f32 = ui::DOCK_HEIGHT;
+const SEND_WIDTH: f32 = 34.;
+const DROP_WASH: f32 = 0.06;
 
 /// A failed draft comes back into an empty composer only once the person has not typed for this
 /// long, so a quick typist's next words never run into it (they go under it instead).
@@ -180,6 +172,19 @@ struct Editing {
 impl EventEmitter<ComposerEvent> for ComposerView {}
 
 impl ComposerView {
+    pub(crate) fn command_draft(
+        &mut self,
+        id: DraftId,
+        command: crate::commands::Id,
+        cx: &mut Context<Self>,
+    ) {
+        let intent = match command {
+            crate::commands::Id::DraftRetry => Intent::RetryAttachment(id),
+            crate::commands::Id::DraftRemove => Intent::RemoveAttachment(id),
+            _ => return,
+        };
+        self.session.update(cx, |s, cx| s.dispatch(intent, cx));
+    }
     pub fn new(
         session: Entity<SessionEntity>,
         lobbies: Entity<Lobbies>,
@@ -325,6 +330,13 @@ impl ComposerView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |c, cx| c.focus(window, cx));
+    }
+
+    pub(crate) fn focused(&self, window: &Window, cx: &App) -> bool {
+        self.input
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
     }
 
     pub fn set_placeholder(&mut self, placeholder: String, window: &mut Window, cx: &mut App) {
@@ -849,13 +861,10 @@ impl ComposerView {
         )
     }
 
-    /// The field, then the attach button, the formatting bar and Send. In a narrow window the bar
-    /// folds into one "Aa" menu beside Send so the feed keeps its room at 480×400. `value` is the
-    /// field's text, copied out of it once per frame.
     fn controls(
         &mut self,
-        narrow: bool,
         value: &SharedString,
+        pad: f32,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let blocked = self.send_block_of(value, cx);
@@ -874,6 +883,8 @@ impl ComposerView {
             .child(
                 ui::Field::multi_line(&self.input)
                     .appearance(false)
+                    .size(ui::Size::Bar)
+                    .text_size(u(BODY_TEXT_SIZE))
                     .on_paste({
                         let composer = cx.weak_entity();
                         move |item, window, cx| {
@@ -893,88 +904,70 @@ impl ComposerView {
             .children(self.mention_chips(value, cx))
             .test_support()
             .context_menu(input_menu(self.input.clone()));
-        let corner = device_in(SURFACE_INNER_RADIUS, cx);
-        let attach = ui::Button::new("attach-button")
-            .accessibility_label("Attach files")
-            .icon(IconName::Paperclip)
-            .size(ui::Size::Inline)
-            .rounded(corner)
-            .tooltip("Attach files")
-            .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx)));
+        let ink = cx.theme().muted_foreground;
+        let attach = composer_key(
+            ui::Button::new("attach-button")
+                .accessibility_label("Attach files")
+                .icon(IconName::Paperclip)
+                .size(ui::Size::Dock)
+                .text_color(ink)
+                .tooltip("Attach files")
+                .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
+            COMPOSER_KEY_HEIGHT,
+        );
         let bar = FormatBar::new(forward(cx, |v: &mut Self, format, window, cx| {
             v.format(format, window, cx)
         }))
-        .compact(narrow)
         .active(self.formats_at_caret(cx));
-        let send = ui::Button::new("send")
-            .accessibility_label("Send")
-            .debug_selector(|| "send".into())
-            // The plane's weight is in its wide tail, so its box sits a little right of centre.
-            .icon(
-                ui::Icon::new(IconName::SendHorizontal)
-                    .relative()
-                    .left(u(SEND_NUDGE)),
-            )
-            .size(ui::Size::Inline)
-            .rounded(corner)
-            .when(can_send, |b| b.variant(ui::Variant::Primary))
-            .disabled(!can_send)
-            .tooltip(match blocked {
-                _ if editing => SharedString::from("Save (Enter)"),
-                Some(SendBlock::Uploading) => "Waiting for uploads".into(),
-                Some(SendBlock::Failed) => "Retry or remove the failed files".into(),
-                Some(SendBlock::TooMany) => format!(
-                    "Up to {} files go with one Message",
-                    lobby_protocol::limits::ATTACHMENTS_MAX
-                )
-                .into(),
-                Some(SendBlock::Empty) | None => "Send (Enter)".into(),
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.editing.is_some() {
-                    this.save_edit(window, cx)
-                } else {
-                    this.submit(cx)
-                }
-            }));
-        if narrow {
-            div()
-                .w_full()
-                .flex()
-                .items_end()
-                .gap_1()
-                .py(u(NARROW_PAD_Y))
-                .child(text)
-                .child(
-                    div()
-                        .h(u(NARROW_ROW_H))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_0p5()
-                        .child(attach)
-                        .child(bar)
-                        .child(send),
-                )
-        } else {
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .pt_1()
-                .pb(u(WIDE_PAD_BOTTOM))
-                .child(text)
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(attach)
-                        .child(div().flex_1().min_w_0().child(bar))
-                        .child(send),
-                )
+        let mut send = composer_key(
+            ui::Button::new("send")
+                .accessibility_label("Send")
+                .debug_selector(|| "send".into())
+                .icon(IconName::Send)
+                .size(ui::Size::Dock)
+                .when(can_send, |b| b.variant(ui::Variant::Main))
+                .disabled(!can_send)
+                .tooltip(match blocked {
+                    _ if editing => SharedString::from("Save (Enter)"),
+                    Some(SendBlock::Uploading) => "Waiting for uploads".into(),
+                    Some(SendBlock::Failed) => "Retry or remove the failed files".into(),
+                    Some(SendBlock::TooMany) => format!(
+                        "Up to {} files go with one Message",
+                        lobby_protocol::limits::ATTACHMENTS_MAX
+                    )
+                    .into(),
+                    Some(SendBlock::Empty) | None => "Send (Enter)".into(),
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.editing.is_some() {
+                        this.save_edit(window, cx)
+                    } else {
+                        this.submit(cx)
+                    }
+                })),
+            SEND_WIDTH,
+        );
+        if !can_send {
+            send = send.text_color(ink);
         }
+        div()
+            .w_full()
+            .flex()
+            .items_end()
+            .gap_1()
+            .py(u(pad))
+            .child(text.pl(u(5.)).py(u(5.)).min_h(u(COMPOSER_KEY_HEIGHT)))
+            .child(
+                div()
+                    .h(u(COMPOSER_KEY_HEIGHT))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
+                    .child(attach)
+                    .child(bar)
+                    .child(send),
+            )
     }
 }
 
@@ -1009,7 +1002,6 @@ fn input_menu(
 impl Render for ComposerView {
     /// One framed field, so nothing moves while the text grows. The frame takes the focus ring.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let narrow = design_viewport(window).0 < NARROW_BELOW;
         let value = self.value(cx);
         self.empty = value.trim().is_empty();
         let drafts: Vec<lobby_client::DraftAttachment> = self
@@ -1024,9 +1016,8 @@ impl Render for ComposerView {
             .focus_handle(cx)
             .contains_focused(window, cx);
         let theme = cx.theme();
-        // The composer is lifted like the member list: the same surface.
-        let (border, background, ring) = (theme.border, theme.sidebar, theme.ring);
-        let muted = theme.muted_foreground;
+        let (ring, muted) = (theme.ring, theme.muted_foreground);
+        let corners = Corners::all(crate::scale::CONTROL_RADIUS);
         // The attachments waiting to go are not part of the edit: they show again after it.
         let hint = self.editing.is_some().then(|| {
             div()
@@ -1041,16 +1032,15 @@ impl Render for ComposerView {
         });
         let strip = (!drafts.is_empty() && hint.is_none()).then(|| {
             let retry = forward(cx, |v: &mut Self, id, _, cx| {
-                v.session
-                    .update(cx, |s, cx| s.dispatch(Intent::RetryAttachment(id), cx));
+                v.command_draft(id, crate::commands::Id::DraftRetry, cx);
             });
             let remove = forward(cx, |v: &mut Self, id, _, cx| {
-                v.session
-                    .update(cx, |s, cx| s.dispatch(Intent::RemoveAttachment(id), cx));
+                v.command_draft(id, crate::commands::Id::DraftRemove, cx);
             });
-            draft_strip(&drafts, &self.images, background, retry, remove, window, cx)
+            draft_strip(&drafts, &self.images, retry, remove, window, cx)
         });
-        let controls = self.controls(narrow, &value, cx);
+        let pad = COMPOSER_KEY_INSET - BORDER / window_scale(window);
+        let controls = self.controls(&value, pad, cx);
         let offer = self.mention_offer(cx);
         self.mention_open = offer.is_some();
         let menu = offer.map(|(_, matches)| {
@@ -1070,26 +1060,21 @@ impl Render for ComposerView {
                     cx,
                 ))
         });
-        div()
+        Surface::Composer
+            .div(corners, cx)
             .id("composer")
             .debug_selector(|| "composer".into())
             .relative()
             .w_full()
             .flex()
-            .px(u(SURFACE_PAD))
-            .rounded(u(SURFACE_RADIUS))
-            .border_1()
-            .border_color(if focused { ring } else { border })
-            .bg(background)
-            .when(focused, |d| d.shadow_sm())
+            .px(u(pad))
+            .min_h(u(COMPOSER_HEIGHT))
+            .border_color(gpui_kit::white().opacity(0.10))
+            .when(focused, |d| {
+                d.border_color(Surface::composer_focus_edge(cx)).shadow_sm()
+            })
             .cursor_text()
-            // Ctrl+B, Ctrl+I, … (no keybinding of the text field uses them on Windows).
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if let Some(format) = format_for(ev) {
-                    this.format(format, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
                 if ev.keystroke.key == "escape" && this.editing.is_some() {
                     this.leave_edit(window, cx);
                     cx.stop_propagation();
@@ -1111,7 +1096,8 @@ impl Render for ComposerView {
             // `on_drop` misses a drop made after typing: the drag is tracked by position, and
             // that case is the mouse-up "outside".
             .when(self.drop_over.is_some(), |f| {
-                f.border_color(ring).bg(ring.opacity(0.06))
+                f.border_color(ring)
+                    .bg(Surface::Composer.ink(cx).blend(ring.opacity(DROP_WASH)))
             })
             .on_drag_move(
                 cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {

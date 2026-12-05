@@ -263,14 +263,22 @@ impl RenderOnce for CodeInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (input, ring, danger, bg, fg, caret) = (
-            theme.input,
+            crate::ui::contrast::colours(cx).field_edge,
             theme.ring,
             theme.danger,
-            theme.background,
-            theme.foreground,
+            if self.disabled {
+                theme.input_background()
+            } else {
+                theme.background
+            },
+            if self.disabled {
+                theme.muted_foreground
+            } else {
+                theme.foreground
+            },
             theme.caret,
         );
-        let radius = u(super::SURFACE_INNER_RADIUS);
+        let radius = u(crate::scale::CONTROL_RADIUS);
         let state = self.state.read(cx);
         let focus = state.focus_handle(cx);
         let focused = focus.is_focused(window) && !self.disabled;
@@ -304,7 +312,6 @@ impl RenderOnce for CodeInput {
                     .text_color(if wrong { danger } else { fg })
                     .text_xl()
                     .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .when(self.disabled, |d| d.opacity(0.5))
                     .when(here, |d| d.shadow_xs())
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         state.read(cx).focus_handle(cx).focus(window, cx)

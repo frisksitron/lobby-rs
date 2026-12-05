@@ -33,9 +33,9 @@ use crate::ui::{
 };
 use crate::{
     components::{
-        BAR_CONTROL_H, BarButton, Callback, ConnectionAction, ConnectionNotice, ConnectionTone,
-        Detail, ICON_SM, IconDisc, LEAD_SIZE, Lead, NotificationEntry, TITLE_BAR_HEIGHT,
-        auth::Tone, auth::tone_text, section_label, tone_color, voice_accent,
+        BAR_CONTROL_H, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BarButton, Callback, ConnectionAction,
+        ConnectionNotice, Detail, ICON_SM, IconDisc, LEAD_SIZE, Lead, NotificationEntry,
+        TITLE_BAR_HEIGHT, auth::Tone, auth::tone_text, section_label, tone_color,
     },
     issues::IssueCenter,
 };
@@ -45,6 +45,9 @@ const POPOVER_OFFSET: f32 = 4.;
 pub const SETTLE_FOR: Duration = Duration::from_secs(4);
 pub const FOLD_FOR: Duration = Duration::from_millis(180);
 const CENTER_WIDTH: f32 = 380.;
+const CENTER_PAD: f32 = 12.;
+const CENTER_RADIUS: f32 = ui::overlay_radius(ui::BORDER + CENTER_PAD);
+const ENTRY_RADIUS: f32 = ui::nested_radius(CENTER_RADIUS, ui::BORDER + CENTER_PAD);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationRow {
@@ -96,17 +99,15 @@ pub fn row_action(action: IssueAction, ctx: ActionContext) -> RowAction {
 
 pub fn action_button(id: impl Into<SharedString>, action: RowAction) -> ui::Button {
     let button = ui::Button::new(id.into())
-        .size(ui::Size::Word)
+        .size(ui::Size::Bar)
         .icon(action.icon)
         .label(action.label);
     match action.waits_for {
         Some(why) if !action.enabled => button
-            .variant(ui::Variant::Outline)
+            .variant(ui::Variant::Other)
             .disabled(true)
             .tooltip(why),
-        _ => button
-            .variant(ui::Variant::Primary)
-            .disabled(!action.enabled),
+        _ => button.variant(ui::Variant::Main).disabled(!action.enabled),
     }
 }
 
@@ -290,21 +291,12 @@ impl NotificationBell {
 impl RenderOnce for NotificationBell {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (danger, warning, accent) = (theme.danger, theme.warning, voice_accent(theme));
         let waiting = self
             .decisions
             .iter()
             .any(|d| matches!(d.stage, RowStage::Waiting { .. }));
-        // The dot says something wants a look: something went wrong (red), the Lobby is not
-        // calm (its tone), or people wait to join (the app's accent).
-        let dot = match &self.connection {
-            _ if self.unseen > 0 => Some(danger),
-            Some((notice, _)) => Some(match notice.tone {
-                ConnectionTone::Danger => danger,
-                _ => warning,
-            }),
-            None => waiting.then_some(accent),
-        };
+        let dot =
+            (self.unseen > 0 || self.connection.is_some() || waiting).then_some(theme.foreground);
         let trigger = ui::Button::new("notification-bell")
             .size(ui::Size::Bar)
             .icon(IconName::Bell)
@@ -361,7 +353,9 @@ impl RenderOnce for NotificationBell {
                     cx,
                 );
                 let surface = v_flex().id("content").occlude().tab_group();
-                ui::popover_surface(surface, cx).p_3().child(list)
+                ui::popover_surface(surface, CENTER_RADIUS, cx)
+                    .p(u(CENTER_PAD))
+                    .child(list)
             }
         };
         let leaving = reveal.is_closing().then(|| {
@@ -411,7 +405,7 @@ fn decision_row(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (muted, hover, success) = (theme.muted_foreground, theme.list_hover, theme.success);
+    let (muted, hover, success) = (theme.muted_foreground, theme.accent, theme.success);
     let key = row.id.as_str().to_owned();
     let decide = |what: Decide| {
         let (f, id) = (on_decide.cloned(), row.id.clone());
@@ -459,7 +453,7 @@ fn decision_row(
                     .when(outcome == Settled::Declining && !folding, |d| {
                         d.child(
                             ui::Button::new(SharedString::from(format!("undo-{key}")))
-                                .size(ui::Size::Word)
+                                .size(ui::Size::Bar)
                                 .icon(IconName::Undo2)
                                 .label("Undo")
                                 .on_click(decide(Decide::Undo)),
@@ -470,8 +464,8 @@ fn decision_row(
         RowStage::Waiting { deciding } => entry
             .action(
                 ui::Button::new(SharedString::from(format!("vouch-{}", row.username)))
-                    .variant(ui::Variant::Primary)
-                    .size(ui::Size::Word)
+                    .variant(ui::Variant::Main)
+                    .size(ui::Size::Bar)
                     .when(deciding, |b| b.icon(IconName::LoaderCircle))
                     .label("Vouch")
                     .loading(deciding)
@@ -481,8 +475,8 @@ fn decision_row(
             )
             .action(
                 ui::Button::new(SharedString::from(format!("decline-{}", row.username)))
-                    .variant(ui::Variant::Outline)
-                    .size(ui::Size::Word)
+                    .variant(ui::Variant::Other)
+                    .size(ui::Size::Bar)
                     .label("Decline")
                     .disabled(deciding)
                     .on_click(decide(Decide::Decline)),
@@ -504,7 +498,7 @@ fn decision_row(
                 .id(SharedString::from(format!("decision-hover-{key}")))
                 .px_2()
                 .py(u(ENTRY_PAD))
-                .rounded_md()
+                .rounded(u(ENTRY_RADIUS))
                 .when(!settled, |d| d.hover(move |s| s.bg(hover)))
                 .child(entry),
         );
@@ -551,15 +545,15 @@ fn connection_entry(
     let button = |action: ConnectionAction, primary: bool, enabled: bool| {
         let on_action = on_action.clone();
         ui::Button::new(SharedString::from(format!("connection-{}", action.id())))
-            .size(ui::Size::Word)
+            .size(ui::Size::Bar)
             .label(action.label())
             .when(action != ConnectionAction::ChangeLobby, |b| {
                 b.icon(IconName::RotateCw)
             })
             .variant(if primary {
-                ui::Variant::Primary
+                ui::Variant::Main
             } else {
-                ui::Variant::Outline
+                ui::Variant::Other
             })
             .disabled(!enabled)
             .loading(primary && !enabled)
@@ -620,18 +614,20 @@ pub fn render_list(
         rows,
     } = contents;
     let theme = cx.theme();
-    let (fg, border, hover) = (theme.foreground, theme.border, theme.list_hover);
+    let (fg, border, hover) = (theme.foreground, theme.border, theme.accent);
     let header = div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_between()
+        .min_h(u(BAR_CONTROL_H + 8.))
         .pb_2()
         .border_b_1()
         .border_color(border)
         .child(
             div()
-                .text_sm()
+                .text_size(u(BODY_TEXT_SIZE))
+                .line_height(u(BODY_LINE_HEIGHT))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .child("Notifications"),
@@ -640,7 +636,7 @@ pub fn render_list(
             let clear = on_dismiss.clone();
             d.child(
                 ui::Button::new("notifications-clear")
-                    .size(ui::Size::Word)
+                    .size(ui::Size::Bar)
                     .label("Clear all")
                     .on_click(move |_, window, cx| clear(None, window, cx)),
             )
@@ -723,7 +719,7 @@ pub fn render_list(
                                 ui::Button::new(SharedString::from(format!("dismiss-{key}")))
                                     .icon(IconName::X)
                                     .accessibility_label("Dismiss")
-                                    .size(ui::Size::Corner)
+                                    .size(ui::Size::Bar)
                                     .tooltip("Dismiss")
                                     .on_click(move |_, window, cx| dismiss(Some(kind), window, cx)),
                             ),
@@ -732,7 +728,7 @@ pub fn render_list(
                     .id(SharedString::from(format!("notification-{key}")))
                     .group("notification-row")
                     .p(u(ENTRY_PAD))
-                    .rounded_md()
+                    .rounded(u(ENTRY_RADIUS))
                     .hover(move |s| s.bg(hover))
                     .child(
                         NotificationEntry::new(

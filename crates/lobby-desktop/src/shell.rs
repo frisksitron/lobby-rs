@@ -29,7 +29,10 @@
 //! Each Lobby's own menu in the switcher acts on that Lobby wherever the window is: the open one
 //! through the route's Session, any other through a short-lived errand (`lobby_menu`).
 
+mod commands;
 mod kept;
+pub(crate) use commands::Refused;
+mod custom_files;
 mod lobby_menu;
 mod presence;
 mod quit;
@@ -64,15 +67,17 @@ use crate::{
     add_lobby::AddLobbyView,
     appearance,
     auth_view::{AuthView, AuthViewEvent},
+    commands::keys::{Keys, KeysError, LoadedBinding},
     components::{
         AddressForm, AppTitleBar, AuthScreen, BarButton, CONNECT_IDS, CloseRequested, Feedback,
         LobbySwitcher, MediaImages, StepRail, SwitcherEntry, busy_screen,
     },
+    custom::CustomFiles,
     entry_entity::{EntryChanged, EntryEntity},
     host::{self, single_instance},
     in_window,
     issues::IssueCenter,
-    kit::{ActiveTheme as _, TitleBar, WindowExt as _},
+    kit::{TitleBar, WindowExt as _},
     lobbies::{Lobbies, LobbiesEvent},
     lobby_icons::{LobbyIcons, icons_of},
     lobby_view::{LobbyView, LobbyViewEvent, Shared, VoiceDevices},
@@ -81,7 +86,7 @@ use crate::{
     voice_shared, window_bounds,
 };
 
-actions!(lobby, [Quit, OpenSettings, ZoomIn, ZoomOut, ZoomReset]);
+actions!(lobby, [Quit]);
 
 #[derive(Clone, Copy)]
 enum Zoom {
@@ -254,6 +259,9 @@ pub struct Shell {
     pub url: Entity<InputState>,
     pub route: Route,
     pub quit: QuitState,
+    /// Frames drawn for the app's own reasons; the driver restores this after its forced draws.
+    #[cfg(feature = "automation")]
+    pub(crate) frames: u64,
     window_host: host::WindowHost,
     native: Option<host::NativeWindow>,
     setup: WindowSetup,
@@ -300,6 +308,13 @@ pub struct Shell {
     /// The OS file picker for a Lobby's new icon, open.
     icon_pick: Option<Task<()>>,
     pub issues: Entity<IssueCenter>,
+    custom: CustomFiles,
+    custom_watch: Option<Task<()>>,
+    keys_issue: Option<KeysError>,
+    keys: Keys,
+    loaded_keys: Vec<LoadedBinding>,
+    _keys_interceptor: Subscription,
+    pending_key_call: Option<crate::commands::Call>,
     idle_source: IdleSource,
     /// Plays the UI sounds; none with `LOBBY_FAKE_MEDIA`, which has no speakers.
     sounds: Option<SoundPlayer>,
@@ -318,47 +333,39 @@ impl Shell {
         exit: Exit,
         cx: &mut App,
     ) -> gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)> {
-        cx.bind_keys([
-            gpui_kit::KeyBinding::new("ctrl-q", Quit, None),
-            gpui_kit::KeyBinding::new("ctrl-,", OpenSettings, None),
-            // Browser-style zoom. `ctrl-+` is Shift with the key that also types `=`.
-            gpui_kit::KeyBinding::new("ctrl-=", ZoomIn, None),
-            gpui_kit::KeyBinding::new("ctrl-+", ZoomIn, None),
-            gpui_kit::KeyBinding::new("ctrl-shift-=", ZoomIn, None),
-            gpui_kit::KeyBinding::new("ctrl--", ZoomOut, None),
-            gpui_kit::KeyBinding::new("ctrl-0", ZoomReset, None),
-            // The member sidebar's edge, which sits on the right: Left widens it.
-            gpui_kit::KeyBinding::new("ctrl-alt-left", crate::lobby_view::WidenSidebar, None),
-            gpui_kit::KeyBinding::new("ctrl-alt-right", crate::lobby_view::NarrowSidebar, None),
-        ]);
+        gpui_kit::base::Root::register_plugin(cx, |_, cx| commands::CommandKeys::new(cx));
+        let custom = CustomFiles::open(&deps.paths, cx.keyboard_mapper().clone());
         appearance::apply(&deps.loaded.state.settings, cx);
         voice_shared::follow_settings(&deps.loaded.state.settings, cx);
         let options = Self::window_options(&deps.window, None, cx);
-        gpui_kit::open_window(options, cx, move |window, cx| {
-            let shell = cx.new(|cx| Shell::new(deps, exit, window, cx));
+        Self::open_window(options, cx, move |window, cx| {
+            let shell = cx.new(|cx| Shell::new(deps, exit, custom, window, cx));
             let weak = shell.downgrade();
             cx.on_action(move |_: &Quit, cx| {
-                let _ = weak.update(cx, |shell, cx| shell.quit(cx));
+                Self::defer_command(weak.clone(), crate::commands::Id::Quit, cx);
             });
             let weak = shell.downgrade();
             cx.on_action(move |_: &CloseRequested, cx| {
-                let _ = weak.update(cx, |shell, cx| shell.on_close_requested(cx));
-            });
-            // At the app, so the size keys work on every route and over a dialog.
-            let weak = shell.downgrade();
-            cx.on_action(move |_: &ZoomIn, cx| {
-                let _ = weak.update(cx, |shell, cx| shell.zoom(Zoom::Bigger, cx));
-            });
-            let weak = shell.downgrade();
-            cx.on_action(move |_: &ZoomOut, cx| {
-                let _ = weak.update(cx, |shell, cx| shell.zoom(Zoom::Smaller, cx));
-            });
-            let weak = shell.downgrade();
-            cx.on_action(move |_: &ZoomReset, cx| {
-                let _ = weak.update(cx, |shell, cx| shell.zoom(Zoom::Reset, cx));
+                Self::defer_command(weak.clone(), crate::commands::Id::Close, cx);
             });
             shell
         })
+    }
+
+    fn open_window(
+        options: WindowOptions,
+        cx: &mut App,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<Self>,
+    ) -> gpui_kit::Result<(AnyWindowHandle, Entity<Self>)> {
+        let opened = gpui_kit::open_window(options, cx, build)?;
+        #[cfg(target_os = "windows")]
+        opened.0.update(cx, |_, window, cx| {
+            gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+                root.style().background = Some(gpui_kit::transparent_black().into());
+                cx.notify();
+            });
+        })?;
+        Ok(opened)
     }
 
     /// `bounds` is where a window that was closed and comes back stood; `None` opens one by
@@ -385,6 +392,8 @@ impl Shell {
             display_id: setup.display,
             focus: setup.focus,
             show: setup.show,
+            #[cfg(target_os = "windows")]
+            window_background: gpui_kit::WindowBackgroundAppearance::Blurred,
             #[cfg(target_os = "linux")]
             app_id: Some(crate::host_env::APP_ID.to_owned()),
             // GNOME grants no server-side decorations, and the kit draws its window controls only
@@ -400,6 +409,8 @@ impl Shell {
     /// windowless process holding the session.
     fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = window.window_handle();
+        cx.defer_in(window, Self::sync_custom);
+        appearance::set_window_active(window.is_window_active(), cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = weak.update(cx, |shell, cx| {
@@ -407,13 +418,21 @@ impl Shell {
                 shell.learn_desktop(window);
                 #[cfg(not(target_os = "linux"))]
                 let _ = window;
-                shell.on_close_requested(cx)
+                shell.command(
+                    crate::commands::Call::new(
+                        crate::commands::Id::Close,
+                        crate::commands::Args::None,
+                    ),
+                    window,
+                    cx,
+                )
             });
             false
         });
         self.window_subscriptions = vec![
             // Coming back to the window is input too: idle ends now, not at the next check.
             cx.observe_window_activation(window, |shell, window, cx| {
+                appearance::set_window_active(window.is_window_active(), cx);
                 if window.is_window_active() {
                     #[cfg(target_os = "linux")]
                     {
@@ -439,7 +458,13 @@ impl Shell {
         self.window
     }
 
-    fn new(deps: ShellDeps, exit: Exit, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        deps: ShellDeps,
+        exit: Exit,
+        custom: CustomFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let ShellDeps {
             client,
             paths,
@@ -452,6 +477,16 @@ impl Shell {
             started,
         } = deps;
         let policy = client.policy();
+        let keys = custom.keys().clone();
+        let loaded_keys = keys.load(cx);
+        let weak = cx.weak_entity();
+        let keys_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let _ = weak.update(cx, |shell: &mut Shell, cx| {
+                if shell.window == window.window_handle() {
+                    shell.command_key(event, window, cx);
+                }
+            });
+        });
         // Startup restore: the last active Lobby, connected at once with tokens; without, its
         // address waits in the field.
         let restore = state.restore_target().cloned();
@@ -538,6 +573,8 @@ impl Shell {
                 notice: startup_notice,
             }),
             quit: QuitState::Running,
+            #[cfg(feature = "automation")]
+            frames: 0,
             window_host,
             native: host::NativeWindow::of(window),
             setup,
@@ -567,6 +604,13 @@ impl Shell {
             errand: None,
             icon_pick: None,
             issues,
+            custom,
+            custom_watch: None,
+            keys_issue: None,
+            keys,
+            loaded_keys,
+            _keys_interceptor: keys_interceptor,
+            pending_key_call: None,
             idle_source: host::idle_time,
             sounds: sound_player(devices),
             _idle_check: idle_check,
@@ -576,6 +620,8 @@ impl Shell {
             _subscriptions: subscriptions,
         };
         shell.bind_window(window, cx);
+        shell.sync_custom_issues(window, cx);
+        shell.watch_custom(cx);
         match (restore, started) {
             (Some(lobby), Some(started)) if started.origin == lobby.origin => {
                 info!(lobby = %lobby.origin, name = %lobby.name, "restoring the last active Lobby");
@@ -860,6 +906,10 @@ impl Shell {
     }
 
     pub fn change_lobby(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(origin) = self.current_origin().cloned() {
+            self.request_switch(SwitchTarget::Address(origin), window, cx);
+            return;
+        }
         self.back_to = None;
         self.show_url_step(None, window, cx);
     }
@@ -963,10 +1013,38 @@ impl Shell {
             &view,
             window,
             |shell, _, ev: &LobbyViewEvent, window, cx| match ev {
-                LobbyViewEvent::ChangeLobby => shell.change_lobby(window, cx),
-                LobbyViewEvent::SignOut => shell.sign_out(cx),
-                LobbyViewEvent::OpenSettings => shell.open_settings(window, cx),
-                LobbyViewEvent::LeaveSettings => shell.close_settings(window, cx),
+                LobbyViewEvent::ChangeLobby => shell.command(
+                    crate::commands::Call::new(
+                        crate::commands::Id::LobbyChange,
+                        crate::commands::Args::None,
+                    ),
+                    window,
+                    cx,
+                ),
+                LobbyViewEvent::SignOut => shell.command(
+                    crate::commands::Call::new(
+                        crate::commands::Id::SignOut,
+                        crate::commands::Args::None,
+                    ),
+                    window,
+                    cx,
+                ),
+                LobbyViewEvent::OpenSettings => shell.command(
+                    crate::commands::Call::new(
+                        crate::commands::Id::SettingsOpen,
+                        crate::commands::Args::None,
+                    ),
+                    window,
+                    cx,
+                ),
+                LobbyViewEvent::LeaveSettings => shell.command(
+                    crate::commands::Call::new(
+                        crate::commands::Id::SettingsClose,
+                        crate::commands::Args::None,
+                    ),
+                    window,
+                    cx,
+                ),
                 LobbyViewEvent::Switch(pick) => shell.pick(pick.clone(), window, cx),
             },
         );
@@ -1064,8 +1142,8 @@ impl Shell {
             LobbiesEvent::SettingsChanged => {
                 let settings = self.lobbies.read(cx).settings().clone();
                 appearance::apply(&settings, cx);
-                voice_shared::follow_settings(&settings, cx);
                 cx.notify();
+                voice_shared::follow_settings(&settings, cx);
             }
         }
     }
@@ -1151,6 +1229,11 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Base Root embeds Shell without caching, so every window draw renders it once.
+        #[cfg(feature = "automation")]
+        {
+            self.frames = self.frames.saturating_add(1);
+        }
         let content = self.content(window, cx);
         #[cfg(target_os = "linux")]
         return crate::components::dim_for_dialogs(content, window, cx);
@@ -1161,19 +1244,10 @@ impl Render for Shell {
 
 impl Shell {
     fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let theme = cx.theme();
-        let background = theme.background;
-        // Any key or click ends idle; capture runs before the views handle it. Ctrl+1…9 switch
-        // Lobbies on every route.
+        // Any key or click ends idle; capture runs before the views handle it.
         let input = |el: gpui_kit::Stateful<gpui_kit::Div>, cx: &mut Context<Self>| {
-            el.on_action(
-                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
-            )
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.on_input(cx)))
-            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                this.on_input(cx);
-                this.on_key(ev, window, cx);
-            }))
+            el.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.on_input(cx)))
+                .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.on_input(cx)))
         };
         let screen = |body: gpui_kit::AnyElement,
                       bar: AppTitleBar,
@@ -1183,9 +1257,9 @@ impl Shell {
                 .size_full()
                 .flex()
                 .flex_col()
-                .bg(background)
-                .child(bar)
-                .child(body);
+                .bg(crate::ui::window_chrome(cx))
+                .child(bar.chrome())
+                .child(crate::ui::full_page(body, cx));
             crate::scale::round_to_window(shell, window, cx).into_any_element()
         };
         if self.quit != QuitState::Running {
@@ -1208,7 +1282,16 @@ impl Shell {
             .right(BarButton::settings(self.settings.is_some(), {
                 let shell = cx.weak_entity();
                 move |window, cx| {
-                    let _ = shell.update(cx, |s, cx| s.toggle_settings(window, cx));
+                    let _ = shell.update(cx, |s, cx| {
+                        s.command(
+                            crate::commands::Call::new(
+                                crate::commands::Id::SettingsToggle,
+                                crate::commands::Args::None,
+                            ),
+                            window,
+                            cx,
+                        )
+                    });
                 }
             }));
         if let (Some(page), false) = (&self.settings, matches!(self.route, Route::Lobby(_))) {

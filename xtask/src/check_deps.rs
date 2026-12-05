@@ -3,10 +3,9 @@
 //! allowed and build-dependencies never reach the binary. aws-lc is refused over every kind of
 //! edge: a second rustls provider in a test or build script is still a second provider.
 //!
-//! `lobby-desktop`'s `automation` and `gallery` features are for dev builds only. The crate
-//! refuses to compile either without debug assertions; this check refuses what would ship them
-//! anyway: the feature in the defaults, a normal dependency that turns it on, or a release
-//! profile with debug assertions.
+//! `lobby-desktop`'s `automation` feature is for dev builds only. The crate refuses to compile it
+//! without debug assertions; this check refuses what would ship it anyway: the feature in the
+//! defaults, a normal dependency that turns it on, or a release profile with debug assertions.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -100,10 +99,7 @@ pub fn check(opts: &Options) -> Result<Vec<Violation>, String> {
     Ok(found)
 }
 
-pub const GUARDED: &[(&str, &str)] = &[
-    ("lobby-desktop", "automation"),
-    ("lobby-desktop", "gallery"),
-];
+pub const GUARDED: &[(&str, &str)] = &[("lobby-desktop", "automation")];
 
 /// A dev-only feature reaching a build that is not a dev one: in the package's defaults, or
 /// turned on by a normal or build dependency (a dev-dependency, like the crate's own for its

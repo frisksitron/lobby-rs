@@ -39,7 +39,22 @@ impl Shell {
             &page,
             window,
             |shell, _, ev: &SettingsEvent, window, cx| match ev {
-                SettingsEvent::Close => shell.close_settings(window, cx),
+                SettingsEvent::Close => shell.command(
+                    crate::commands::Call::new(
+                        crate::commands::Id::SettingsClose,
+                        crate::commands::Args::None,
+                    ),
+                    window,
+                    cx,
+                ),
+                SettingsEvent::OpenCustom => shell.command(
+                    crate::commands::Call::new(
+                        crate::commands::Id::CustomOpen,
+                        crate::commands::Args::None,
+                    ),
+                    window,
+                    cx,
+                ),
             },
         ));
         let focus = page.read(cx).focus_handle();

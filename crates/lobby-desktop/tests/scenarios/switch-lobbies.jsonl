@@ -45,10 +45,11 @@
 {"shot": "switch-asks"}
 {"press": "escape"}
 {"wait": {"path": "/switch_asks", "eq": false}, "timeout_ms": 2000}
-{"expect": {"all": [{"path": "/lobby/name", "eq": "Second Lobby"}, {"path": "/lobby/voice/controls", "eq": "in_voice"}]}}
+{"expect": {"all": [{"path": "/lobby/name", "eq": "Second Lobby"}, {"path": "/lobby/voice/controls", "eq": "in_voice"}, {"inside": "voice-controls", "of": "voice-section"}]}}
 // Asked again and confirmed: Voice is left and the first Lobby opens.
 {"press": "ctrl-1"}
 {"wait": {"path": "/switch_asks", "eq": true}, "timeout_ms": 2000}
+{"press": "tab"}
 {"press": "enter"}
 {"wait": {"all": [{"path": "/lobby/name", "eq": "Test Lobby"}, {"path": "/lobby/phase", "eq": "connected"}]}, "timeout_ms": 5000}
-{"expect": {"path": "/lobby/voice/controls", "eq": "join"}}
+{"expect": {"all": [{"path": "/lobby/voice/controls", "eq": "join"}, {"path": "/lobby/members/alice/section", "eq": "online"}, {"inside": "voice-join", "of": "voice-section"}, {"not": {"inside": "member-alice", "of": "voice-section"}}]}}

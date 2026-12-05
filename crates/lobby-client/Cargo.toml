@@ -16,6 +16,7 @@ lobby-protocol.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tokio-tungstenite.workspace = true
+tokio-rustls.workspace = true
 reqwest.workspace = true
 futures-util.workspace = true
 serde.workspace = true

@@ -11,7 +11,6 @@ pub mod context_menu;
 pub mod controls;
 pub mod draft_strip;
 pub mod feed;
-pub mod floating_sheet;
 pub mod icon_disc;
 pub mod ink;
 pub mod ink_overlay;
@@ -28,6 +27,7 @@ pub mod member_panel;
 pub mod member_row;
 pub mod mention_chip;
 pub mod mention_menu;
+pub(crate) mod meta_room;
 pub mod mic_meter;
 pub mod notification_center;
 pub mod notification_entry;
@@ -40,8 +40,7 @@ pub mod tokens;
 pub mod truncated_text;
 pub mod update_pill;
 pub mod voice_bar;
-pub mod voice_face;
-pub mod voice_foot;
+pub mod voice_controls;
 pub mod voice_stats;
 pub mod watch_tile;
 
@@ -64,17 +63,17 @@ pub use auth::{
 pub use avatar::{Avatar, initials};
 pub use bar_button::BarButton;
 pub use code_input::{CodeInput, CodeTyped, CodeTyping};
-pub use composer::{FORMAT_BAR_HEIGHT, FormatBar, format_for};
+pub use composer::FormatBar;
+pub(crate) use composer::{COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, composer_key};
 pub use connection_notice::{
-    ConnectionAction, ConnectionNotice, ConnectionTone, bar_tint, connection_notice, tone_color,
+    ConnectionAction, ConnectionNotice, ConnectionTone, connection_notice, tone_color,
 };
 pub use controls::{confirm_alert, page_select, step_input};
 pub use draft_strip::{DRAFT_STRIP_H, draft_strip};
 pub use feed::{
-    ChangeMessage, Feed, FeedAction, FeedRow, MessageChange, MessageRow, Pending, TypingLine,
-    card_max_w, feed_row, feed_rows,
+    ChangeMessage, ContentColumn, Feed, FeedAction, FeedRow, MessageChange, MessageRow, Pending,
+    TypingLine, feed_row, feed_rows,
 };
-pub use floating_sheet::floating_sheet;
 pub use icon_disc::IconDisc;
 pub use lobby_switcher::{
     IconOf, LobbyAction, LobbySwitcher, SwitcherCurrent, SwitcherEntry, SwitcherPick, shown_address,
@@ -105,19 +104,16 @@ pub use title_bar::{
     AppTitleBar, CloseRequested, TITLE_BAR_HEIGHT, mark_color, mark_slots, slot_color,
 };
 pub use tokens::{
-    AvatarSize, BAR_CONTROL_H, BORDER, FIELD_H, ICON_MD, ICON_SM, ICON_XS, INLINE_H, LINE_H,
-    MEMBER_ROW_GAP, PAGE_CONTROL_H, PAGE_CONTROL_RADIUS, PERCENT_W, PULSE_FPS, READOUT_GAP,
-    ROW_HEIGHT, SURFACE_INNER_RADIUS, SURFACE_PAD, SURFACE_RADIUS, idle_color, live_red,
-    nested_radius, picture_backdrop, voice_accent,
+    AvatarSize, BAR_CONTROL_H, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, FIELD_H, ICON_MD, ICON_SM,
+    ICON_XS, INLINE_H, ISLAND_GAP, LINE_H, PAGE_CONTROL_H, PERCENT_W, PULSE_FPS, READOUT_GAP,
+    ROW_HEIGHT, SURFACE_PAD, SURFACE_RADIUS, idle_color, live_red, nested_radius, voice_accent,
 };
 pub use truncated_text::truncated_text;
 pub use update_pill::UpdatePill;
 pub use voice_bar::{
-    ShareControl, VoiceBarActions, VoiceBarModel, VoiceStrip, Waits, card_surface, voice_bar_model,
+    ShareControl, VoiceBarActions, VoiceBarModel, Waits, card_surface, voice_bar_model,
 };
-pub use voice_face::VoiceFace;
-pub use voice_foot::{FootSize, VoiceFoot};
 pub use voice_stats::{
     STATS_DIALOG_W, VoiceStatsDialog, VoiceStatsList, stats_dialog_width, stats_lines,
 };
-pub use watch_tile::{Tile, TilePaint, TilePress, WatchTile};
+pub use watch_tile::{Tile, TilePress, WatchTile};

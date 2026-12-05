@@ -13,7 +13,7 @@ Push-Location $root
 cargo xtask check-toolchain 2>&1 | Select-Object -Last 3
 Pop-Location
 
-Write-Output "`n== drive binaries (cargo xtask drive rebuilds them unless --no-build)"
+Write-Output "`n== drive binaries (cargo drive rebuilds them unless --no-build)"
 $newestSrc = Get-ChildItem -Path (Join-Path $root 'crates') -Recurse -File -Include *.rs, *.toml |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 foreach ($bin in 'lobby.exe', 'lobby-server.exe') {

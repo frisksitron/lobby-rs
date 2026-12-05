@@ -1,4 +1,4 @@
-//! `cargo xtask drive <scenario>`: runs a scenario file of `crates/lobby-desktop/tests/scenarios/`
+//! `cargo drive <scenario>`: runs a scenario file of `crates/lobby-desktop/tests/scenarios/`
 //! against the real binaries. A `lobby-server` runs on free ports with its own scratch data; each
 //! client is a `lobby` with the `automation` feature, its own data directory and a
 //! `LOBBY_INSTANCE_ID` unique per run, so parallel drives never share a pipe or tokens. Clients are
@@ -54,6 +54,10 @@ pub struct Options {
     pub instances: Option<Vec<String>>,
     pub build: bool,
     pub visible: bool,
+    /// A folder copied into each client's `custom/` before it first opens.
+    pub custom: Option<PathBuf>,
+    /// Where this drive keeps its scratch profiles and evidence, instead of `target/drive`.
+    pub output: Option<PathBuf>,
 }
 
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -70,6 +74,13 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
             }
             "--no-build" => opts.build = false,
             "--visible" => opts.visible = true,
+            "--custom" => {
+                let folder = args.next().ok_or("--custom needs a folder")?;
+                opts.custom = Some(PathBuf::from(folder));
+            }
+            "--output" => {
+                opts.output = Some(PathBuf::from(args.next().ok_or("--output needs a folder")?));
+            }
             other if other.starts_with("--") => return Err(format!("unknown option {other:?}")),
             other if opts.scenario.is_empty() => opts.scenario = other.to_owned(),
             other => return Err(format!("one scenario at a time, not {other:?}")),
@@ -295,7 +306,7 @@ impl Server {
         fs::write(
             &config,
             format!(
-                "# Written by `cargo xtask drive`.\n[lobby]\nname = \"{name}\"\n\n\
+                "# Written by `cargo drive`.\n[lobby]\nname = \"{name}\"\n\n\
                  [http]\nbind = \"127.0.0.1:{port}\"\nrate_limits = false\n\n\
                  [database]\npath = \"{db}\"\n\n[storage]\nblob_root = \"{blobs}\"\n\n\
                  [auth]\n{auth}\n[smtp]\nhost = \"127.0.0.1\"\nport = {smtp}\nfrom = \"Lobby <noreply@lobby.test>\"\n\n\
@@ -688,6 +699,20 @@ fn process_alive(pid: u32) -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
 }
 
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 fn build() -> Result<(), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let server = &["build", "-p", "lobby-server", "--bin", "lobby-server"][..];
@@ -740,9 +765,7 @@ pub fn run(opts: &Options) -> Result<String, String> {
         build()?;
     }
     // A worktree builds into the main checkout's target through CARGO_TARGET_DIR.
-    let bin = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| crate::workspace_root().join("target"), PathBuf::from)
-        .join("debug");
+    let bin = crate::target_dir(&crate::workspace_root()).join("debug");
     let exe = std::env::consts::EXE_SUFFIX;
     let (server_bin, client_bin) = (
         bin.join(format!("lobby-server{exe}")),
@@ -751,8 +774,18 @@ pub fn run(opts: &Options) -> Result<String, String> {
     // A driver that was killed leaves its servers running.
     #[cfg(target_os = "linux")]
     linux::sweep_stale_servers();
-    let run_dir = crate::workspace_root().join("target/drive").join(&name);
-    let _ = fs::remove_dir_all(&run_dir);
+    let run_dir = opts
+        .output
+        .clone()
+        .map(|path| crate::workspace_root().join(path))
+        .unwrap_or_else(|| crate::workspace_root().join("target/drive").join(&name));
+    if opts.output.is_some() {
+        if run_dir.exists() {
+            return Err(format!("--output already exists: {}", run_dir.display()));
+        }
+    } else {
+        let _ = fs::remove_dir_all(&run_dir);
+    }
     let out = run_dir.join("out");
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let mut transcript =
@@ -833,6 +866,10 @@ pub fn run(opts: &Options) -> Result<String, String> {
         .collect();
     let started = Instant::now();
     for c in clients.values_mut() {
+        if let Some(custom) = &opts.custom {
+            copy_dir(custom, &c.dir.join("custom"))
+                .map_err(|e| format!("--custom {}: {e}", custom.display()))?;
+        }
         c.open(&client_bin, opts)?;
     }
     println!(

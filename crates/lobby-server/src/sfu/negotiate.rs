@@ -34,12 +34,6 @@ use super::{
 /// uplink packet.
 const REORDER_AUDIO_PACKETS: usize = 1;
 const REORDER_AUDIO_TIMEOUT: Duration = Duration::from_millis(40);
-/// How long a video frame may take to assemble, from its first packet. A keyframe paced at a low
-/// bandwidth estimate (146 kbps was measured on an idle link) spreads 10-20 KB over up to ~1.1 s
-/// and must still arrive whole. A complete frame leaves at once, so only a frame missing a packet
-/// that is never repaired, or the frame after such a gap, waits this long. That is shorter than
-/// str0m's 2 s default, and RTX repairs most losses well inside it.
-const REORDER_VIDEO_TIMEOUT: Duration = Duration::from_millis(1500);
 const VOICE_TRACK: &str = "voice-audio";
 const SHARE_TRACK: &str = "screen-video";
 const WATCH_TRACK: &str = "watch-video";
@@ -55,7 +49,6 @@ impl Sfu {
             .enable_opus(true, false)
             .set_reordering_size_audio(REORDER_AUDIO_PACKETS)
             .set_reordering_timeout_audio(Some(REORDER_AUDIO_TIMEOUT))
-            .set_reordering_timeout_video(Some(REORDER_VIDEO_TIMEOUT))
             // BWE can only be turned on here, so every peer gets it though only a Viewer uses it.
             // Without a desired bitrate it never probes, and its pacer never holds back audio.
             .enable_bwe(Some(Bitrate::bps(BWE_START_BPS)));

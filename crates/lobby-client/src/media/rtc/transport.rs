@@ -32,12 +32,6 @@ use crate::media::{MediaError, RouteChange, StunTimings};
 /// Our jitter buffer owns audio reordering; str0m only holds one packet for 40 ms.
 const REORDER_AUDIO_PACKETS: usize = 1;
 const REORDER_AUDIO_TIMEOUT: Duration = Duration::from_millis(40);
-/// How long a video frame may take to assemble, from its first packet. A keyframe paced at a low
-/// bandwidth estimate (146 kbps was measured on an idle link) spreads 10-20 KB over up to ~1.1 s
-/// and must still arrive whole. A complete frame leaves at once, so only a frame missing a packet
-/// that is never repaired, or the frame after such a gap, waits this long. RTX repairs most losses
-/// well inside it.
-const REORDER_VIDEO_TIMEOUT: Duration = Duration::from_millis(1500);
 /// The one video codec, as the SFU offers it.
 const H264_PT: u8 = 108;
 const H264_RTX_PT: u8 = 109;
@@ -110,7 +104,6 @@ impl Transport {
             .enable_opus(true, false)
             .set_reordering_size_audio(REORDER_AUDIO_PACKETS)
             .set_reordering_timeout_audio(Some(REORDER_AUDIO_TIMEOUT))
-            .set_reordering_timeout_video(Some(REORDER_VIDEO_TIMEOUT))
             .set_stats_interval(Some(super::STATS_EVERY))
             // Paces the video at the estimate; audio is never held back.
             .enable_bwe(Some(Bitrate::bps(BWE_START_BPS)));
@@ -145,7 +138,7 @@ impl Transport {
     pub fn desire(&mut self, bps: u64) {
         if bps != self.desired_bps {
             self.desired_bps = bps;
-            self.rtc.bwe().set_desired_bitrate(Bitrate::bps(bps));
+            self.rtc.bwe().set_bitrate(Bitrate::ZERO, Bitrate::bps(bps));
         }
     }
 

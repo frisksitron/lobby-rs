@@ -456,7 +456,14 @@ impl Run {
 fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = io::Read::read(&mut file, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
     Ok(hex(&hash.finalize()))
 }
 

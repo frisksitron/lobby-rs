@@ -245,9 +245,9 @@ impl LayerNorm {
 /// each side. `w` is `[tap][channel]`; output row `fo` reads input rows `fo * stride - 1 ..`.
 fn depthwise(x: &[f32], w: &[f32], stride: usize, y: &mut [f32]) {
     let n_in = x.len() / C;
-    for (fo, yr) in y.chunks_exact_mut(C).enumerate() {
+    for (fo, yr) in y.as_chunks_mut::<C>().0.iter_mut().enumerate() {
         yr.fill(0.0);
-        for (k, wk) in w.chunks_exact(C).enumerate() {
+        for (k, wk) in w.as_chunks::<C>().0.iter().enumerate() {
             let fi = (fo * stride + k).wrapping_sub(1);
             if fi < n_in {
                 for ((o, xv), wv) in yr.iter_mut().zip(&x[fi * C..fi * C + C]).zip(wk) {
@@ -304,10 +304,10 @@ impl SubPixel {
         let n_in = x.len() / C;
         let factor = self.dw.len();
         let tmp = &mut tmp[..y.len()];
-        for (row, out) in tmp.chunks_exact_mut(C).enumerate() {
+        for (row, out) in tmp.as_chunks_mut::<C>().0.iter_mut().enumerate() {
             let (f, s) = (row / factor, row % factor);
             out.fill(0.0);
-            for (k, wk) in self.dw[s].chunks_exact(C).enumerate() {
+            for (k, wk) in self.dw[s].as_chunks::<C>().0.iter().enumerate() {
                 let fi = (f + k).wrapping_sub(1);
                 if fi < n_in {
                     for ((o, xv), wv) in out.iter_mut().zip(&x[fi * C..fi * C + C]).zip(wk) {
@@ -337,7 +337,12 @@ impl Pathway {
 
     /// `y = relu(skip * scale + bias) + y`
     pub fn forward(&self, skip: &[f32], y: &mut [f32]) {
-        for (sr, yr) in skip.chunks_exact(C).zip(y.chunks_exact_mut(C)) {
+        for (sr, yr) in skip
+            .as_chunks::<C>()
+            .0
+            .iter()
+            .zip(y.as_chunks_mut::<C>().0.iter_mut())
+        {
             for (((s, o), a), b) in sr
                 .iter()
                 .zip(yr.iter_mut())
@@ -382,7 +387,7 @@ impl SqueezedGru {
     pub fn forward(&self, x: &[f32], h: &mut [f32], s: &mut GruScratch, y: &mut [f32]) {
         self.linear_in.forward(x, &mut s.a);
         relu(&mut s.a);
-        for (cell, h) in self.cells.iter().zip(h.chunks_exact_mut(HID)) {
+        for (cell, h) in self.cells.iter().zip(h.as_chunks_mut::<HID>().0.iter_mut()) {
             cell.step(&s.a, h, &mut s.gi, &mut s.gh);
             s.a.copy_from_slice(h);
         }

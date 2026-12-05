@@ -905,7 +905,7 @@ mod tests {
 
     impl Gpu {
         fn draw(&mut self) -> Option<Lease> {
-            for px in self.picture.chunks_exact_mut(4) {
+            for px in self.picture.as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&noise_pixel(&mut self.noise));
             }
             self.upload.put(&self.picture, (0, 0, SIZE.0, SIZE.1));

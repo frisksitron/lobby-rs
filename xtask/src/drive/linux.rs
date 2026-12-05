@@ -1,4 +1,4 @@
-//! The Linux half of `cargo xtask drive`. Windows opens the driven windows off screen; here they
+//! The Linux half of `cargo drive`. Windows opens the driven windows off screen; here they
 //! open in a headless sway of the run's own (software renderer, a private `XDG_RUNTIME_DIR`), so
 //! nothing appears on the person's desktop and `grim` can photograph what GPUI drew, which its
 //! Wayland windows cannot render to an image themselves. `--visible` skips the compositor: the
@@ -325,7 +325,7 @@ impl Desktop {
         fs::write(
             &conf,
             format!(
-                "# Written by `cargo xtask drive`.\ndefault_border none\n\
+                "# Written by `cargo drive`.\ndefault_border none\n\
                  default_floating_border none\nfocus_follows_mouse no\n\
                  output * resolution {OUTPUT} position 0 0 scale {scale}\n\
                  for_window [shell=\"xdg_shell\"] floating enable\n"

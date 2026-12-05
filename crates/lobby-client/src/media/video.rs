@@ -2,7 +2,7 @@
 //! the format GPUI's `RenderImage` holds.
 
 #[cfg(windows)]
-use std::num::NonZeroUsize;
+use std::{borrow::Cow, num::NonZeroUsize};
 use std::{
     fmt,
     sync::{
@@ -20,10 +20,10 @@ use lobby_protocol::UserId;
 #[cfg(any(test, feature = "test-support"))]
 use lobby_protocol::encoder::fit;
 use tokio::sync::mpsc;
+#[cfg(windows)]
+use yuvutils_rs::YuvBiPlanarImage;
 #[cfg(any(test, feature = "test-support"))]
 use yuvutils_rs::{BufferStoreMut, YuvPlanarImageMut};
-#[cfg(windows)]
-use yuvutils_rs::{YuvBiPlanarImage, YuvPlanarImage};
 #[cfg(any(windows, test, feature = "test-support"))]
 use yuvutils_rs::{YuvConversionMode, YuvRange, YuvStandardMatrix};
 
@@ -120,7 +120,7 @@ pub(crate) fn scaled_for(source: (u32, u32), paint: Option<(u32, u32)>) -> Optio
     (smaller && pw.min(ph) >= SCALED_MIN).then(|| (pw.min(source.0), ph.min(source.1)))
 }
 
-#[cfg(any(windows, test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct I420 {
     pub width: u32,
     pub height: u32,
@@ -129,7 +129,7 @@ pub(crate) struct I420 {
     pub v: Vec<u8>,
 }
 
-#[cfg(any(windows, test, feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 impl I420 {
     pub fn empty() -> I420 {
         I420 {
@@ -230,75 +230,45 @@ impl Converter {
 }
 
 #[cfg(windows)]
-pub(crate) struct Planes<'a> {
-    pub width: u32,
-    pub height: u32,
-    pub y: (&'a [u8], u32),
-    pub u: (&'a [u8], u32),
-    pub v: (&'a [u8], u32),
-}
-
-#[cfg(windows)]
-impl I420 {
-    pub fn planes(&self) -> Planes<'_> {
-        let chroma = self.chroma_width();
-        Planes {
-            width: self.width,
-            height: self.height,
-            y: (&self.y, self.width),
-            u: (&self.u, chroma),
-            v: (&self.v, chroma),
-        }
-    }
-}
-
-/// An NV12 picture: luma with its row stride, then interleaved chroma in `width`-byte rows.
-#[cfg(windows)]
-pub(crate) struct Nv12Planes<'a> {
-    pub width: u32,
-    pub height: u32,
-    pub y: (&'a [u8], u32),
-    pub uv: &'a [u8],
-}
-
-#[cfg(windows)]
 fn colour(e: yuvutils_rs::YuvError) -> MediaError {
     MediaError::Video(format!("colour conversion: {e}"))
 }
 
+/// Converts a pitched NV12 picture (`height` rows of luma, then `height / 2` of interleaved
+/// chroma, each `pitch` bytes wide) into tightly packed BGRA.
 #[cfg(windows)]
-pub(crate) fn i420_to_bgra(p: &Planes<'_>, bands: NonZeroUsize) -> Result<Vec<u8>, MediaError> {
-    in_bands((p.width, p.height), bands, |first_row, rows, out| {
-        let chroma_row = first_row / 2;
-        let image = YuvPlanarImage {
-            y_plane: &p.y.0[first_row * p.y.1 as usize..],
-            y_stride: p.y.1,
-            u_plane: &p.u.0[chroma_row * p.u.1 as usize..],
-            u_stride: p.u.1,
-            v_plane: &p.v.0[chroma_row * p.v.1 as usize..],
-            v_stride: p.v.1,
-            width: p.width,
-            height: rows,
-        };
-        yuvutils_rs::yuv420_to_bgra(&image, out, p.width * 4, RANGE, MATRIX).map_err(colour)
-    })
-}
-
-#[cfg(windows)]
-pub(crate) fn nv12_to_bgra(p: &Nv12Planes<'_>, bands: NonZeroUsize) -> Result<Vec<u8>, MediaError> {
-    let row = p.width as usize;
-    in_bands((p.width, p.height), bands, |first_row, rows, out| {
+pub(crate) fn nv12_to_bgra(
+    bytes: &[u8],
+    pitch: usize,
+    (width, height): (u32, u32),
+    bands: NonZeroUsize,
+) -> Result<Vec<u8>, MediaError> {
+    let (w, h) = (width as usize, height as usize);
+    let (y, uv) = bytes.split_at(pitch * h);
+    let uv = &uv[..pitch * (h / 2)];
+    // yuvutils takes interleaved chroma only without row padding.
+    let tight: Cow<'_, [u8]> = if pitch == w {
+        Cow::Borrowed(uv)
+    } else {
+        let mut tight = Vec::with_capacity(w * (h / 2));
+        for row in uv.chunks_exact(pitch) {
+            tight.extend_from_slice(&row[..w]);
+        }
+        Cow::Owned(tight)
+    };
+    let y_stride = pitch as u32;
+    in_bands((width, height), bands, |first_row, rows, out| {
         let image = YuvBiPlanarImage {
-            y_plane: &p.y.0[first_row * p.y.1 as usize..],
-            y_stride: p.y.1,
+            y_plane: &y[first_row * pitch..],
+            y_stride,
             // Exactly this band's rows: yuvutils wants interleaved chroma to the byte.
-            uv_plane: &p.uv[first_row / 2 * row..][..rows.div_ceil(2) as usize * row],
-            uv_stride: p.width,
-            width: p.width,
+            uv_plane: &tight[first_row / 2 * w..][..rows.div_ceil(2) as usize * w],
+            uv_stride: width,
+            width,
             height: rows,
         };
         let mode = YuvConversionMode::Balanced;
-        yuvutils_rs::yuv_nv12_to_bgra(&image, out, p.width * 4, RANGE, MATRIX, mode).map_err(colour)
+        yuvutils_rs::yuv_nv12_to_bgra(&image, out, width * 4, RANGE, MATRIX, mode).map_err(colour)
     })
 }
 

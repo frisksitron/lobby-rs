@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, ClickEvent, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, RenderOnce, SharedString,
+    IntoElement, MouseButton, ParentElement as _, Render, RenderOnce, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, TestSupportExt as _, Window,
     assets::IconName,
     base::{Radio, RadioGroup, spring},
@@ -35,7 +35,6 @@ pub struct HandOverView {
 struct HeirRadio {
     id: ElementId,
     checked: bool,
-    tab_stop: bool,
     focus: FocusHandle,
     position: (usize, usize),
     name: SharedString,
@@ -45,7 +44,11 @@ struct HeirRadio {
 impl RenderOnce for HeirRadio {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (primary, input, ring_color) = (theme.primary, theme.input, theme.ring);
+        let (primary, input, ring_color) = (
+            theme.primary,
+            ui::contrast::colours(cx).field_edge,
+            theme.ring,
+        );
         let (tick_ink, rest_fill) = (theme.primary_foreground, theme.input_background());
         let (round, spring_control) = (theme.radius_full(), theme.motion_tokens().spring_control);
         let tick = spring(
@@ -86,7 +89,6 @@ impl RenderOnce for HeirRadio {
         };
         Radio::new(self.id)
             .checked(self.checked)
-            .tab_stop(self.tab_stop)
             .track_focus(&self.focus)
             .accessibility_label(self.name)
             .set_position(self.position.0, self.position.1)
@@ -113,6 +115,15 @@ impl HandOverView {
         }
     }
 
+    /// Focuses the first heir radio so arrow keys work as soon as the dialog opens.
+    pub fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus
+            .resize_with(self.heirs.len(), || cx.focus_handle());
+        if let Some(first) = self.focus.first() {
+            window.focus(first, cx);
+        }
+    }
+
     pub fn heir(&self) -> Option<UserId> {
         self.picked.map(|ix| self.heirs[ix].0.clone())
     }
@@ -120,27 +131,6 @@ impl HandOverView {
     fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.picked = Some(ix);
         cx.notify();
-    }
-
-    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.heirs.len() as isize;
-        if len == 0 {
-            return;
-        }
-        let from = self
-            .focus
-            .iter()
-            .position(|h| h.is_focused(window))
-            .or(self.picked);
-        let ix = match from {
-            Some(at) => (at as isize + by).rem_euclid(len) as usize,
-            None if by > 0 => 0,
-            None => (len - 1) as usize,
-        };
-        self.pick(ix, cx);
-        if let Some(handle) = self.focus.get(ix) {
-            window.focus(handle, cx);
-        }
     }
 
     /// Cancel, and the Leave that waits for a pick and names it.
@@ -164,7 +154,7 @@ impl HandOverView {
             .child(
                 ui::Button::new("hand-over-leave")
                     .debug_selector(|| "hand-over-leave".into())
-                    .variant(ui::Variant::Danger)
+                    .variant(ui::Variant::Destructive)
                     .size(ui::Size::Page)
                     .label(copy::hand_over_and_leave(name.as_deref()))
                     .disabled(heir.is_none())
@@ -188,7 +178,6 @@ impl Render for HandOverView {
         };
         let count = self.heirs.len();
         self.focus.resize_with(count, || cx.focus_handle());
-        let tab_ix = self.picked.unwrap_or(0);
         let rows = self.heirs.iter().enumerate().map(|(ix, (_, name))| {
             let picked = self.picked == Some(ix);
             let (name, label) = (name.clone(), name.clone());
@@ -196,7 +185,7 @@ impl Render for HandOverView {
                 .id(SharedString::from(format!("heir-{name}")))
                 .h(u(HEIR_ROW_H))
                 .px_2()
-                .rounded(cx.theme().radius)
+                .rounded(u(crate::scale::CONTROL_RADIUS))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -216,22 +205,12 @@ impl Render for HandOverView {
                 .child(HeirRadio {
                     id: ("heir-radio", ix).into(),
                     checked: picked,
-                    tab_stop: ix == tab_ix,
                     focus: self.focus[ix].clone(),
                     position: (ix + 1, count),
                     name: label,
                     on_pick: Rc::new(cx.listener(move |v, _: &ClickEvent, _, cx| v.pick(ix, cx))),
                 })
                 .test_support()
-        });
-        let on_key = cx.listener(|v, event: &KeyDownEvent, window, cx| {
-            let by = match event.keystroke.key.as_str() {
-                "up" | "left" => -1,
-                "down" | "right" => 1,
-                _ => return,
-            };
-            v.step(by, window, cx);
-            cx.stop_propagation();
         });
         div()
             .id("hand-over")
@@ -245,7 +224,6 @@ impl Render for HandOverView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .on_key_down(on_key)
                     .children(rows),
             )
             .test_support()

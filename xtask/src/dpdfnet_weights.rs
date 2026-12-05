@@ -211,8 +211,10 @@ fn initialiser(tensor: &[u8]) -> Result<Option<(&str, T)>, String> {
     }
     if let Some(raw) = raw {
         data = raw
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
             .collect();
     }
     Ok(Some((name, T { dims, data })))
@@ -435,9 +437,11 @@ fn export(g: &Onnx) -> Result<Vec<u8>, String> {
     let re = conv_taps(g.input("enc/df_conv0/df_conv0.1/convs.0/Conv", 1)?);
     let im = conv_taps(g.input("enc/df_conv0/df_conv0.1/convs.1/Conv", 1)?);
     let taps: Vec<f32> = re
-        .chunks_exact(32)
-        .zip(im.chunks_exact(32))
-        .flat_map(|(a, b)| [a, b].concat())
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .zip(im.as_chunks::<32>().0.iter())
+        .flat_map(|(a, b)| a.iter().chain(b.iter()).copied())
         .collect();
     w.put("enc.df_conv0.w", &[3, 3, 64], &taps);
     w.gemm("enc.df_conv0.pw", "enc/df_conv0/df_conv0.2/Conv")?;

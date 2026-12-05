@@ -1,5 +1,5 @@
 //! Why a write was refused. `Display` is the copy the client shows. The REST edge (`error.rs`) and
-//! the WebSocket edge (`ws/refusal.rs`) each map it to the wire, once.
+//! the WebSocket edge (`refusal.rs`) each map it to the wire, once.
 
 use crate::db::{DbError, admission::TicketRefused, users::Taken};
 

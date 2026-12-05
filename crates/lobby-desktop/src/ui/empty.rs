@@ -62,7 +62,7 @@ impl RenderOnce for Empty {
             .justify_center()
             .gap_4()
             .p_6()
-            .rounded(theme.radius_tokens().xl)
+            .rounded(crate::scale::u(crate::scale::CONTROL_RADIUS))
             .text_center()
             .text_color(theme.foreground)
             .refine_style(&self.style)

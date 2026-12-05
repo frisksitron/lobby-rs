@@ -16,11 +16,12 @@ enum Step {
 /// The checks that take seconds come first, so a long comment line or a banned dependency is
 /// reported before the minutes of clippy and tests. `check-toolchain` leads them because the
 /// builds after it need cmake.
-const STEPS: [(&str, Step); 13] = [
+const STEPS: [(&str, Step); 14] = [
     ("fmt", Step::Cargo(&["fmt", "--all", "--check"])),
     ("check-toolchain", Step::Xtask("check-toolchain")),
     ("check-comments", Step::Xtask("check-comments")),
     ("check-px", Step::Xtask("check-px")),
+    ("check-corners", Step::Xtask("check-corners")),
     ("check-kit", Step::Xtask("check-kit")),
     ("check-commits", Step::Xtask("check-commits")),
     ("check-deps", Step::Xtask("check-deps")),
@@ -40,11 +41,21 @@ const STEPS: [(&str, Step); 13] = [
         "clippy shipped",
         Step::Cargo(&["clippy", "--workspace", "--", "-D", "warnings"]),
     ),
-    // In the workspace xtask turns the server's test-support on. Alone, the server is what the
-    // image builds.
+    // `drive` is off by default so `clippy shipped` checks `lobby-server` without `test-support`,
+    // as the image builds it. Check `drive` on its own so it cannot drift.
     (
-        "clippy server",
-        Step::Cargo(&["clippy", "-p", "lobby-server", "--", "-D", "warnings"]),
+        "clippy drive",
+        Step::Cargo(&[
+            "clippy",
+            "-p",
+            "xtask",
+            "--features",
+            "drive",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ]),
     ),
     // Not the examples: clippy has checked that they build, and building them takes a minute.
     (

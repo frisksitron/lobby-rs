@@ -16,7 +16,6 @@ const POLL: Duration = Duration::from_millis(20);
 fn monitor_with_no_call_plays_the_microphone_through_the_rack_until_dropped() {
     let (media, mut speakers) = tone_with_capture(440.0);
     media.monitor.set_on(true);
-    let levels = media.levels.clone();
     let monitor = MicTest::monitored(media);
     let mut heard = Vec::new();
     let started = Instant::now();
@@ -33,11 +32,6 @@ fn monitor_with_no_call_plays_the_microphone_through_the_rack_until_dropped() {
     assert!(
         share > 0.5,
         "the speakers play the microphone's tone: {share}"
-    );
-    let rack = levels.read();
-    assert!(
-        rack.mic_db > -40.0 && rack.out_db > -40.0,
-        "the rack's levels follow it: {rack:?}"
     );
 
     drop(monitor);

@@ -149,7 +149,9 @@ impl LobbyView {
             };
             return (
                 state,
-                forward(cx, |v: &mut Self, (), _, cx| v.toggle_pen(cx)),
+                forward(cx, |v: &mut Self, (), window, cx| {
+                    v.command(crate::commands::Id::Pen, window, cx)
+                }),
             );
         }
         let state = ToolbarState::Mine {
@@ -159,19 +161,19 @@ impl LobbyView {
                 Blocked::Unavailable => PEN_UNAVAILABLE,
             }),
         };
-        let toggle = forward(cx, move |v: &mut Self, (), _, cx| {
-            v.set_drawing(!drawing, cx)
+        let toggle = forward(cx, move |v: &mut Self, (), window, cx| {
+            v.command(crate::commands::Id::Drawing, window, cx)
         });
         (state, toggle)
     }
 
-    fn set_drawing(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_drawing(&mut self, on: bool, cx: &mut Context<Self>) {
         self.session
             .update(cx, |s, cx| s.dispatch(Intent::SetDrawing(on), cx));
         cx.notify();
     }
 
-    fn toggle_pen(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_pen(&mut self, cx: &mut Context<Self>) {
         let Some(shown) = self.viewing.shown_mut() else {
             return;
         };

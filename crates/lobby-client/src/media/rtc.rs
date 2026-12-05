@@ -118,7 +118,6 @@ impl EncodedFrame {
 #[derive(Debug, Default)]
 pub(crate) struct TransportView {
     pub local: Mutex<Option<SocketAddr>>,
-    pub stale_source: AtomicU64,
     pub video_frames: AtomicU64,
     pub video_bytes: AtomicU64,
     #[cfg(feature = "test-support")]
@@ -136,6 +135,7 @@ impl TransportView {
 struct Counters {
     ignored_datagrams: u64,
     socket_errors: u64,
+    stale_source: u64,
 }
 
 pub(crate) struct RtcTask {
@@ -320,7 +320,7 @@ impl RtcTask {
             overflow = self.voice.counters.overflow,
             ignored_datagrams = self.counters.ignored_datagrams,
             socket_errors = self.counters.socket_errors,
-            stale_source = self.view.stale_source.load(Ordering::Relaxed),
+            stale_source = self.counters.stale_source,
             "voice transport stopped"
         );
     }
@@ -345,7 +345,7 @@ impl RtcTask {
                         }
                     }
                     Sent::Stale => {
-                        self.view.stale_source.fetch_add(1, Ordering::Relaxed);
+                        self.counters.stale_source += 1;
                     }
                     Sent::Failed(e) => {
                         self.counters.socket_errors += 1;

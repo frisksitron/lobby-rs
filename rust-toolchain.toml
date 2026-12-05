@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.95"
+channel = "1.100"
 components = ["rustfmt", "clippy"]
 # Linux CI builds for its own host target.
 targets = ["x86_64-pc-windows-msvc"]

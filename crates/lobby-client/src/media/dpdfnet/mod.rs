@@ -69,14 +69,20 @@ impl Dpdfnet {
         self.forward
             .process_with_scratch(&mut self.time, &mut self.bins, &mut self.fft_scratch)
             .expect("the plan fits its buffers");
-        for (pair, bin) in self.spectrum.chunks_exact_mut(2).zip(&self.bins) {
+        for (pair, bin) in self
+            .spectrum
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(&self.bins)
+        {
             pair[0] = bin.re;
             pair[1] = bin.im;
         }
 
         self.network.process(&mut self.spectrum);
 
-        for (bin, pair) in self.bins.iter_mut().zip(self.spectrum.chunks_exact(2)) {
+        for (bin, pair) in self.bins.iter_mut().zip(self.spectrum.as_chunks::<2>().0) {
             *bin = Complex32::new(pair[0], pair[1]);
         }
         // A real signal's DC and Nyquist bins have no imaginary part; the inverse FFT refuses one.

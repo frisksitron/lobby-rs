@@ -19,7 +19,7 @@ use crate::{
     db::{
         self,
         blobs::{self, NewBlob},
-        icon, users,
+        settings, users,
     },
 };
 
@@ -144,7 +144,7 @@ impl Domain {
                 if users::active_profile(&mut tx, &me).await?.is_none() {
                     return Err(WriteError::Removed);
                 }
-                let current = icon::get(&mut tx).await?;
+                let current = settings::icon(&mut tx).await?;
                 if new.is_none() && current.is_none() {
                     return Ok(w.lobby.info());
                 }
@@ -152,7 +152,7 @@ impl Domain {
                     insert_row(&mut tx, new, &me, now).await?;
                 }
                 let id = new.as_ref().map(|n| n.blob.id.clone());
-                icon::set(&mut tx, id.as_ref(), now).await?;
+                settings::set_icon(&mut tx, id.as_ref(), now).await?;
                 let old = delete_row(&mut tx, current.as_ref()).await?;
                 tx.commit().await?;
                 settle(&w.blobs, new, old);

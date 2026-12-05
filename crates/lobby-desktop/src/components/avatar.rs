@@ -12,7 +12,8 @@ use gpui_kit::{
 
 use super::tokens::{AvatarSize, mark_on_dark};
 use crate::kit::{ActiveTheme as _, oklch};
-use crate::scale::u;
+use crate::scale::{CONTROL_RADIUS, u};
+use crate::ui::nested_radius;
 
 const STOP_WORDS: [&str; 5] = ["the", "a", "an", "our", "my"];
 pub(super) const IDENTITY_HUES: usize = 12;
@@ -105,7 +106,11 @@ impl RenderOnce for Avatar {
             Paint::Identity => identity_colors(&self.name),
             Paint::Primary => (theme.primary, theme.primary_foreground, theme.primary),
             Paint::Fill(color) => {
-                let color = mark_on_dark(color);
+                let color = if theme.is_dark() {
+                    mark_on_dark(color)
+                } else {
+                    color
+                };
                 (color, gpui_kit::white(), color)
             }
         };
@@ -116,7 +121,13 @@ impl RenderOnce for Avatar {
         } else {
             border
         };
-        let radius = if circle { side / 2. } else { side * 0.28 };
+        let radius = if circle {
+            side / 2.
+        } else if self.size == AvatarSize::SwitcherMark {
+            nested_radius(CONTROL_RADIUS, 2.)
+        } else {
+            side * 0.28
+        };
         let text = initials(&self.name);
         // Two letters need a smaller size to sit inside the same box.
         let scale = if text.chars().count() > 1 { 0.42 } else { 0.5 };

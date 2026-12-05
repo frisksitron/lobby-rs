@@ -65,7 +65,7 @@ impl Shot {
 
     fn save(&self, path: &Path) -> anyhow::Result<()> {
         let mut rgba = self.bgra.clone();
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
             px[3] = 255;
         }
@@ -77,7 +77,9 @@ impl Shot {
 
     fn black(&self) -> usize {
         self.bgra
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|px| px[..3] == [0, 0, 0])
             .count()
     }

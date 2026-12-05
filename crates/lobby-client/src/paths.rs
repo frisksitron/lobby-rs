@@ -1,5 +1,6 @@
 //! Where the client keeps its files: logs under `<data_dir>/logs`, the
-//! Lobbies in `<data_dir>/state.json`, the media cache under `<data_dir>/cache`.
+//! Lobbies in `<data_dir>/state.json`, the media cache under `<data_dir>/cache`, the person's
+//! files under `<data_dir>/custom`.
 
 use std::path::{Path, PathBuf};
 
@@ -48,6 +49,11 @@ impl Paths {
 
     pub fn state_file(&self) -> PathBuf {
         self.data_dir.join("state.json")
+    }
+
+    /// The person's own folder: how Lobby looks, in files they or their agent edit.
+    pub fn custom_dir(&self) -> PathBuf {
+        self.data_dir.join("custom")
     }
 
     /// One Lobby's blobs, content-addressed:

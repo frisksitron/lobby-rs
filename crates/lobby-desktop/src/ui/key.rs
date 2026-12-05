@@ -1,45 +1,51 @@
-//! A control with a fill or an edge at rest is a key. Its face keeps the control's box and a lip,
-//! a step darker than the face at rest, hangs under it. A press drops the face onto the lip, and a
+//! A control with a fill or an edge at rest is a key. Its box contains its face and a lip,
+//! a step darker than the face at rest. A press drops the face onto the lip, and a
 //! latched or inert key lies flush. A switch's or a slider's thumb is a small key, its lip inside.
 
 use gpui_kit::{
     AbsoluteLength, AnyElement, App, Background, BoxShadow, DefiniteLength, Div, Hsla,
     InteractiveElement as _, IntoElement as _, Length, ParentElement as _, Pixels, StyleRefinement,
-    Styled as _, Window, black, div, prelude::FluentBuilder as _,
+    Styled as _, Window, black, div, prelude::FluentBuilder as _, px,
 };
 
-use super::{focus, motion};
+use super::{Size, motion};
 use crate::{kit::ActiveTheme as _, scale::device};
 
 /// How much darker than its face at rest a lip is, in OKLab lightness. A fixed step, not a share
 /// of the fill: a share of a dark fill is nothing, and its lip would melt into a dark page.
 const LIP_SHADE: f32 = 0.15;
-/// The same for an edged key whose fill is see-through, from its edge: a [`LIP_SHADE`] step off
-/// the theme's edge lands on the page's own lightness.
-const EDGE_LIP_SHADE: f32 = 0.2;
 /// How much lighter than its face a key's top edge is, in OKLab lightness: its catch-light.
 const CATCH: f32 = 0.05;
+const NEUTRAL_CATCH: f32 = 0.15;
 /// A key at least this tall, in design pixels, stands on a 2 px lip; a shorter one on 1 px.
 const TALL: f32 = 32.;
 /// The group of the control a key's face lies in, whose hover the face takes.
 pub(super) const GROUP: &str = "key";
 
-/// The lip under a control whose face rests as `fill` inside a drawn `edge`. `None` when it has
-/// neither at rest: such a control is flat, and answers a press with colour alone.
-pub(super) fn lip(fill: Background, edge: Option<Hsla>) -> Option<Hsla> {
-    let fill = fill.as_solid().filter(|fill| !fill.is_transparent());
-    match (fill, edge.filter(|edge| !edge.is_transparent())) {
-        (Some(fill), _) if fill.is_opaque() => Some(shade(fill, LIP_SHADE)),
-        (_, Some(edge)) => Some(shade(edge, EDGE_LIP_SHADE)),
-        (wash, None) => wash.map(|wash| shade(wash, LIP_SHADE)),
+pub(super) fn lip(fill: Background, on_chrome: bool, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let wall = shade(
+        fill.as_solid()
+            .filter(|fill| fill.is_opaque())
+            .unwrap_or(theme.background),
+        LIP_SHADE,
+    );
+    if on_chrome {
+        let limit = shade(theme.sidebar, 0.07);
+        shade(wall, (lightness(wall) - lightness(limit)).max(0.))
+    } else {
+        wall
     }
+}
+
+pub(super) fn hairline(window: &Window) -> Pixels {
+    px(1. / window.scale_factor()) // px: one physical pixel
 }
 
 /// Where a key's face is on its lip.
 #[derive(Clone, Copy)]
 pub(super) struct Key {
-    /// The lip's height, in design pixels.
-    lip: f32,
+    lip: Pixels,
     /// How far the face has gone down onto the lip, 0 to 1.
     sink: f32,
     /// How far the key stands off its surface: 1 at rest, 0 latched or inert.
@@ -49,37 +55,34 @@ pub(super) struct Key {
 
 impl Key {
     /// A key on the box `style`, whose lip is `wall`, `sink` of the way down under a press.
-    /// Latched or inert, it lies flush with its neighbours; it stands back up at once, since a lip
-    /// of one or two pixels can only grow in whole-pixel steps, which read as a stutter.
+    /// Latched or inert, it has no lip; it stands back up at once, since a lip of one or two
+    /// pixels can only grow in whole-pixel steps, which read as a stutter.
     pub(super) fn new(
         style: &StyleRefinement,
+        size: Size,
         wall: Hsla,
         sink: f32,
-        latched: bool,
+        flush: bool,
         window: &Window,
     ) -> Self {
-        let short = design_height(style, window).is_some_and(|height| height < TALL);
+        let height = design_height(style, window)
+            .unwrap_or_else(|| size.height().to_pixels(window.rem_size()) / device(1., window));
         Self {
-            lip: if short { 1. } else { 2. },
+            lip: hairline(window) * if height < TALL { 1. } else { 2. },
             sink,
-            stand: if latched { 0. } else { 1. },
+            stand: if flush { 0. } else { 1. },
             wall,
         }
     }
 
-    /// How far the face, and the content on it, is under its place in the box, in design pixels.
-    pub(super) fn sunk(self) -> f32 {
-        self.lip * self.sink
-    }
-
-    /// How far the key reaches under its box, in design pixels.
-    fn below(self) -> f32 {
-        self.lip * self.stand.max(self.sink)
+    /// The content follows the centre of the face above the lip.
+    pub(super) fn sunk(self) -> Pixels {
+        let band = (self.stand - self.sink).max(0.);
+        self.lip * (self.sink - band) / 2.
     }
 
     /// The face on the box `style`, filled with `fill`, or with `hover` while the pointer is on
-    /// its [`GROUP`]. Where the box has a border, the face draws it in `rim`, around the face and
-    /// not the lip.
+    /// its [`GROUP`]. The rim follows the face's outline above the lip.
     pub(super) fn face(
         self,
         style: &StyleRefinement,
@@ -100,15 +103,22 @@ impl Key {
         };
         // An absolute child is placed inside its parent's border: the face reaches over it.
         let edge = length(style.border_widths.top);
-        let band = device(self.lip * (self.stand - self.sink).max(0.), window);
+        let line = hairline(window);
+        let drop = line * (self.lip / line * self.sink).round();
+        let band = (self.lip * self.stand - drop).max(Pixels::ZERO);
         let lip = (band > Pixels::ZERO).then(|| BoxShadow::new(Pixels::ZERO, -band, self.wall));
         let shadows = |fill: Background| -> Vec<BoxShadow> {
-            // An edge is already a line of light around the face.
             let catch = fill
                 .as_solid()
                 .filter(|_| edge == Pixels::ZERO && self.stand > 0.)
-                .and_then(|fill| Some(motion::mix(fill, catch_light(fill, cx)?, self.stand)))
-                .map(|catch| BoxShadow::new(Pixels::ZERO, device(1., window), catch));
+                .and_then(|fill| {
+                    if fill.is_opaque() {
+                        catch_light(fill, cx)
+                    } else {
+                        Some(gpui_kit::white().opacity(NEUTRAL_CATCH))
+                    }
+                })
+                .map(|catch| BoxShadow::new(Pixels::ZERO, line, catch));
             lip.clone()
                 .into_iter()
                 .chain(catch)
@@ -116,36 +126,43 @@ impl Key {
                 .collect()
         };
         rounded(div())
+            .id("key-face")
             .absolute()
             .left(-edge)
             .right(-edge)
-            .top(device(self.sunk(), window) - edge)
-            .bottom(-edge - device(self.below(), window))
+            .top(drop - edge)
+            // The silhouette, including the lip, ends at the layout box in every state.
+            .bottom(-edge)
             .bg(fill)
             .shadow(shadows(fill))
             .when_some(hover, |face, hover| {
                 face.group_hover(GROUP, |s| s.bg(hover).shadow(shadows(hover)))
             })
-            // Paint order is fill, inset shadows, children, border: a border of the face's own
-            // would run round the lip, so the rim is a child that stops where the lip starts.
-            .when(edge > Pixels::ZERO, |face| {
-                face.child(
-                    rounded(div())
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .bottom(band)
-                        .border(edge)
-                        .border_color(rim),
-                )
+            .child({
+                let mut outline = rounded(div())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom(band)
+                    .border(edge.max(line))
+                    .border_color(rim);
+                let widths = &mut outline.style().border_widths;
+                // Square sides meet the next segment at its existing divider.
+                if edge == Pixels::ZERO {
+                    if length(radii.top_left) == Pixels::ZERO {
+                        widths.left = None;
+                    }
+                    if length(radii.top_right) == Pixels::ZERO {
+                        widths.right = None;
+                    }
+                    if band > Pixels::ZERO {
+                        widths.bottom = None;
+                    }
+                }
+                outline
             })
             .into_any_element()
-    }
-
-    /// The keyboard focus ring around the key and its lip on the box `style`.
-    pub(super) fn ring(self, style: &StyleRefinement, window: &Window, cx: &App) -> AnyElement {
-        focus::ring_reaching(style, device(self.below(), window), window, cx)
     }
 }
 

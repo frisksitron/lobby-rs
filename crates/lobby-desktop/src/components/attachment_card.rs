@@ -31,14 +31,12 @@ use super::{
     nested_radius,
 };
 use crate::kit::{
-    ActiveTheme as _, Colorize as _,
+    ActiveTheme as _,
     menu::{ContextMenuExt as _, PopupMenu},
 };
 use crate::scale::u;
 use crate::ui::{self, ClickHandler, Icon, Skeleton};
 
-/// A picture's frame; the picture inside its border has the nested radius.
-const PICTURE_RADIUS: f32 = 8.;
 pub const PICTURE_MAX_W: f32 = 360.;
 pub const PICTURE_MAX_H: f32 = 240.;
 pub const PICTURE_MIN: f32 = 48.;
@@ -126,14 +124,33 @@ pub fn attachment_cards(
     row: &SharedString,
     attachments: &[Attachment],
     cards: &Cards,
+    pending: bool,
     cx: &mut App,
-) -> AnyElement {
+) -> gpui_kit::Div {
+    attachment_cards_with_radius(
+        row,
+        attachments,
+        cards,
+        pending,
+        crate::scale::CONTROL_RADIUS,
+        cx,
+    )
+}
+
+pub(super) fn attachment_cards_with_radius(
+    row: &SharedString,
+    attachments: &[Attachment],
+    cards: &Cards,
+    pending: bool,
+    radius: f32,
+    cx: &mut App,
+) -> gpui_kit::Div {
     let children: Vec<AnyElement> = attachments
         .iter()
         .enumerate()
         .map(|(j, a)| match picture(a) {
-            Some(p) => picture_card(card_id(row, j), a, p, cards, cx),
-            None => file_card(card_id(row, j), a, cards),
+            Some(p) => picture_card(card_id(row, j), a, p, cards, pending, radius, cx),
+            None => file_card(card_id(row, j), a, cards, pending, radius),
         })
         .collect();
     div()
@@ -144,7 +161,6 @@ pub fn attachment_cards(
         .flex_wrap()
         .gap(u(CARD_GAP))
         .children(children)
-        .into_any_element()
 }
 
 fn picture_card(
@@ -152,6 +168,8 @@ fn picture_card(
     a: &Attachment,
     p: Preview,
     cards: &Cards,
+    pending: bool,
+    radius: f32,
     cx: &mut App,
 ) -> AnyElement {
     let (w, h) = picture_box(p, cards.max_w);
@@ -163,7 +181,7 @@ fn picture_card(
         theme.muted_foreground,
         theme.ring,
     );
-    let inner_radius = u(nested_radius(PICTURE_RADIUS, BORDER));
+    let inner_radius = u(nested_radius(radius, BORDER));
     let inner: AnyElement = match slot {
         Slot::Ready(image) => img(image)
             .size_full()
@@ -194,20 +212,26 @@ fn picture_card(
         .flex_shrink_0()
         .w(u(w))
         .h(u(h))
-        .rounded(u(PICTURE_RADIUS))
+        .rounded(u(radius))
         .overflow_hidden()
         .border_1()
         .border_color(border)
         .bg(muted)
         .cursor_pointer()
         .hover(move |s| s.border_color(ring))
+        .role(gpui_kit::Role::Button)
         .aria_label(name.clone())
         .tooltip(move |_, cx| ui::tooltip(name.clone(), cx))
         .on_click({
             let (open, attachment) = (open.clone(), attachment.clone());
             move |_, window, cx| open(&attachment, CardAction::View, window, cx)
         })
-        .child(inner)
+        .child(
+            div()
+                .size_full()
+                .when(pending, |d| d.opacity(0.7))
+                .child(inner),
+        )
         .test_support()
         .context_menu(card_menu(attachment, open))
         .into_any_element()
@@ -235,7 +259,13 @@ fn card_menu(
     }
 }
 
-fn file_card(id: SharedString, a: &Attachment, cards: &Cards) -> AnyElement {
+fn file_card(
+    id: SharedString,
+    a: &Attachment,
+    cards: &Cards,
+    pending: bool,
+    radius: f32,
+) -> AnyElement {
     let open = cards.on_open.clone();
     let attachment = a.clone();
     let menu = card_menu(a.clone(), open.clone());
@@ -249,6 +279,7 @@ fn file_card(id: SharedString, a: &Attachment, cards: &Cards) -> AnyElement {
         .flex_shrink_0()
         .max_w_full()
         .min_w_0()
+        .role(gpui_kit::Role::Button)
         .aria_label(SharedString::from(a.name.clone()))
         .child(
             FileCard::new(
@@ -258,6 +289,8 @@ fn file_card(id: SharedString, a: &Attachment, cards: &Cards) -> AnyElement {
                 a.name.clone(),
                 detail,
             )
+            .rounded(u(radius))
+            .pending(pending)
             .on_click(move |_, window, cx| open(&attachment, CardAction::View, window, cx)),
         )
         .test_support()
@@ -276,7 +309,6 @@ struct Metrics {
     width: f32,
     media: f32,
     glyph: f32,
-    pad_start: f32,
     pad_end: f32,
     gap: f32,
     title: f32,
@@ -285,14 +317,13 @@ struct Metrics {
 }
 
 impl CardSize {
-    fn metrics(self) -> Metrics {
+    const fn metrics(self) -> Metrics {
         match self {
             CardSize::Feed => Metrics {
                 height: 48.,
                 width: 200.,
                 media: 32.,
                 glyph: 16.,
-                pad_start: 6.,
                 pad_end: 8.,
                 gap: 8.,
                 title: 12.,
@@ -304,13 +335,23 @@ impl CardSize {
                 width: 176.,
                 media: 28.,
                 glyph: 14.,
-                pad_start: 4.,
                 pad_end: 6.,
                 gap: 6.,
                 title: 11.,
                 detail: 10.,
                 ring: 14.,
             },
+        }
+    }
+
+    fn media_radius(self) -> f32 {
+        const fn corner(size: CardSize) -> f32 {
+            let m = size.metrics();
+            ui::filled_radius(crate::scale::CONTROL_RADIUS, (m.height - m.media) / 2.)
+        }
+        match self {
+            CardSize::Feed => const { corner(CardSize::Feed) },
+            CardSize::Draft => const { corner(CardSize::Draft) },
         }
     }
 }
@@ -331,9 +372,9 @@ pub struct FileCard {
     id: SharedString,
     size: CardSize,
     upload: Upload,
+    pending: bool,
     icon: IconName,
     picture: Option<ImageSource>,
-    media_radius: Option<Pixels>,
     title: SharedString,
     detail: SharedString,
     actions: Vec<AnyElement>,
@@ -354,9 +395,9 @@ impl FileCard {
             id: id.into(),
             size,
             upload: Upload::Done,
+            pending: false,
             icon,
             picture: None,
-            media_radius: None,
             title: title.into(),
             detail: detail.into(),
             actions: Vec::new(),
@@ -371,14 +412,14 @@ impl FileCard {
         self
     }
 
-    /// A preview picture in place of the icon.
-    pub fn picture(mut self, picture: impl Into<ImageSource>) -> Self {
-        self.picture = Some(picture.into());
+    pub fn pending(mut self, pending: bool) -> Self {
+        self.pending = pending;
         self
     }
 
-    pub fn media_radius(mut self, radius: Pixels) -> Self {
-        self.media_radius = Some(radius);
+    /// A preview picture in place of the icon.
+    pub fn picture(mut self, picture: impl Into<ImageSource>) -> Self {
+        self.picture = Some(picture.into());
         self
     }
 
@@ -411,7 +452,6 @@ impl Styled for FileCard {
 impl RenderOnce for FileCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = cx.theme().semantic_tokens();
-        let radii = tokens.radius;
         let m = self.size.metrics();
         let failed = self.upload == Upload::Failed;
         let clickable = self.on_click.is_some();
@@ -425,16 +465,14 @@ impl RenderOnce for FileCard {
             c.muted_foreground,
             c.primary,
         );
-        let (radius, media_radius) = match self.size {
-            CardSize::Feed => (radii.lg, radii.md),
-            CardSize::Draft => (radii.md, radii.sm),
-        };
+        let radius = crate::scale::device(crate::scale::CONTROL_RADIUS, window);
+        let media_inset = (m.height - m.media) / 2.;
+        let media_radius = u(self.size.media_radius());
         let radius = self
             .style
             .corner_radii
             .top_left
             .map_or(radius, |r| r.to_pixels(window.rem_size()));
-        let media_radius = self.media_radius.unwrap_or(media_radius);
         let percent = match self.upload {
             Upload::Sending(percent) => Some(percent.clamp(0., 100.)),
             _ => None,
@@ -465,6 +503,7 @@ impl RenderOnce for FileCard {
         };
         let failed_media = failed && !has_picture;
         let media = div()
+            .when(self.pending, |d| d.opacity(0.7))
             .relative()
             .flex()
             .flex_shrink_0()
@@ -552,7 +591,7 @@ impl RenderOnce for FileCard {
             .w(u(m.width))
             .h(u(m.height))
             .gap(u(m.gap))
-            .pl(u(m.pad_start))
+            .pl(u(media_inset - BORDER))
             .pr(u(m.pad_end))
             .rounded(radius)
             .border_1()
@@ -678,7 +717,7 @@ fn upload_bar(percent: f32, radius: Pixels, color: Hsla) -> impl IntoElement {
     .inset_0()
 }
 
-fn bar_path(bounds: Bounds<Pixels>, percent: f32, radius: f32) -> Option<gpui_kit::Path<Pixels>> {
+fn bar_path(bounds: Bounds<Pixels>, percent: f32, radius: f32) -> Option<gpui_kit::Path> {
     const ROWS: usize = 6;
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let radius = radius.clamp(0., w.min(h) / 2.);
@@ -717,29 +756,14 @@ fn bar_path(bounds: Bounds<Pixels>, percent: f32, radius: f32) -> Option<gpui_ki
 
 const SHIMMER_SWEEP: Duration = Duration::from_secs(2);
 const SHIMMER_HALF_WIDTH: f32 = 0.3;
-const SHIMMER_LAYERS: usize = 12;
+use crate::ui::contrast::SHIMMER_LAYERS;
 
 fn shimmer(text: SharedString, cx: &App) -> AnyElement {
     let plain = div().relative().min_w_0().child(text.clone());
     if cx.reduce_motion() {
         return plain.into_any_element();
     }
-    let theme = cx.theme();
-    let dark = theme.is_dark();
-    let (target, other) = if dark {
-        (theme.foreground, theme.background)
-    } else {
-        (theme.background, theme.foreground)
-    };
-    let ink = theme.foreground;
-    let target = if (target.l - ink.l).abs() < 0.1 {
-        other
-    } else {
-        target
-    };
-    let peak: f32 = if dark { 0.6 } else { 0.75 };
-    let layer_alpha = 1. - (1. - peak).powf(1. / SHIMMER_LAYERS as f32);
-    let band = ink.mix_oklab(target, 0.2).opacity(layer_alpha);
+    let band = ui::contrast::colours(cx).shimmer_band;
     plain
         .with_animation(
             ElementId::from(text.clone()),

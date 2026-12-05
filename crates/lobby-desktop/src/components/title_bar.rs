@@ -1,12 +1,10 @@
 //! The window's title bar, drawn by gpui-kit's `TitleBar`, which also moves the window. Every
 //! interactive child occludes, so a click on it is a click and not the start of a window drag.
 
-use std::time::Duration;
-
 use gpui_kit::{
-    Action as _, Animation, AnimationExt as _, AnyElement, App, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, actions, div,
-    ease_out_quint, hsla,
+    Action as _, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, Styled as _, Window, actions, div, hsla, prelude::FluentBuilder as _,
+    transparent_black,
 };
 
 #[cfg(target_os = "linux")]
@@ -34,7 +32,8 @@ actions!(
 pub struct AppTitleBar {
     left: Vec<AnyElement>,
     right: Vec<AnyElement>,
-    tint: Option<(SharedString, Hsla)>,
+    narrow: bool,
+    chrome: bool,
 }
 
 impl AppTitleBar {
@@ -52,8 +51,13 @@ impl AppTitleBar {
         self
     }
 
-    pub fn tint(mut self, key: impl Into<SharedString>, color: Option<Hsla>) -> Self {
-        self.tint = color.map(|c| (key.into(), c));
+    pub fn chrome(mut self) -> Self {
+        self.chrome = true;
+        self
+    }
+
+    pub(crate) fn narrow(mut self, narrow: bool) -> Self {
+        self.narrow = narrow;
         self
     }
 }
@@ -93,54 +97,52 @@ pub fn mark_color(origin: &str) -> Hsla {
 
 impl RenderOnce for AppTitleBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let base = cx.theme().title_bar;
+        let fill = if self.chrome {
+            transparent_black()
+        } else {
+            cx.theme().title_bar
+        };
         // The kit's bar never shrinks below its content, so a long Lobby name pushed the bell and
         // the window controls off the window. Laid out absolutely, our row adds nothing to the
         // bar's width: it gets the space left of the window controls.
+        let left = div()
+            .debug_selector(|| "title-bar-left".into())
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(self.left);
+        let right = div()
+            .debug_selector(|| "title-bar-right".into())
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap_1()
+            .pl_2()
+            .pr_2()
+            .when(self.narrow, |d| d.pl_0().pr_1())
+            .children(self.right);
         let row = div()
             .absolute()
             .inset_0()
             .flex()
             .items_center()
-            .child(
-                div()
-                    .debug_selector(|| "title-bar-left".into())
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children(self.left),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "title-bar-right".into())
-                    .flex_shrink_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .pl_2()
-                    .pr_2()
-                    .children(self.right),
-            );
-        let bar = TitleBar::new()
+            .child(left)
+            .child(right);
+        TitleBar::new()
             // Without this the kit closes the window outright on Linux, past the Shell's hook.
             .on_close_window(|_, window, cx| {
                 window.dispatch_action(CloseRequested.boxed_clone(), cx);
             })
             .h(u(TITLE_BAR_HEIGHT))
-            .child(div().relative().flex_1().h_full().child(row));
-        match self.tint {
-            None => bar.into_any_element(),
-            Some((key, color)) => bar
-                .with_animation(
-                    key,
-                    Animation::new(Duration::from_millis(400)).with_easing(ease_out_quint()),
-                    move |bar, delta| bar.bg(base.blend(color.opacity(0.14 * delta))),
-                )
-                .into_any_element(),
-        }
+            .when(cfg!(target_os = "windows"), |bar| {
+                bar.pl(u(super::SURFACE_PAD))
+            })
+            .border_b_0()
+            .bg(fill)
+            .child(div().relative().flex_1().h_full().child(row))
     }
 }

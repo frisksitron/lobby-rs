@@ -3,7 +3,7 @@
 //! do.
 
 use gpui_kit::{Context, Window};
-use lobby_client::{Intent, Issue, IssueAction, IssueKind};
+use lobby_client::{Issue, IssueAction, IssueKind};
 
 use super::toasts::{ConnectionToast, DecisionToast, IssueToast, remove_connection_toast};
 use super::{LobbyView, LobbyViewEvent, connection_toast, issue_toast};
@@ -122,16 +122,12 @@ impl LobbyView {
             return;
         };
         match action {
-            IssueAction::Rejoin => self.join_voice(window, cx),
+            IssueAction::Rejoin => self.command(crate::commands::Id::VoiceJoin, window, cx),
             IssueAction::SendAgain => {
-                self.composer.update(cx, |c, cx| c.send_again(window, cx));
+                self.command(crate::commands::Id::ComposerResend, window, cx);
             }
             IssueAction::ShowInFolder => {
-                let kept = self.lobbies.read(cx).kept_file().cloned();
-                if let Some(kept) = kept {
-                    tracing::info!(path = %kept.display(), "showing the kept state file");
-                    crate::files::reveal_path(&kept, cx);
-                }
+                crate::commands::dispatch(crate::commands::Id::StateReveal, window, cx);
             }
         }
         self.set_center_open(false, window, cx);
@@ -151,8 +147,7 @@ impl LobbyView {
         tracing::info!(?action, "connection action");
         match action {
             ConnectionAction::TryNow | ConnectionAction::Reconnect => {
-                self.session
-                    .update(cx, |s, cx| s.dispatch(Intent::RetryNow, cx));
+                self.command(crate::commands::Id::ConnectionRetry, window, cx);
             }
             ConnectionAction::ChangeLobby => cx.emit(LobbyViewEvent::ChangeLobby),
         }

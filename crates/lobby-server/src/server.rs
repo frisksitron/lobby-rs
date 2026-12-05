@@ -7,8 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "test-support")]
-use lobby_protocol::UserId;
 use lobby_protocol::{LobbyInfo, PROTOCOL_VERSION};
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle, time::timeout_at};
 use tokio_util::sync::CancellationToken;
@@ -206,8 +204,8 @@ async fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
         let mut conn = db.readers().acquire().await?;
         (
             db::users::any_user(&mut conn).await?,
-            db::owner::owner(&mut conn).await?,
-            db::icon::get(&mut conn).await?,
+            db::settings::owner(&mut conn).await?,
+            db::settings::icon(&mut conn).await?,
         )
     };
     Ok(Seed {
@@ -239,10 +237,10 @@ pub struct RunningServer {
     http: JoinHandle<io::Result<()>>,
     sfu: SfuThread,
     db: Db,
-    app: App,
+    pub(crate) app: App,
     /// A copy of the cleanup job the services tier runs, for [`RunningServer::run_cleanup_at`].
     #[cfg(feature = "test-support")]
-    cleanup: jobs::Jobs,
+    pub(crate) cleanup: jobs::Jobs,
     fatal: CancellationToken,
     shutdown_timeout: Duration,
     shut_down: bool,
@@ -287,186 +285,6 @@ impl RunningServer {
     /// Cancelled when a service failed or panicked (crash-only): `main` shuts down and exits 70.
     pub fn fatal(&self) -> CancellationToken {
         self.fatal.clone()
-    }
-
-    /// `bytes` staged as an upload of `kind` would be, without a request.
-    #[cfg(feature = "test-support")]
-    async fn stage(
-        &self,
-        kind: crate::blobs::BlobKind,
-        bytes: &[u8],
-        name: &str,
-    ) -> crate::domain::Staged {
-        let body = futures_util::stream::iter([Ok::<_, io::Error>(
-            axum::body::Bytes::copy_from_slice(bytes),
-        )]);
-        crate::domain::Staged::upload(&self.app.blobs, &self.app.cpu, kind, Some(name), body)
-            .await
-            .expect("the seeded file is staged")
-    }
-
-    /// Holds the writer task: writes accepted meanwhile wait, in order, until the hold drops.
-    #[cfg(feature = "test-support")]
-    pub async fn hold_writes(&self) -> crate::domain::HeldWrites {
-        self.app.domain.hold().await
-    }
-
-    /// Waits until at least `n` accepted writes have not finished.
-    #[cfg(feature = "test-support")]
-    pub async fn writes_in_flight(&self, n: usize) {
-        self.app.domain.in_flight_at_least(n).await;
-    }
-
-    /// Waits until every accepted write has finished.
-    #[cfg(feature = "test-support")]
-    pub async fn writes_settled(&self) {
-        self.app.domain.settled().await;
-    }
-
-    /// Waits until the files the server let go of so far are deleted.
-    #[cfg(feature = "test-support")]
-    pub async fn files_settled(&self) {
-        self.app.blobs.discarded().await;
-    }
-
-    /// `POST /auth/magic-code` from this machine, through its own handler.
-    #[cfg(feature = "test-support")]
-    pub async fn request_code(
-        &self,
-        email: lobby_protocol::Email,
-    ) -> lobby_protocol::MagicChallenge {
-        let req = crate::error::AppJson(lobby_protocol::MagicCodeRequest { email });
-        let client = axum::Extension(crate::client_ip::ClientIp::this_machine());
-        crate::auth::magic::request_code(axum::extract::State(self.app.clone()), client, req)
-            .await
-            .expect("a code is requested")
-            .0
-            .challenge
-    }
-
-    /// `POST /auth/magic-code/verify`, through its own handler.
-    #[cfg(feature = "test-support")]
-    pub async fn verify_code(
-        &self,
-        challenge: lobby_protocol::MagicChallenge,
-        code: lobby_protocol::MagicCode,
-    ) -> lobby_protocol::VerifyOutcome {
-        let req = crate::error::AppJson(lobby_protocol::MagicCodeVerify { challenge, code });
-        crate::auth::magic::verify_code(axum::extract::State(self.app.clone()), req)
-            .await
-            .expect("the code is verified")
-            .0
-    }
-
-    #[cfg(feature = "test-support")]
-    pub async fn user_id_of(&self, username: &str) -> UserId {
-        let id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?1")
-            .bind(username)
-            .fetch_one(self.app.db.readers())
-            .await
-            .expect("the Member exists");
-        id.parse().expect("a stored user id parses")
-    }
-
-    /// Stores one Message by `author` claiming a chat attachment of `bytes`, uploaded as `name`
-    /// (sanitized as an upload is), as an upload and a `MESSAGE_SEND` would.
-    #[cfg(feature = "test-support")]
-    pub async fn seed_file_message(
-        &self,
-        author: &UserId,
-        bytes: &[u8],
-        name: &str,
-        content: &str,
-        nonce: &str,
-    ) -> lobby_protocol::Attachment {
-        let staged = self
-            .stage(crate::blobs::BlobKind::ChatAttachment, bytes, name)
-            .await;
-        let blob = self
-            .app
-            .domain
-            .store_upload(author.clone(), staged)
-            .await
-            .expect("the seeded upload is stored");
-        self.app
-            .domain
-            .send_message(
-                author.clone(),
-                crate::tiers::ConnId(0),
-                nonce.parse().expect("a seeded nonce is a rid"),
-                content.to_owned(),
-                vec![blob.id.clone()],
-            )
-            .await
-            .expect("the seeded Message is stored");
-        blob
-    }
-
-    /// One cleanup pass as of `now`, so a test ages expiries without waiting.
-    #[cfg(feature = "test-support")]
-    pub async fn run_cleanup_at(&self, now: lobby_protocol::UnixMs) -> jobs::CleanupReport {
-        jobs::run_cleanup(
-            &self.cleanup,
-            now,
-            tokio::time::Instant::now(),
-            &CancellationToken::new(),
-        )
-        .await
-        .expect("the cleanup runs")
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn counts(&self) -> crate::lobby::Counts {
-        self.app.lobby.counts()
-    }
-
-    /// How many Voice media connections the SFU saw end without a leave.
-    #[cfg(feature = "test-support")]
-    pub fn sfu_peers_lost(&self) -> usize {
-        self.app.sfu.peers_lost()
-    }
-
-    /// How many offers restarted ICE.
-    #[cfg(feature = "test-support")]
-    pub fn sfu_ice_restarts(&self) -> usize {
-        self.app.sfu.ice_restarts()
-    }
-
-    /// Bytes of every datagram the SFU sent by UDP, to every peer.
-    #[cfg(feature = "test-support")]
-    pub fn sfu_udp_bytes_sent(&self) -> u64 {
-        self.app.sfu.udp_bytes_sent()
-    }
-
-    /// How the SFU sends `user`'s media now, once it has sent any.
-    #[cfg(feature = "test-support")]
-    pub fn sfu_media_path(&self, user: &UserId) -> Option<sfu::MediaPath> {
-        self.app.sfu.media_path(user)
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn fake_media_connected(&self, user: &UserId, vsid: lobby_protocol::VoiceSessionId) {
-        self.fake_sfu_event(user, vsid, sfu::SfuEventKind::Connected);
-    }
-
-    #[cfg(feature = "test-support")]
-    pub fn fake_share_video_started(&self, user: &UserId, vsid: lobby_protocol::VoiceSessionId) {
-        self.fake_sfu_event(user, vsid, sfu::SfuEventKind::ShareVideoStarted);
-    }
-
-    #[cfg(feature = "test-support")]
-    fn fake_sfu_event(
-        &self,
-        user: &UserId,
-        vsid: lobby_protocol::VoiceSessionId,
-        kind: sfu::SfuEventKind,
-    ) {
-        let ev = sfu::SfuEvent {
-            user: user.clone(),
-            vsid,
-            kind,
-        };
-        self.app.lobby.on_sfu_event(ev, tokio::time::Instant::now());
     }
 
     pub async fn shutdown(mut self) -> ShutdownReport {

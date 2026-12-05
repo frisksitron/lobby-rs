@@ -18,10 +18,9 @@ use lobby_client::{Volume, copy};
 use super::{
     Callback, INLINE_H, LINE_H, MemberRowModel, PERCENT_W, READOUT_GAP, Tile,
     auth::{Tone, tone_text},
-    nested_radius,
 };
 use crate::kit::ActiveTheme as _;
-use crate::scale::{BASE_RADIUS, device_in, u};
+use crate::scale::{CONTROL_RADIUS, u};
 use crate::ui;
 
 /// Wide enough for the longest line, whatever the sidebar's width: the card may reach over the
@@ -31,9 +30,7 @@ const OTHER_W: f32 = 240.;
 
 /// The card's padding around its lines.
 pub const MEMBER_CARD_PAD: f32 = 4.;
-
-/// The lines fill that padding, in a card with the kit's radius.
-const LINE_RADIUS: f32 = nested_radius(BASE_RADIUS, MEMBER_CARD_PAD);
+pub const MEMBER_CARD_RADIUS: f32 = ui::overlay_radius(super::BORDER + MEMBER_CARD_PAD);
 
 pub use lobby_client::OwnerAction;
 
@@ -166,7 +163,7 @@ impl MemberPanel {
 
 type Press = Box<dyn Fn(&mut Window, &mut App)>;
 
-/// One line the Member can press. `press` is `None` in the gallery.
+/// One line the Member can press.
 fn line_button(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -191,7 +188,7 @@ pub(crate) fn card_line(
     ui::Button::new(id)
         .debug_selector(move || id.into())
         .accessibility_label(label.clone())
-        .rounded(device_in(LINE_RADIUS, cx))
+        .rounded(u(CONTROL_RADIUS))
         .w_full()
         .h(u(LINE_H))
         .px_2()
@@ -228,7 +225,7 @@ pub(crate) fn line_with_end(line: ui::Button, end: Option<ui::Button>, cx: &App)
                 .flex()
                 .items_center()
                 .child(
-                    end.size(ui::Size::Inline)
+                    end.size(ui::Size::Bar)
                         .text_color(cx.theme().muted_foreground)
                         .occlude(),
                 )
@@ -288,8 +285,11 @@ impl RenderOnce for MemberPanel {
     }
 }
 
-/// Their name in the card's weight, with the Owner pill after it when they own the Lobby.
-fn name_and_pill(model: &MemberPanelModel, cx: &App) -> impl IntoElement {
+fn name_and_pill(
+    model: &MemberPanelModel,
+    rename: Option<ui::Button>,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .min_w_0()
@@ -307,6 +307,7 @@ fn name_and_pill(model: &MemberPanelModel, cx: &App) -> impl IntoElement {
                 .child(model.name.clone())
                 .test_support(),
         )
+        .children(rename)
         .when(model.owner, |d| {
             d.child(
                 div()
@@ -371,7 +372,7 @@ fn head(
                     d.child(
                         ui::Field::new(field)
                             .id("rename-field")
-                            .size(ui::Size::Inline)
+                            .size(ui::Size::Bar)
                             .focus_ring(false)
                             .border_color(theme.ring),
                     )
@@ -380,7 +381,7 @@ fn head(
                     ui::Button::new("rename-save")
                         .debug_selector(|| "rename-save".into())
                         .accessibility_label("Save name")
-                        .variant(ui::Variant::Primary)
+                        .variant(ui::Variant::Main)
                         .h(u(INLINE_H))
                         .px_2p5()
                         .text_xs()
@@ -410,28 +411,26 @@ fn head(
         }
         None => {
             let start = pressing(actions.map(|a| &a.start_rename), || ());
+            let rename = model.is_me.then(|| {
+                ui::Button::new("rename-open")
+                    .debug_selector(|| "rename-open".into())
+                    .accessibility_label(copy::RENAME)
+                    .w(u(INLINE_H))
+                    .h(u(INLINE_H))
+                    .flex_shrink_0()
+                    .text_color(muted)
+                    .size(ui::Size::Bar)
+                    .icon(IconName::Pencil)
+                    .tooltip(copy::RENAME)
+                    .when_some(start, |b, start| {
+                        b.on_click(move |_, window, cx| start(window, cx))
+                    })
+            });
             let title = div()
                 .h(u(INLINE_H))
                 .flex()
                 .items_center()
-                .gap_1()
-                .child(name_and_pill(model, cx))
-                .when(model.is_me, |d| {
-                    d.child(
-                        div().ml_auto().flex_shrink_0().child(
-                            ui::Button::new("rename-open")
-                                .debug_selector(|| "rename-open".into())
-                                .accessibility_label(copy::RENAME)
-                                .w(u(INLINE_H))
-                                .h(u(INLINE_H))
-                                .icon(IconName::Pencil)
-                                .tooltip(copy::RENAME)
-                                .when_some(start, |b, start| {
-                                    b.on_click(move |_, window, cx| start(window, cx))
-                                }),
-                        ),
-                    )
-                })
+                .child(name_and_pill(model, rename, cx))
                 .into_any_element();
             let line = if model.is_me {
                 email_line(model, muted).into_any_element()
@@ -491,14 +490,14 @@ fn watch_block(
             WatchLine::StopWatching => format!("Stop watching {name}"),
             _ => format!("Watch {name}'s screen"),
         })
-        .size(ui::Size::Inline)
+        .size(ui::Size::Bar)
         .w_full()
         .h(u(LINE_H))
         .icon(icon)
         .label(label)
         .variant(match line {
-            WatchLine::Watch => ui::Variant::Primary,
-            _ => ui::Variant::Outline,
+            WatchLine::Watch => ui::Variant::Main,
+            _ => ui::Variant::Other,
         })
         .when(line == WatchLine::NeedsVoice, |b| {
             b.disabled(true).tooltip(copy::SHARE_NEEDS_VOICE_TIP)
@@ -586,6 +585,8 @@ fn picture_line(model: &MemberPanelModel, actions: Option<&PanelActions>, cx: &A
         ui::Button::new("picture-remove")
             .debug_selector(|| "picture-remove".into())
             .accessibility_label("Remove picture")
+            .size(ui::Size::Bar)
+            .variant(ui::Variant::Destructive)
             .label(copy::REMOVE)
             .disabled(model.picture_busy)
             .when_some(remove, |b, remove| {
@@ -601,7 +602,7 @@ fn dnd_line(dnd: bool, press: Option<Press>, cx: &App) -> impl IntoElement {
     ui::Button::new("presence-dnd")
         .debug_selector(|| "presence-dnd".into())
         .accessibility_label(copy::DO_NOT_DISTURB)
-        .rounded(device_in(LINE_RADIUS, cx))
+        .rounded(u(CONTROL_RADIUS))
         .w_full()
         .h(u(LINE_H))
         .px_2()
@@ -736,7 +737,7 @@ fn others_lines(
                 .child(
                     ui::Button::new("panel-cancel")
                         .debug_selector(|| "panel-cancel".into())
-                        .size(ui::Size::Word)
+                        .size(ui::Size::Bar)
                         .label("Cancel")
                         .disabled(busy)
                         .when_some(cancel, |b, cancel| {
@@ -746,11 +747,11 @@ fn others_lines(
                 .child(
                     ui::Button::new(confirm_id)
                         .debug_selector(move || confirm_id.into())
-                        .size(ui::Size::Word)
+                        .size(ui::Size::Bar)
                         .label(confirm_label)
                         .variant(match action {
-                            OwnerAction::Remove => ui::Variant::Danger,
-                            OwnerAction::MakeOwner => ui::Variant::Primary,
+                            OwnerAction::Remove => ui::Variant::Destructive,
+                            OwnerAction::MakeOwner => ui::Variant::Main,
                         })
                         .loading(busy)
                         .when_some(confirm, move |b, confirm| {

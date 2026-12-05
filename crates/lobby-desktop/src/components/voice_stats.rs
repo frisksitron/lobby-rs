@@ -27,8 +27,7 @@ pub fn stats_lines(stats: &VoiceStats) -> Vec<(&'static str, String)> {
         MediaPath::Udp => "UDP",
         MediaPath::Tcp => "TCP",
     };
-    let loss =
-        |l: Option<u16>| l.map_or("–".to_owned(), |l| format!("{:.1} %", f32::from(l) / 10.));
+    let loss = |l: Option<u16>| l.map_or("–".to_owned(), packet_loss);
     let mut lines = vec![
         ("Connection", format!("{path} to {}", stats.sfu)),
         ("Round trip", stats.rtt.map_or("–".to_owned(), millis)),
@@ -65,6 +64,10 @@ fn millis(d: Duration) -> String {
     } else {
         format!("{ms:.0} ms")
     }
+}
+
+fn packet_loss(loss: u16) -> String {
+    format!("{:.1}%", f32::from(loss) / 10.)
 }
 
 fn bitrate(bits_per_second: Option<u64>) -> String {
@@ -114,7 +117,7 @@ impl RenderOnce for VoiceStatsList {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .rounded(theme.radius)
+                    .rounded(u(crate::scale::CONTROL_RADIUS))
                     .border_1()
                     .border_color(edge)
                     .children(lines.into_iter().enumerate().map(|(ix, (label, value))| {

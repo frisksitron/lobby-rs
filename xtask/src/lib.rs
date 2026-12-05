@@ -3,10 +3,12 @@
 pub mod changelog;
 pub mod check_api;
 pub mod check_comments;
+pub mod check_corners;
 pub mod check_deps;
 pub mod check_kit;
 pub mod check_px;
 pub mod dpdfnet_weights;
+#[cfg(feature = "drive")]
 pub mod drive;
 pub mod gates;
 pub mod release;
@@ -59,4 +61,9 @@ pub fn workspace_root() -> PathBuf {
         .parent()
         .expect("xtask sits in the workspace")
         .to_owned()
+}
+
+/// The workspace's target directory, honouring `CARGO_TARGET_DIR` whether relative or absolute.
+pub fn target_dir(workspace: &Path) -> PathBuf {
+    workspace.join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
 }

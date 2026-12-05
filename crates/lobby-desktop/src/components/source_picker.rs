@@ -28,7 +28,7 @@ use image::{Frame as ImageFrame, RgbaImage};
 use lobby_client::{ScreenSource, SourceId, SourceKind, Thumbnail, copy};
 use lobby_protocol::{Quality, encoder::QUALITIES};
 
-use super::{page_select, picture_backdrop, section_label, truncated_text};
+use super::{page_select, section_label, truncated_text};
 use crate::kit::{
     ActiveTheme as _,
     searchable_list::{SearchableListItem, SearchableVec},
@@ -255,9 +255,8 @@ fn entries<'a>(
         .collect()
 }
 
-/// A picture's corners; the tile's own are this plus its inset, so the two curves run even.
-const THUMB_RADIUS: f32 = 6.;
-const TILE_RADIUS: f32 = THUMB_RADIUS + 8.;
+/// The tile is a control; its visible picture keeps at least the small corner tier.
+const THUMB_RADIUS: f32 = ui::filled_radius(crate::scale::CONTROL_RADIUS, ITEM_INSET);
 /// A tile's border is 1 px and clear until it has the focus, so the focus moves nothing.
 const TILE_PAD: f32 = 7.;
 /// A pickable tile's picture and name sit this far in from its edge, and so do the section labels,
@@ -289,7 +288,7 @@ fn preview(hook: ElementId, image: Option<&Arc<RenderImage>>, kind: SourceKind, 
         .flex()
         .items_center()
         .justify_center()
-        .bg(picture_backdrop(theme))
+        .bg(ui::contrast::colours(cx).picture_backdrop)
         .map(|d| match image {
             Some(image) => d.child(
                 div()
@@ -302,6 +301,7 @@ fn preview(hook: ElementId, image: Option<&Arc<RenderImage>>, kind: SourceKind, 
                         img(image.clone())
                             .h_full()
                             .max_w_full()
+                            .rounded(u(THUMB_RADIUS))
                             .object_fit(ObjectFit::Contain),
                     )
                     .test_support(),
@@ -361,23 +361,25 @@ fn caption(ids: &Ids, e: &Entry, cx: &App) -> AnyElement {
 }
 
 /// What a source in the list does: picked by a click, Enter or Space, washed on hover and press,
-/// ringed on keyboard focus. One that blocks capture is dimmed and does nothing.
+/// ringed on keyboard focus. A blocked source keeps its explanation legible.
 fn item(ids: &Ids, e: &Entry, on_pick: &Pick, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
-    let (hover, ring, press) = (theme.list_hover, theme.ring, theme.foreground.opacity(0.09));
+    let (hover, ring, press) = (theme.accent, theme.ring, theme.secondary_active);
     let base = div()
         .id((ids.item, e.n))
         .flex()
         .border_1()
         .border_color(theme.transparent)
-        .rounded(u(TILE_RADIUS))
+        .rounded(u(crate::scale::CONTROL_RADIUS))
         .p(u(TILE_PAD));
     if e.source.blocked {
-        return base.opacity(0.5);
+        return base;
     }
     let (pick, chosen) = (on_pick.clone(), e.source.clone());
     let (key_pick, key_chosen) = (on_pick.clone(), e.source.clone());
-    base.when_some(e.focus, |d, f| d.track_focus(f))
+    base.role(gpui_kit::Role::Button)
+        .aria_label(e.source.name.clone())
+        .when_some(e.focus, |d, f| d.track_focus(f))
         .key_context(ui::PRESSABLE)
         .on_key_down(move |ev, window, cx| {
             if picks(ev) {
@@ -566,7 +568,8 @@ impl Render for PickerView {
                             .w(u(QUALITY_W))
                             .flex_shrink_0()
                             .child(
-                                page_select(&self.quality, "Quality").menu_width(u(QUALITY_MENU_W)),
+                                page_select(&self.quality, "Quality", cx)
+                                    .menu_width(u(QUALITY_MENU_W)),
                             )
                             .test_support(),
                     )

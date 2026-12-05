@@ -1,7 +1,7 @@
 //! A hairline between two groups, across or down, with an optional label sitting on it.
 
 use gpui_kit::{
-    App, Axis, IntoElement, ParentElement as _, Refineable as _, RenderOnce, SharedString,
+    App, Axis, Div, IntoElement, ParentElement as _, Refineable as _, RenderOnce, SharedString,
     StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
@@ -59,16 +59,16 @@ impl RenderOnce for Separator {
             .when(self.axis == Axis::Vertical, |bar| bar.h_full());
         bar.style().refine(&self.style);
         bar.child(line).when_some(self.label, |bar, label| {
-            bar.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .mx_auto()
-                    .text_xs()
-                    .bg(theme.tokens.background)
-                    .text_color(theme.muted_foreground)
-                    .child(label),
-            )
+            bar.child(label_chip(label, cx).mx_auto().bg(theme.tokens.background))
         })
     }
+}
+
+fn label_chip(label: SharedString, cx: &App) -> Div {
+    div()
+        .px_2()
+        .py_1()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
 }

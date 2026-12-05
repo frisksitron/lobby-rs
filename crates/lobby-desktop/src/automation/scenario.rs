@@ -1,12 +1,12 @@
 //! The scenario language: one JSON object per line, read by the UI tests
-//! (`tests/e2e_ui.rs`) and by `cargo xtask drive` through the automation channel, so one file
+//! (`tests/e2e_ui.rs`) and by `cargo drive` through the automation channel, so one file
 //! proves a step in process and against the real binaries. Pure: parsing and predicates only.
 //!
 //! The first line may be a header: `{"scenario": "...", "clients": ["a", "b"], "members":
 //! ["alice", "bob"]}`, and optionally `heartbeat_ms`, `second_lobby`, `lobby_name` (the first
 //! Lobby's name in place of "Test Lobby"), `size`, `bootstrap_email`,
 //! `join_requests`, `drive_only`, `visible` (the driver opens the windows on screen, never
-//! focused), `layer3_only` (why `cargo xtask drive` refuses it), `focused` (the UI tests'
+//! focused), `layer3_only` (why `cargo drive` refuses it), `focused` (the UI tests'
 //! windows are active, as the person's is while they use it; the driver never focuses), `history`
 //! (`{"author": "bob", "count": 120}`: Messages stored before the server starts), `sent_files`
 //! (`[{"author": "bob", "file": "photo-640x480.png", "name": "..\\..\\x.png"}]`: Messages with
@@ -38,6 +38,7 @@
 //!   and 1 to 1.5 they fall off it, on the letterbox or past it. Down and move fail where no canvas
 //!   is drawn; whether the press drew is for the model to say.
 //! - `{"action": "<name>"}`: a GPUI action (`lobby::Quit`) or a host event: `idle`, `active`,
+//!   `key-down:<key>`, `key-repeat:<key>`, `key-up:<key>` inject raw window key events,
 //!   `wake`, `tray:show`, `tray:quit`, `window:close` (the close button: hides to the tray),
 //!   `open-link:<link>` (a `lobby://` link, as the OS hands it over: the Shell opens it as it
 //!   does one from a browser).
@@ -84,7 +85,7 @@
 //! `{lobby:<client>}` (an `own_paths` client's own address), `{tmp}` (a directory of the run's
 //! own, for a Save dialog's `save_dir`) and `{big:<n>}` (a file of `n` MiB in it, made for the
 //! run); `{code:<email>}` in a `type` is the newest Magic Code the Lobby mailed there, and
-//! `{code2:<email>}` the second Lobby's. `cargo xtask drive` fills `{lobby}`, `{lobby2}`, `{host}`,
+//! `{code2:<email>}` the second Lobby's. `cargo drive` fills `{lobby}`, `{lobby2}`, `{host}`,
 //! `{host2}` and the codes only. A Member `alice` of the header's `members` has the email
 //! `alice@lobby.test`.
 
@@ -113,9 +114,9 @@ pub struct Header {
     pub size: Option<(f32, f32)>,
     pub bootstrap_email: Option<String>,
     pub join_requests: Option<bool>,
-    /// Only `cargo xtask drive` can run it (real windows: `resize:`); the UI tests skip it.
+    /// Only `cargo drive` can run it (real windows: `resize:`); the UI tests skip it.
     pub drive_only: bool,
-    /// `cargo xtask drive` opens its windows on screen, never focused, as `--visible` does: what
+    /// `cargo drive` opens its windows on screen, never focused, as `--visible` does: what
     /// it checks needs them there (a Lobby window on the monitor it shares).
     pub visible: bool,
     /// The UI tests activate each client's window. By default it is not, and the OS toast logic

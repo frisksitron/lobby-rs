@@ -1,49 +1,38 @@
-//! The member list in the right sidebar: no headings. Whoever is In Voice comes first, inside the
-//! purple box; then everyone else online, then the offline Members, dimmed by their rows. The
-//! signed-in Member is first in the box or, outside it, first of the rest. Every Member, the
-//! signed-in one included, is a [`MemberRow`] whose right-click opens their Member Card at the
-//! pointer, and so is every face in the small window's Voice strip.
-//!
-//! Rows are a gap apart, inside the box as well as outside it. The box's padding and border sit in
-//! that gap (see [`voice_box`]), so nothing moves another Member's row: joining or leaving Voice
-//! only grows or shrinks the box around the rows, going idle, Do Not Disturb or becoming the owner
-//! changes only that row's marks.
-
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, SharedString,
-    Styled as _, TestSupportExt as _, Window,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::{POPUP_PRIORITY, Positioner},
     deferred, div, ease_out_quint,
     prelude::FluentBuilder as _,
     relative,
 };
-use lobby_client::{Intent, Issue, IssueKind, LobbyState, Phase, Volume, copy, local_date};
+use lobby_client::{
+    Intent, Issue, IssueKind, LobbyState, Phase, VoicePhase, Volume, copy, local_date,
+};
 use lobby_protocol::{Presence, UserId, VoiceState};
 
 use super::{
     forward,
+    members::{MemberList, MembersEvent, MembersPlace},
     own_card::{ChooserFailed, OwnCard, Renamed},
-    sidebar::{MemberSidebar, SidebarEvent},
     voice_active,
 };
 use crate::components::{
     AvatarSize, MEMBER_CARD_PAD, MemberPanel, MemberPanelModel, MemberRow, MemberRowActions,
-    MemberRowModel, OwnerAction, PanelActions, PanelStep, ROW_HEIGHT, Rename, Sharer, Tile,
-    WatchLine, picture, voice_box,
+    MemberRowModel, OwnerAction, PanelActions, PanelStep, Rename, Sharer, Tile, WatchLine,
+    member_row::{COMPACT_ROW_GAP, COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD},
+    picture, voice_box,
+    voice_controls::voice_list_row,
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::{device, u};
 use crate::ui::{
     self, Skeleton,
     motion::{Reveal, Side},
 };
 
-/// The sidebar's groups. The signed-in Member is first in whichever group they are in. While
-/// not connected the last known groups stay (`known` is false and the sidebar dims them), so
-/// nobody seems to leave during a reconnect.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberGroups {
     pub known: bool,
@@ -56,12 +45,21 @@ impl MemberGroups {
     /// The signed-in Member's tile fills while their own share is on screen, which the Lobby
     /// view knows and the state does not.
     pub fn own_shown(mut self, shown: bool) -> Self {
-        for row in self.in_voice.iter_mut().filter(|r| r.is_me && shown) {
-            if row.tile == Some(Tile::Rest) {
-                row.tile = Some(Tile::OnScreen { switching: false });
-            }
+        if shown
+            && let Some(row) = self.in_voice.first_mut()
+            && row.is_me
+            && row.tile == Some(Tile::Rest)
+        {
+            row.tile = Some(Tile::OnScreen { switching: false });
         }
         self
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &MemberRowModel> {
+        self.in_voice
+            .iter()
+            .chain(&self.online)
+            .chain(&self.offline)
     }
 }
 
@@ -88,26 +86,29 @@ fn tile_of(state: &LobbyState, id: &UserId, is_me: bool, can_watch: bool) -> Til
 }
 
 /// The signed-in Member's own Voice state follows this client's Voice session, not the roster, so
-/// once it ends they leave the Voice box at once, before the Lobby's word arrives. In a call,
-/// who speaks is this client's own word, timed to what it plays.
+/// once it ends their row shows that before the Lobby's word arrives. In a call, who speaks is
+/// this client's own word, timed to what it plays.
 pub fn shown_voice(state: &LobbyState, m: &lobby_protocol::Member) -> Option<VoiceState> {
     let is_me = state.me.as_ref() == Some(&m.id);
+    let joining = || VoiceState {
+        joining: true,
+        muted: state.voice.muted,
+        deafened: state.voice.deafened,
+        speaking: false,
+        screen_share: None,
+    };
     match state.voice.phase {
-        lobby_client::VoicePhase::Idle if is_me => None,
-        lobby_client::VoicePhase::InVoice { .. } => m.voice.map(|v| VoiceState {
-            speaking: state.voice.speaking.contains(&m.id),
-            ..v
-        }),
+        VoicePhase::Idle if is_me => None,
+        VoicePhase::Joining if is_me => Some(joining()),
+        VoicePhase::InVoice { .. } => m
+            .voice
+            .map(|v| VoiceState {
+                speaking: state.voice.speaking.contains(&m.id),
+                ..v
+            })
+            .or_else(|| is_me.then(joining)),
         _ => m.voice,
     }
-}
-
-pub fn voice_roster(state: &LobbyState) -> Vec<&lobby_protocol::Member> {
-    state
-        .in_voice()
-        .into_iter()
-        .filter(|m| shown_voice(state, m).is_some())
-        .collect()
 }
 
 pub fn member_groups(state: &LobbyState) -> MemberGroups {
@@ -141,19 +142,65 @@ pub fn member_groups(state: &LobbyState) -> MemberGroups {
         known: state.phase == Phase::Connected,
         ..MemberGroups::default()
     };
-    groups.in_voice = voice_roster(state).into_iter().map(row).collect();
-    for m in state
-        .sidebar()
-        .into_iter()
-        .filter(|m| shown_voice(state, m).is_none())
-    {
-        if m.presence == Presence::Offline {
-            groups.offline.push(row(m));
+    for member in state.sidebar() {
+        let row = row(member);
+        if row.voice.is_some() {
+            groups.in_voice.push(row);
+        } else if !row.is_me && row.presence == Presence::Offline {
+            groups.offline.push(row);
         } else {
-            groups.online.push(row(m));
+            groups.online.push(row);
         }
     }
     groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_viewers_row_follows_local_voice_before_the_roster_updates() {
+        let me = UserId::random();
+        let peer = UserId::random();
+        let voice = VoiceState {
+            joining: false,
+            muted: false,
+            deafened: false,
+            speaking: false,
+            screen_share: None,
+        };
+        let mut state = LobbyState {
+            me: Some(me.clone()),
+            ..LobbyState::default()
+        };
+        for (id, name) in [(me.clone(), "alice"), (peer.clone(), "bob")] {
+            state.members.insert(
+                id.clone(),
+                lobby_protocol::Member {
+                    id,
+                    username: name.parse().unwrap(),
+                    avatar: None,
+                    created_at: lobby_protocol::UnixMs(0),
+                    presence: Presence::Online,
+                    voice: Some(voice),
+                },
+            );
+        }
+        let groups = member_groups(&state);
+        assert_eq!(groups.online[0].id, me);
+        assert_eq!(groups.online[0].voice, None);
+        assert_eq!(groups.in_voice[0].id, peer);
+        state.members.get_mut(&me).unwrap().voice = None;
+        state.voice.phase = VoicePhase::Joining;
+        let groups = member_groups(&state);
+        assert!(groups.online.is_empty());
+        assert!(groups.in_voice[0].voice.unwrap().joining);
+        assert_eq!(
+            groups.in_voice.iter().map(|m| &m.id).collect::<Vec<_>>(),
+            [&me, &peer]
+        );
+    }
 }
 
 /// Whose share this person can show now, in the order of the member list: their own first, while
@@ -161,9 +208,9 @@ pub fn member_groups(state: &LobbyState) -> MemberGroups {
 pub fn sharers(state: &LobbyState) -> Vec<Sharer> {
     member_groups(state)
         .in_voice
-        .into_iter()
+        .iter()
         .filter(|r| r.tile.is_some_and(|t| !t.faint()))
-        .map(|r| Sharer::of(&r))
+        .map(Sharer::of)
         .collect()
 }
 
@@ -185,45 +232,151 @@ fn member_skeleton() -> Vec<AnyElement> {
         .into_iter()
         .map(|w| {
             div()
-                .h(u(ROW_HEIGHT))
+                .h(u(COMPACT_ROW_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap_2()
-                .px_2()
-                .child(Skeleton::new().size(u(AvatarSize::Row.px())).rounded_full())
+                .gap(u(COMPACT_ROW_GAP))
+                .px(u(COMPACT_ROW_PAD))
+                .child(
+                    Skeleton::new()
+                        .size(u(AvatarSize::CompactRow.px()))
+                        .rounded_full(),
+                )
                 .child(Skeleton::new().h(u(12.)).w(relative(w * 0.8)))
                 .into_any_element()
         })
         .collect()
 }
 
-impl MemberSidebar {
+impl MemberList {
+    pub(super) fn set_member_volume(
+        &mut self,
+        user: &UserId,
+        volume: Volume,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin) = self.session.read(cx).origin().cloned() else {
+            return;
+        };
+        self.lobbies.update(cx, |lobbies, cx| {
+            lobbies.update_settings(|s| s.set_member_volume(&origin, user, volume), cx)
+        });
+        self.session.update(cx, |s, cx| {
+            s.dispatch(
+                Intent::MemberVolume {
+                    user: user.clone(),
+                    volume,
+                },
+                cx,
+            )
+        });
+    }
+
+    pub(super) fn command_owner(
+        &mut self,
+        user: &UserId,
+        action: OwnerAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::shell::Refused> {
+        let state = self
+            .session
+            .read(cx)
+            .state()
+            .ok_or(crate::shell::Refused::Lobby)?;
+        if !Self::owner_action_available(state, user) {
+            return Err(crate::shell::Refused::State(
+                "Only the owner can manage another Member.",
+            ));
+        }
+        if self.member_panel.as_ref().is_none_or(|p| &p.user != user) {
+            let size = window.viewport_size();
+            let at = gpui_kit::point(size.width / 2., size.height / 2.);
+            self.open_member_panel(user, at, window, cx);
+        }
+        self.ask_owner_action(Some(action), cx);
+        Ok(())
+    }
+
+    fn owner_action_available(state: &LobbyState, user: &UserId) -> bool {
+        state.is_owner() && state.me.as_ref() != Some(user) && state.members.contains_key(user)
+    }
+
+    pub(super) fn command_own(
+        &mut self,
+        id: crate::commands::Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::shell::Refused> {
+        let me = self
+            .session
+            .read(cx)
+            .state()
+            .and_then(|s| s.me.clone())
+            .ok_or(crate::shell::Refused::Lobby)?;
+        if self.member_panel.as_ref().is_none_or(|p| p.user != me) {
+            let size = window.viewport_size();
+            let at = gpui_kit::point(size.width / 2., size.height / 2.);
+            self.open_member_panel(&me, at, window, cx);
+        }
+        let own = self.own_card(window, cx);
+        own.update(cx, |o, cx| match id {
+            crate::commands::Id::Rename => o.start_rename(window, cx),
+            crate::commands::Id::PictureChange => o.change_picture(window, cx),
+            crate::commands::Id::PictureRemove => o.remove_picture(cx),
+            _ => {}
+        });
+        Ok(())
+    }
+
     /// Before READY the list shows skeleton rows of the real size, like the feed's.
     pub(super) fn member_list(
         &mut self,
         groups: &MemberGroups,
         voice_surface: Hsla,
         before_ready: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let sidebar = cx.theme().sidebar;
+        let sidebar = self.list_surface(cx);
+        let radius = self.row_radius();
         let known = groups.known;
         let actions = self.member_row_actions(cx);
         let mut members: Vec<AnyElement> = Vec::new();
-        let anyone =
-            !groups.in_voice.is_empty() || !groups.online.is_empty() || !groups.offline.is_empty();
+        let anyone = groups.rows().next().is_some();
         if !anyone && before_ready {
             self.rows_shown = std::mem::take(&mut self.rows_now);
             return member_skeleton();
         }
-        if !groups.in_voice.is_empty() {
-            let rows = groups
-                .in_voice
-                .iter()
-                .map(|r| self.member_row(r, known, true, voice_surface, &actions, cx))
-                .collect();
-            members.push(voice_box(rows, voice_surface));
+        if self.list_voice.is_some() || !groups.in_voice.is_empty() {
+            // What a row in the box cuts out of it: the box's colour as it reads over the sheet.
+            let in_box = sidebar.blend(voice_surface);
+            let mut rows = Vec::new();
+            if let Some(face) = self.list_voice.clone() {
+                rows.push(voice_list_row(
+                    "voice-list",
+                    face,
+                    &self.voice_actions,
+                    radius,
+                    window,
+                    cx,
+                ));
+            }
+            rows.extend(
+                groups
+                    .in_voice
+                    .iter()
+                    .map(|r| self.member_row(r, known, true, in_box, &actions, cx)),
+            );
+            members.push(voice_box(
+                "voice-section",
+                rows,
+                voice_surface,
+                radius,
+                window,
+                cx,
+            ));
         }
         for r in groups.online.iter().chain(&groups.offline) {
             members.push(self.member_row(r, known, false, sidebar, &actions, cx));
@@ -242,10 +395,10 @@ impl MemberSidebar {
                 let _ = open.update(cx, |v, cx| v.open_member_panel(&user, at, window, cx));
             }),
             watch: Rc::new(move |sharer, _, cx| {
-                let _ = watch.update(cx, |_, cx| cx.emit(SidebarEvent::Watch(sharer)));
+                let _ = watch.update(cx, |_, cx| cx.emit(MembersEvent::Watch(sharer)));
             }),
             stop_watching: Rc::new(move |(), _, cx| {
-                let _ = stop.update(cx, |_, cx| cx.emit(SidebarEvent::StopWatching));
+                let _ = stop.update(cx, |_, cx| cx.emit(MembersEvent::StopWatching));
             }),
         }
     }
@@ -265,13 +418,13 @@ impl MemberSidebar {
         let element = MemberRow::new(row.clone(), known)
             .image(image)
             .in_voice_group(in_voice_group)
+            .radius(self.row_radius())
+            .beside_page(self.place == MembersPlace::Sidebar)
             .surface(surface)
             .open(self.member_panel.as_ref().is_some_and(|p| p.user == row.id))
             .actions(actions.clone())
             .into_any_element();
         let now = cx.background_executor().now();
-        // The signed-in Member's own row never fades: joining an empty Voice only moves it into the
-        // box.
         if !row.is_me && !self.rows_shown.contains(&key) && !self.rows_shown.is_empty() {
             self.rows_entered.insert(key.clone(), now);
         }
@@ -322,7 +475,7 @@ impl MemberSidebar {
             has_picture: own.is_some_and(|o| o.has_picture(cx)),
             picture_busy: own.is_some_and(|o| o.picture_busy(cx)),
             rename: own.map_or(Rename::Idle, |o| o.rename(cx)),
-            manage: state.is_owner() && !row.is_me,
+            manage: Self::owner_action_available(state, &row.id),
             step: state
                 .owner_acting
                 .get(&row.id)
@@ -341,12 +494,7 @@ impl MemberSidebar {
         let open = self.member_panel.as_ref()?;
         let state = self.session.read(cx).state()?;
         let groups = self.groups(state);
-        let row = groups
-            .in_voice
-            .iter()
-            .chain(&groups.online)
-            .chain(&groups.offline)
-            .find(|r| r.id == open.user)?;
+        let row = groups.rows().find(|r| r.id == open.user)?;
         self.panel_model(row, open, cx)
     }
 
@@ -383,12 +531,7 @@ impl MemberSidebar {
         }
         let state = self.session.read(cx).state()?;
         let groups = self.groups(state);
-        let row = groups
-            .in_voice
-            .iter()
-            .chain(&groups.online)
-            .chain(&groups.offline)
-            .find(|r| r.id == user)?;
+        let row = groups.rows().find(|r| r.id == user)?;
         let model = self.panel_model(row, &open, cx)?;
         let panel = MemberPanel::new(model);
         let panel = match &self.own_card {
@@ -397,16 +540,24 @@ impl MemberSidebar {
             _ => panel,
         };
         let panel = panel.actions(self.card_actions(row, cx));
-        let card = div().id("member-card").when(!closing, |card| {
-            card.track_focus(&self.card_focus)
-                .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-                    this.close_member_panel(&user, cx);
-                }))
-        });
-        let card = ui::popover_surface(card, cx)
-            .p(u(MEMBER_CARD_PAD))
-            .child(panel)
-            .test_support();
+        let card = div()
+            .id("member-card")
+            .role(gpui_kit::Role::Dialog)
+            .aria_label(row.name.clone())
+            .when(!closing, |card| {
+                card.track_focus(&self.card_focus)
+                    .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                        this.close_member_panel(&user, cx);
+                    }))
+            });
+        let card = ui::popover_surface(
+            card,
+            crate::components::member_panel::MEMBER_CARD_RADIUS,
+            cx,
+        )
+        .p(u(MEMBER_CARD_PAD))
+        .child(panel)
+        .test_support();
         let card = reveal.apply(card, Side::Top);
         Some(
             deferred(
@@ -425,42 +576,43 @@ impl MemberSidebar {
         PanelActions {
             watch: forward(cx, move |v: &mut Self, (), _, cx| {
                 v.member_panel = None;
-                cx.emit(SidebarEvent::Watch(sharer.clone()));
+                cx.emit(MembersEvent::Watch(sharer.clone()));
                 cx.notify();
             }),
             stop_watching: forward(cx, |v: &mut Self, (), _, cx| {
                 v.member_panel = None;
-                cx.emit(SidebarEvent::StopWatching);
+                cx.emit(MembersEvent::StopWatching);
                 cx.notify();
             }),
             reset_volume: forward(cx, |v: &mut Self, (), window, cx| {
                 v.reset_open_member_volume(window, cx)
             }),
-            set_dnd: forward(cx, |v: &mut Self, on, _, cx| {
-                v.session
-                    .update(cx, |s, cx| s.dispatch(Intent::SetDnd(on), cx));
-                cx.notify();
+            set_dnd: forward(cx, |_: &mut Self, _, _, cx| {
+                cx.emit(MembersEvent::Dnd);
             }),
             voice_stats: forward(cx, |v: &mut Self, (), _, cx| {
                 v.member_panel = None;
-                cx.emit(SidebarEvent::VoiceStats);
+                cx.emit(MembersEvent::VoiceStats);
                 cx.notify();
             }),
             sign_out: forward(cx, |v: &mut Self, (), _, cx| {
                 v.member_panel = None;
-                cx.emit(SidebarEvent::SignOut);
+                cx.emit(MembersEvent::SignOut);
                 cx.notify();
             }),
-            ask: forward(cx, |v: &mut Self, action, _, cx| {
-                v.ask_owner_action(action, cx)
+            ask: forward(cx, |v: &mut Self, action, window, cx| {
+                match (action, v.member_panel.as_ref().map(|p| p.user.clone())) {
+                    (Some(action), Some(user)) => {
+                        let _ = v.command_owner(&user, action, window, cx);
+                    }
+                    _ => v.ask_owner_action(None, cx),
+                }
             }),
             confirm: forward(cx, |v: &mut Self, action, window, cx| {
                 v.confirm_owner_action(action, window, cx)
             }),
             start_rename: forward(cx, |v: &mut Self, (), window, cx| {
-                if let Some(own) = v.own_card.clone() {
-                    own.update(cx, |o, cx| o.start_rename(window, cx));
-                }
+                let _ = v.command_own(crate::commands::Id::Rename, window, cx);
             }),
             save_rename: forward(cx, |v: &mut Self, (), window, cx| {
                 if let Some(own) = v.own_card.clone() {
@@ -468,22 +620,16 @@ impl MemberSidebar {
                 }
             }),
             change_picture: forward(cx, |v: &mut Self, (), window, cx| {
-                if let Some(own) = v.own_card.clone() {
-                    own.update(cx, |o, cx| o.change_picture(window, cx));
-                }
+                let _ = v.command_own(crate::commands::Id::PictureChange, window, cx);
                 v.member_panel = None;
                 cx.notify();
             }),
-            remove_picture: forward(cx, |v: &mut Self, (), _, cx| {
-                if let Some(own) = v.own_card.clone() {
-                    own.update(cx, |o, cx| o.remove_picture(cx));
-                }
+            remove_picture: forward(cx, |v: &mut Self, (), window, cx| {
+                let _ = v.command_own(crate::commands::Id::PictureRemove, window, cx);
             }),
         }
     }
 
-    /// A right-click on `user`'s row or face: their card opens at the pointer, in place of any
-    /// other.
     pub fn open_member_panel(
         &mut self,
         user: &UserId,
@@ -523,7 +669,7 @@ impl MemberSidebar {
             .detach();
         cx.subscribe(&own, |_, _, _: &ChooserFailed, cx| {
             let issue = Issue::new(IssueKind::PictureFailed, copy::PICTURE_CHOOSER_FAILED);
-            cx.emit(SidebarEvent::Notify(issue));
+            cx.emit(MembersEvent::Notify(issue));
         })
         .detach();
         self.own_card = Some(own.clone());
@@ -558,15 +704,7 @@ impl MemberSidebar {
         let Some(user) = self.member_panel.as_ref().map(|p| p.user.clone()) else {
             return;
         };
-        let Some(origin) = self.session.read(cx).origin().cloned() else {
-            return;
-        };
-        self.lobbies.update(cx, |lobbies, cx| {
-            lobbies.update_settings(|s| s.set_member_volume(&origin, &user, volume), cx)
-        });
-        self.session.update(cx, |s, cx| {
-            s.dispatch(Intent::MemberVolume { user, volume }, cx)
-        });
+        self.set_member_volume(&user, volume, cx);
     }
 
     fn reset_open_member_volume(&mut self, window: &mut Window, cx: &mut Context<Self>) {

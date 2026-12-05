@@ -11,7 +11,7 @@ use std::{
 const ROOT: &str = "crates/lobby-desktop/src";
 /// Directories and files where pixels are the unit: the dev tools, the automation channel, the
 /// OS window and the scale helpers themselves.
-const SKIP_DIRS: [&str; 4] = ["gallery", "automation", "host", "bin"];
+const SKIP_DIRS: [&str; 2] = ["automation", "host"];
 const SKIP_FILES: [&str; 3] = ["window_bounds.rs", "main.rs", "scale.rs"];
 const MARKER: &str = "// px:";
 

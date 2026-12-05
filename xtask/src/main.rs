@@ -1,8 +1,10 @@
 use std::{fmt::Display, path::PathBuf, process::ExitCode};
 
+#[cfg(feature = "drive")]
+use xtask::drive;
 use xtask::{
-    changelog, check_api, check_comments, check_deps, check_kit, check_px, dpdfnet_weights, drive,
-    gates, release, toolchain, workspace_root,
+    changelog, check_api, check_comments, check_corners, check_deps, check_kit, check_px,
+    dpdfnet_weights, gates, release, toolchain, workspace_root,
 };
 
 const USAGE: &str = "usage: cargo xtask <command>
@@ -30,21 +32,27 @@ commands:
   check-kit
       Fail on a `component::` path in lobby-desktop outside src/kit.rs: gpui-kit's styled
       components are imported only through that file.
+  check-corners
+      Fail on corner shortcuts or literal radii: controls use named tiers, nested boxes use insets.
   check-toolchain
       Check that cmake (needed by libopus) is on PATH and that
       deploy/Dockerfile builds on the channel rust-toolchain.toml pins.
   dpdfnet-weights <model.onnx>
       Write the DPDFNet weights the client embeds (crates/lobby-client/src/media/dpdfnet/) from
       Ceva's dpdfnet2_48khz_hr.onnx, and print the blob's SHA-256 and whether it changed.
-  drive <scenario> [--instances a,b] [--no-build] [--visible]
-      Run a scenario of crates/lobby-desktop/tests/scenarios/ (a name or a path) against the
-      real binaries: a lobby-server on free ports and one `lobby` per client, driven through
-      its automation pipe without focus, mouse or Windows toasts. Output in
-      target/drive/<scenario>/out/. On Linux the windows open in a headless sway (needs the
-      packages sway and grim) and `shot` is a grim picture; --visible uses the real desktop.
+  drive <scenario> [--instances a,b] [--no-build] [--visible] [--custom <folder>] [--output <folder>]
+      Run via `cargo drive` (xtask's `drive` feature). Runs a scenario of
+      crates/lobby-desktop/tests/scenarios/ (a name or a path) against the real binaries: a
+      lobby-server on free ports and one `lobby` per client, driven through its automation pipe
+      without focus, mouse or Windows toasts. Output in target/drive/<scenario>/out/. On Linux
+      the windows open in a headless sway (needs the packages sway and grim) and `shot` is a
+      grim picture; --visible uses the real desktop.
+      --custom copies a folder holding keys.json into each client's custom
+      folder before it opens.
+      --output puts scratch profiles and evidence in that folder instead of target/drive.
   gates
-      Run fmt, both clippy runs, nextest, the doc tests and the seven checks in order, print each
-      step's wall time and the total, and stop at the first failure.
+      Run fmt, three clippy runs, nextest, doctests and the repository checks in order.
+      Print each step's wall time and the total, and stop at the first failure.
   dist --repo <owner/name>
       Build the release `lobby` for that GitHub repository's Releases (it installs and updates
       itself from them) and write dist/LobbySetup.exe, dist/latest.json and
@@ -79,6 +87,11 @@ fn main() -> ExitCode {
             check_comments::check(&workspace_root()),
         ),
         Some("check-px") => report("check-px", "finding", check_px::check(&workspace_root())),
+        Some("check-corners") => report(
+            "check-corners",
+            "finding",
+            check_corners::check(&workspace_root()),
+        ),
         Some("check-kit") => report("check-kit", "finding", check_kit::check(&workspace_root())),
         Some("check-commits") => report(
             "check-commits",
@@ -124,6 +137,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        #[cfg(feature = "drive")]
         Some("drive") => {
             let opts = match drive::parse_args(args) {
                 Ok(opts) => opts,
@@ -139,6 +153,11 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             }
+        }
+        #[cfg(not(feature = "drive"))]
+        Some("drive") => {
+            eprintln!("drive: built behind xtask's `drive` feature; run `cargo drive ...`");
+            ExitCode::FAILURE
         }
         Some("dist") => {
             let repo = match (args.next().as_deref(), args.next()) {

@@ -1,4 +1,6 @@
-//! `POST /api/v1/uploads`: a raw body becomes an unclaimed chat attachment.
+//! Upload routes: chat attachments (`POST /api/v1/uploads`), avatars (`PUT`/`DELETE
+//! /api/v1/users/me/avatar`) and the Lobby's icon (`PUT`/`DELETE /api/v1/lobby/icon`). Every
+//! upload is staged before the write is accepted; `domain::files` swaps the rows.
 
 use axum::{
     Json,
@@ -6,7 +8,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode, header},
 };
-use lobby_protocol::{Attachment, routes::UploadQuery};
+use lobby_protocol::{Attachment, LobbyInfo, User, routes::UploadQuery};
 use tracing::debug;
 
 use crate::{
@@ -18,7 +20,7 @@ use crate::{
 };
 
 /// A body that says up front that it is too big is refused before a byte of it is read.
-pub fn refuse_declared_too_large(app: &App, headers: &HeaderMap) -> Result<(), BlobError> {
+fn refuse_declared_too_large(app: &App, headers: &HeaderMap) -> Result<(), BlobError> {
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -50,4 +52,56 @@ pub async fn create(
     let attachment = app.domain.store_upload(who.user, staged).await?;
     debug!(blob = %attachment.id, size = attachment.size, "upload stored");
     Ok((StatusCode::CREATED, Json(attachment)))
+}
+
+pub async fn set_avatar(
+    State(app): State<App>,
+    AuthUser(me): AuthUser,
+    Query(q): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<User>, ApiError> {
+    refuse_declared_too_large(&app, &headers)?;
+    let staged = Staged::upload(
+        &app.blobs,
+        &app.cpu,
+        BlobKind::Avatar,
+        q.name.as_deref(),
+        body.into_data_stream(),
+    )
+    .await?;
+    Ok(Json(app.domain.set_avatar(me.user, Some(staged)).await?))
+}
+
+pub async fn remove_avatar(
+    State(app): State<App>,
+    AuthUser(me): AuthUser,
+) -> Result<Json<User>, ApiError> {
+    Ok(Json(app.domain.set_avatar(me.user, None).await?))
+}
+
+pub async fn set_icon(
+    State(app): State<App>,
+    AuthUser(me): AuthUser,
+    Query(q): Query<UploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<LobbyInfo>, ApiError> {
+    refuse_declared_too_large(&app, &headers)?;
+    let staged = Staged::upload(
+        &app.blobs,
+        &app.cpu,
+        BlobKind::LobbyIcon,
+        q.name.as_deref(),
+        body.into_data_stream(),
+    )
+    .await?;
+    Ok(Json(app.domain.set_icon(me.user, Some(staged)).await?))
+}
+
+pub async fn remove_icon(
+    State(app): State<App>,
+    AuthUser(me): AuthUser,
+) -> Result<Json<LobbyInfo>, ApiError> {
+    Ok(Json(app.domain.set_icon(me.user, None).await?))
 }

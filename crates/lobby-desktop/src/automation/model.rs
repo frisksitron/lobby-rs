@@ -11,7 +11,7 @@ use crate::{
         notification_rows, picture_box, stats_lines, voice_bar_model,
     },
     files::FilePrompt,
-    lobby_view::{LobbyView, SidebarLayout},
+    lobby_view::{LobbyView, MembersAt},
     shell::{QuitState, Route, Shell},
 };
 
@@ -126,8 +126,6 @@ fn settings(shell: &Shell, cx: &App) -> Value {
         "input_device": format!("{:?}", saved.input_device),
         "output_device": format!("{:?}", saved.output_device),
         "shown": {
-            "theme": cx.global::<crate::kit::Theme>().theme_name().as_ref(),
-            "dark": cx.global::<crate::kit::Theme>().is_dark(),
             "font_size": (f64::from(cx.global::<crate::kit::Theme>().font_size) * 100.).round() / 100.,
         },
     })
@@ -158,6 +156,7 @@ fn model(shell: &Shell, window: &Window, cx: &App) -> Value {
             QuitState::Done { .. } => "done",
         },
         "window": {
+            "frames": shell.frames,
             "width": f32::from(size.width),
             "height": f32::from(size.height),
             // Where the visible window starts in the surface the element bounds are measured in.
@@ -169,6 +168,7 @@ fn model(shell: &Shell, window: &Window, cx: &App) -> Value {
         "add_lobby_open": shell.add_lobby.is_some(),
         "add_lobby_url": shell.add_lobby.as_ref().map(|v| v.read(cx).url.read(cx).value().to_string()),
         "settings": settings(shell, cx),
+        "keys": shell.keys_report(),
         "switch_asks": shell.pending_switch.is_some(),
         "errand": shell.errand_on().map(ToString::to_string),
         "issues":shell.issues.read(cx).issues().iter().map(|i| i.kind.key()).collect::<Vec<_>>(),
@@ -216,7 +216,8 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
         return json!({"origin": origin, "state": null});
     };
     let connection = v.connection_notice(cx);
-    let groups = v.sidebar.read(cx).groups(state);
+    let groups = v.members.read(cx).groups(state);
+    let placed = v.placed(window, cx);
     let mut members = Map::new();
     let pictures = v.images.read(cx);
     let mut put = |section: &str, rows: &[crate::components::MemberRowModel]| {
@@ -265,14 +266,14 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
     let voice = match voice_bar_model(state) {
         VoiceBarModel::Idle { can_join } => json!({"controls": "join", "can_join": can_join}),
         VoiceBarModel::Connecting => json!({"controls": "connecting"}),
-        VoiceBarModel::InVoice {
+        VoiceBarModel::InVoice(crate::components::voice_bar::VoiceCall {
             muted,
             deafened,
             members,
             share,
             reconnecting,
             mute_nudges,
-        } => json!({
+        }) => json!({
             "controls": "in_voice",
             "muted": muted,
             "mute_nudges": mute_nudges,
@@ -301,7 +302,7 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
             })
         })
         .collect();
-    json!({
+    let mut model = json!({
         "origin": origin,
         "name": v.lobby_name(cx),
         "phase": phase_name(&state.phase),
@@ -317,11 +318,11 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
             "toast": n.toast,
         })),
         "members": members,
-        "member_panel": v.sidebar.read(cx).open_panel_model(cx).map(|m| json!({
+        "member_panel": v.members.read(cx).open_panel_model(cx).map(|m| json!({
             "user": m.name.as_ref(),
             "owner": m.owner,
             "since": m.since.as_ref(),
-            "volume": (!m.is_me).then(|| v.sidebar.read(cx).open_panel_volume(cx)),
+            "volume": (!m.is_me).then(|| v.members.read(cx).open_panel_volume(cx)),
             "own": m.is_me.then(|| json!({
                 "email": m.email.as_deref(),
                 "dnd": m.dnd,
@@ -330,7 +331,7 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
                     Rename::Idle => json!({"editing": false}),
                     Rename::Editing { can_save, saving, said } => json!({
                         "editing": true,
-                        "typed": v.sidebar.read(cx).open_panel_typed(cx),
+                        "typed": v.members.read(cx).open_panel_typed(cx),
                         "can_save": can_save,
                         "saving": saving,
                         "said": said.as_ref().map(|s| s.text.as_ref()),
@@ -394,9 +395,14 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
             None => json!("measuring"),
         }),
         "attachment_dialog": attachment_dialog(v, cx),
-        "members_open": v.sidebar.read(cx).is_open(),
-        "sidebar_width": v.sidebar.read(cx).shown(window, cx),
-        "sidebar_collapsed": v.sidebar.read(cx).layout(window, cx) == SidebarLayout::Collapsed,
+        "members_open": v.members.read(cx).is_open(),
+        // The width of the sheet the member list stands on, while it is in the layout on screen.
+        "sidebar_width": match placed.members {
+            MembersAt::OnScreen { width, .. } => Some(width),
+            MembersAt::Away | MembersAt::Sheet => None,
+        },
+        "sidebar_collapsed": placed.members == MembersAt::Away,
+        "folded": placed.narrow,
         "center_open": v.center_open,
         "unseen": center.unseen(),
         "notifications": notifications,
@@ -405,7 +411,22 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
             "deciding": d.stage.deciding(),
             "settled": d.stage.settled().map(|s| format!("{s:?}")),
         })).collect::<Vec<_>>(),
-    })
+    });
+    let mut blocks = Map::new();
+    for (name, id) in [
+        ("feed", "feed"),
+        ("composer", "composer"),
+        ("members", "member-list"),
+        ("viewer", "viewer-panel"),
+    ] {
+        if let Some(b) = super::input::element_bounds(window, id) {
+            let b = b.map(f32::from);
+            let at = [b.origin.x, b.origin.y, b.size.width, b.size.height];
+            blocks.insert(name.to_owned(), json!(at));
+        }
+    }
+    model["blocks"] = Value::Object(blocks);
+    model
 }
 
 /// The strokes on every board, as a person would see them at the app's clock. `fade` is `full` or

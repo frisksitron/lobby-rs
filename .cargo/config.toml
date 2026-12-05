@@ -1,5 +1,6 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+drive = "run --quiet --package xtask --features drive -- drive"
 
 # lld links faster than link.exe. The C runtime is linked in, so the app starts on a Windows that
 # lacks the Visual C++ runtime. A RUSTFLAGS variable replaces these flags, so CI sets none.

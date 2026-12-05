@@ -124,7 +124,10 @@ fn draw_stamp(bgra: &mut [u8], width: u32, stamp: Stamp) -> Rect {
     for (i, on) in stamp.cells().into_iter().enumerate() {
         let level = if on { 255 } else { 0 };
         let cols = cell_columns(width, i);
-        for px in bgra[cols.start as usize * 4..cols.end as usize * 4].chunks_exact_mut(4) {
+        for px in bgra[cols.start as usize * 4..cols.end as usize * 4]
+            .as_chunks_mut::<4>()
+            .0
+        {
             px.copy_from_slice(&[level, level, level, 255]);
         }
     }
@@ -245,7 +248,7 @@ struct Square {
 impl Square {
     fn new(motion: TestMotion, (w, h): (u32, u32), tint: Option<[u8; 3]>) -> Square {
         let mut base = vec![0u8; (w * h * 4) as usize];
-        for (i, px) in base.chunks_exact_mut(4).enumerate() {
+        for (i, px) in base.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (i as u32 % w, i as u32 / w);
             let [b, g, r] = tint.unwrap_or([
                 (40 + x * 120 / w) as u8,
@@ -338,7 +341,10 @@ pub(super) fn noise_pixel(state: &mut u32) -> [u8; 4] {
 fn fill_noise(dst: &mut [u8], w: u32, x: u32, y: u32, state: &mut u32) {
     for row in y..y + SQUARE {
         let start = ((row * w + x) * 4) as usize;
-        for px in dst[start..start + (SQUARE * 4) as usize].chunks_exact_mut(4) {
+        for px in dst[start..start + (SQUARE * 4) as usize]
+            .as_chunks_mut::<4>()
+            .0
+        {
             px.copy_from_slice(&noise_pixel(state));
         }
     }
@@ -393,7 +399,7 @@ impl Page {
                         let (x, y) = (left + gx * dot, top + gy * dot);
                         for row in y..y + dot {
                             let at = ((row * width + x) * 4) as usize;
-                            for px in bgra[at..at + (dot * 4) as usize].chunks_exact_mut(4) {
+                            for px in bgra[at..at + (dot * 4) as usize].as_chunks_mut::<4>().0 {
                                 px.copy_from_slice(&[ink[0], ink[1], ink[2], 255]);
                             }
                         }
@@ -452,7 +458,7 @@ impl Texture {
         let (width, height) = (rw.next_power_of_two(), rh.next_power_of_two());
         let mut bgra = vec![255u8; (width * height * 4) as usize];
         let stretch = |v: f32| ((v - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
-        for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+        for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (i as u32 % width, i as u32 / width);
             let field = |seed, octaves| fbm(x, y, (width, height), seed, octaves);
             let l = stretch(field(1, 8));
@@ -483,7 +489,7 @@ impl Texture {
             let out = &mut picture[start..start + rw as usize * 4];
             let row_a = ((y + a.1) & wrap_y) * self.width;
             let row_b = ((y + b.1) & wrap_y) * self.width;
-            for (x, px) in out.chunks_exact_mut(4).enumerate() {
+            for (x, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let x = x as u32;
                 let pa = ((row_a + ((x + a.0) & wrap_x)) * 4) as usize;
                 let pb = ((row_b + ((x + b.0) & wrap_x)) * 4) as usize;
@@ -545,7 +551,10 @@ fn paint_fresh_noise(picture: &mut [u8], width: u32, (left, top, rw, rh): Rect, 
     let mut state = (n.wrapping_mul(0x9e37_79b9) ^ 0x6a09_e667) | 1;
     for y in top..top + rh {
         let start = ((y * width + left) * 4) as usize;
-        for px in picture[start..start + (rw * 4) as usize].chunks_exact_mut(4) {
+        for px in picture[start..start + (rw * 4) as usize]
+            .as_chunks_mut::<4>()
+            .0
+        {
             px.copy_from_slice(&noise_pixel(&mut state));
         }
     }

@@ -599,7 +599,7 @@ fn run(path: &Path, text: &str) -> Result<Duration, String> {
     let name = name_of(path);
     let s = scenario::parse(&name, text).map_err(|e| format!("{name}: {e}"))?;
     if s.header.drive_only {
-        eprintln!("scenario {name}: skipped here (drive_only: cargo xtask drive {name})");
+        eprintln!("scenario {name}: skipped here (drive_only: cargo drive {name})");
         return Ok(Duration::ZERO);
     }
     let mut world = World::start(&s);

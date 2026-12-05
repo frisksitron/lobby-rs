@@ -336,7 +336,7 @@ fn through_chain(
     let studio = dsp.is_some_and(|d| d.studio);
     let mut codec = opus.then(|| CodecLoop::new(studio).expect("opus"));
     let (mut dsp_time, mut opus_time) = (Duration::ZERO, Duration::ZERO);
-    for frame in signal.chunks_exact_mut(FRAME) {
+    for frame in signal.as_chunks_mut::<FRAME>().0 {
         if let Some(chain) = &mut chain {
             let started = Instant::now();
             chain.process(frame);
@@ -344,7 +344,7 @@ fn through_chain(
         }
         if let Some(codec) = &mut codec {
             let started = Instant::now();
-            codec.round_trip(frame.try_into().expect("a whole frame"));
+            codec.round_trip(frame);
             opus_time += started.elapsed();
         }
     }

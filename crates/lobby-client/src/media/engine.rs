@@ -35,7 +35,6 @@ use super::{
     VoiceEvents,
     audio::{self, AudioCounters, DeviceCmd, MicTx, Reports},
     dsp::{self, CaptureDsp},
-    meter::DspMeter,
     mic_watch::{MicNotice, MicWatch},
     monitor::{self, MonitorTap},
     opus_codec::{DTX_PACKET, EncoderProfile, MAX_PACKET, VoiceEncoder},
@@ -427,11 +426,7 @@ impl Chain {
         let (tap, reference) = dsp::render_ring(media.dsp.clone());
         let (heard, monitored) = monitor::monitor(media.monitor.clone())?;
         let (playout, feed) = Playout::new(tap, monitored)?;
-        let dsp = CaptureDsp::new(
-            media.dsp.clone(),
-            reference,
-            DspMeter::new(media.levels.clone()),
-        );
+        let dsp = CaptureDsp::new(media.dsp.clone(), reference);
         Ok(Chain {
             mic: MicTx::new(mic, reader.clone()),
             reader,
@@ -672,12 +667,7 @@ mod tests {
     use super::*;
     use crate::{
         DspConfig, DspControl, MonitorControl, NoiseSuppression,
-        media::{
-            Tone,
-            meter::{DspLevels, DspMeter},
-            mic_watch::MicNotice,
-            monitor::MonitorMix,
-        },
+        media::{Tone, mic_watch::MicNotice, monitor::MonitorMix},
     };
 
     /// The encoder thread's frame path alone, with a microphone ring the test fills.
@@ -711,7 +701,7 @@ mod tests {
                 mic_rx,
                 frames_tx,
                 Arc::new(Notify::new()),
-                CaptureDsp::new(control, reference, DspMeter::new(DspLevels::default())),
+                CaptureDsp::new(control, reference),
                 heard,
             )
             .expect("encoder");

@@ -2,18 +2,18 @@
 //! Lobby, a Lobby not reached yet, and the calm empty state.
 
 use gpui_kit::{
-    AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, TestSupportExt as _, WeakEntity, assets::IconName, div,
+    AnyElement, App, Corners, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _, WeakEntity, assets::IconName, div,
     prelude::FluentBuilder as _, relative,
 };
 
 use super::LobbyView;
 use crate::components::{
-    Avatar, AvatarSize, BORDER, ConnectionAction, ConnectionNotice, ICON_SM, IconDisc,
-    nested_radius, voice_accent,
+    Avatar, AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, ConnectionAction,
+    ConnectionNotice, ICON_SM, IconDisc, feed::feed_chip, nested_radius,
 };
 use crate::kit::ActiveTheme as _;
-use crate::scale::{device_in, u};
+use crate::scale::u;
 use crate::ui::{
     self, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, Icon,
     Skeleton,
@@ -22,9 +22,8 @@ use crate::ui::{
 const EMPTY_TEXT_MAX: f32 = 420.;
 
 /// The invite's address box, the padding at its Copy button's sides and the button's corners.
-const INVITE_RADIUS: f32 = 8.;
 const INVITE_PAD: f32 = 4.;
-const COPY_RADIUS: f32 = nested_radius(INVITE_RADIUS, BORDER + INVITE_PAD);
+const COPY_RADIUS: f32 = nested_radius(crate::scale::CONTROL_RADIUS, BORDER + INVITE_PAD);
 
 /// Skeleton rows while the newest page loads, sized like the real ones so nothing jumps. The
 /// first Member alone in a new Lobby gets the invite instead: the Lobby's address with a Copy
@@ -49,7 +48,7 @@ pub(crate) fn feed_placeholder(
         return unreached_lobby(lobby, color, &notice, view);
     }
     if loading {
-        return loading_rows();
+        return loading_rows(cx);
     }
     let lobby = if lobby.is_empty() { "the Lobby" } else { lobby };
     if let Some(address) = invite {
@@ -67,9 +66,9 @@ pub(crate) fn feed_placeholder(
     )
 }
 
-/// A Lobby not reached since it was opened: its mark, dimmed, and what the Notification Center's
+/// A Lobby not reached since it was opened: its mark, and what the Notification Center's
 /// connection entry says, in the same words and with the same buttons.
-fn unreached_lobby(
+pub(super) fn unreached_lobby(
     lobby: &str,
     color: Hsla,
     notice: &ConnectionNotice,
@@ -80,8 +79,8 @@ fn unreached_lobby(
         let id = format!("feed-{}", action.id());
         ui::Button::new(SharedString::from(id.clone()))
             .debug_selector(move || id.clone())
-            .variant(ui::Variant::Outline)
-            .size(ui::Size::Word)
+            .variant(ui::Variant::Other)
+            .size(ui::Size::Bar)
             .label(action.label())
             .when(action != ConnectionAction::ChangeLobby, |b| {
                 b.icon(IconName::RotateCw)
@@ -103,9 +102,7 @@ fn unreached_lobby(
         .children(notice.secondary.map(|a| button(a, false, true)));
     empty_state(
         "feed-unreached",
-        div()
-            .opacity(0.55)
-            .child(Avatar::lobby(lobby.to_owned(), color).size(AvatarSize::Hero)),
+        Avatar::lobby(lobby.to_owned(), color).size(AvatarSize::Hero),
         notice.title.to_string(),
         notice.detail.to_string(),
         Some(EmptyContent::new().child(buttons)),
@@ -113,9 +110,9 @@ fn unreached_lobby(
 }
 
 /// The rows' own geometry, so the Messages land where the skeleton was.
-fn loading_rows() -> AnyElement {
+pub(super) fn loading_rows(cx: &App) -> AnyElement {
     use crate::components::feed::{
-        FOOT_ROOM, GROUP_GAP, HEADER_HEIGHT, LINE_HEIGHT, MESSAGE_AVATAR, ROW_PAD_Y, TEXT_SIZE,
+        AVATAR_GAP, BUBBLE_PAD_X, BUBBLE_PAD_Y, GROUP_GAP, MESSAGE_AVATAR, PAGE_FOOT_ROOM,
     };
     div()
         .id("feed-loading")
@@ -123,19 +120,24 @@ fn loading_rows() -> AnyElement {
         .flex()
         .flex_col()
         .justify_end()
-        .pb(u(FOOT_ROOM))
+        .pb(u(PAGE_FOOT_ROOM))
+        .px(u(ui::PAGE_INSET))
         .children([0.55_f32, 0.8, 0.4].into_iter().enumerate().map(|(i, w)| {
+            let words = ui::Surface::Message
+                .div(Corners::all(ui::CHAT_RADIUS), cx)
+                .border_color(gpui_kit::white().opacity(0.08))
+                .w(relative(w * 0.9))
+                .px(u(BUBBLE_PAD_X))
+                .py(u(BUBBLE_PAD_Y));
             div()
                 .id(SharedString::from(format!("feed-skeleton-row-{i}")))
                 .w_full()
-                .px_2()
                 .pt(u(GROUP_GAP))
                 .child(
                     div()
-                        .px_2()
-                        .py(u(ROW_PAD_Y))
+                        .items_end()
                         .flex()
-                        .gap_2()
+                        .gap(u(AVATAR_GAP))
                         .child(
                             Skeleton::new()
                                 .flex_shrink_0()
@@ -143,24 +145,23 @@ fn loading_rows() -> AnyElement {
                                 .rounded_full(),
                         )
                         .child(
-                            div()
-                                .flex_1()
+                            words
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(u(1.))
                                 .child(
                                     div()
-                                        .h(u(HEADER_HEIGHT))
+                                        .h(u(14. * 1.25))
                                         .flex()
                                         .items_center()
                                         .child(Skeleton::new().h(u(10.)).w(u(96.))),
                                 )
                                 .child(
                                     div()
-                                        .h(u(TEXT_SIZE * LINE_HEIGHT))
+                                        .h(u(BODY_LINE_HEIGHT))
                                         .flex()
                                         .items_center()
-                                        .child(Skeleton::new().h(u(12.)).w(relative(w))),
+                                        .child(Skeleton::new().h(u(12.)).w(relative(1.))),
                                 ),
                         ),
                 )
@@ -180,7 +181,7 @@ fn invite_people(
     let (border, background, fg) = (theme.border, theme.background, theme.foreground);
     empty_state(
         "feed-invite",
-        IconDisc::new(IconName::UserPlus, 48.).accent(voice_accent(theme)),
+        IconDisc::new(IconName::UserPlus, 48.).accent(theme.info),
         format!("Invite people to {lobby}"),
         "Send them this address. Their requests to join show up under the bell.".to_owned(),
         Some(
@@ -193,7 +194,7 @@ fn invite_people(
                     .pl_3()
                     .pr(u(INVITE_PAD))
                     .py(u(INVITE_PAD))
-                    .rounded(u(INVITE_RADIUS))
+                    .rounded(u(crate::scale::CONTROL_RADIUS))
                     .border_1()
                     .border_color(border)
                     .bg(background)
@@ -209,9 +210,9 @@ fn invite_people(
                     )
                     .child(
                         ui::Button::new("copy-invite")
-                            .size(ui::Size::Word)
-                            .rounded(device_in(COPY_RADIUS, cx))
-                            .when(!copied, |b| b.variant(ui::Variant::Outline))
+                            .size(ui::Size::Bar)
+                            .rounded(u(COPY_RADIUS))
+                            .when(!copied, |b| b.variant(ui::Variant::Other))
                             .icon(if copied {
                                 IconName::Check
                             } else {
@@ -239,7 +240,7 @@ fn hello_note(lobby: &str, muted: Hsla) -> AnyElement {
         .px_6()
         .pb_2()
         .child(
-            div()
+            feed_chip()
                 .id("feed-empty-note")
                 .max_w_full()
                 .flex()
@@ -278,12 +279,21 @@ fn empty_state(
             .title(
                 EmptyTitle::new()
                     .w_full()
+                    .flex()
+                    .justify_center()
                     .line_clamp(2)
                     .text_base()
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(title),
+                    .child(feed_chip().max_w_full().child(title)),
             )
-            .description(EmptyDescription::new().child(description)),
+            .description(
+                EmptyDescription::new()
+                    .flex()
+                    .justify_center()
+                    .text_size(u(BODY_TEXT_SIZE))
+                    .line_height(u(BODY_LINE_HEIGHT))
+                    .child(feed_chip().max_w_full().child(description)),
+            ),
     );
     div()
         .id(id)

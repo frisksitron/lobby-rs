@@ -4,8 +4,13 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
-use lobby_server::{Config, ConfigSource, Sockets, StartError, telemetry};
+use lobby_server::{Config, ConfigSource, Sockets, StartError};
 use tracing::{error, info, warn};
+use tracing_subscriber::{
+    EnvFilter, Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,
+};
+
+const DEFAULT_FILTER: &str = "info,lobby_server=info";
 
 const USAGE: &str = "usage: lobby-server [--config <path>]
 
@@ -55,7 +60,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(EX_USAGE);
         }
     };
-    telemetry::init();
+    init_telemetry();
     let cfg = match Config::load(&source) {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -161,4 +166,21 @@ async fn shutdown_signal() {
         () = ctrl_c => {}
         () = other => {}
     }
+}
+
+/// JSON lines with `LOBBY_LOG_FORMAT=json` (the Docker image's default), human-readable otherwise;
+/// `RUST_LOG` filters.
+fn init_telemetry() {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
+    let json = std::env::var("LOBBY_LOG_FORMAT").is_ok_and(|v| v.eq_ignore_ascii_case("json"));
+    let fmt = if json {
+        tracing_subscriber::fmt::layer().json().boxed()
+    } else {
+        tracing_subscriber::fmt::layer().boxed()
+    };
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt)
+        .try_init();
 }

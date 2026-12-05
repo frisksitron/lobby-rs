@@ -54,10 +54,10 @@ pub use media::hardware_encoder;
 pub use media::sounds::{Sound, SoundPlayer};
 pub use media::{
     DEVICE_POLL, DeviceChoice, DeviceKind, DeviceList, DeviceSetup, DeviceSource, DeviceWatch,
-    DspControl, DspLevels, DspReading, Endpoints, FakeDevices, MediaConfig, MediaError, MediaPath,
-    MicLevel, MicTest, MonitorControl, NamedDevice, PaintSize, RouteProbe, ScreenSource, SourceId,
-    SourceKind, SystemDevices, TestMotion, Tone, VideoFeed, VideoFrame, VideoStats, VoiceStats,
-    list_sources, share_blocked, watch_blocked,
+    DspControl, Endpoints, FakeDevices, MediaConfig, MediaError, MediaPath, MicLevel, MicTest,
+    MonitorControl, NamedDevice, PaintSize, RouteProbe, ScreenSource, SourceId, SourceKind,
+    SystemDevices, TestMotion, Tone, VideoFeed, VideoFrame, VideoStats, VoiceStats, list_sources,
+    share_blocked, watch_blocked,
 };
 pub use media::{GainUnavailable, MicGain, MicMeter, MicQuality, MicReading, MicVolume, Zone};
 pub use media::{Thumbnail, Thumbnails, request_thumbnails, synthetic_thumbnail};

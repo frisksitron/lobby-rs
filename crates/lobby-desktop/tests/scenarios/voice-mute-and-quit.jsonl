@@ -7,6 +7,7 @@
 {"wait": {"path": "/auth/step", "eq": "Code"}, "timeout_ms": 5000}
 {"type": "{code:alice@lobby.test}", "into": "code-input"}
 {"wait": {"path": "/lobby/phase", "eq": "connected"}, "timeout_ms": 5000}
+{"expect": {"all": [{"path": "/lobby/members/alice/section", "eq": "online"}, {"inside": "voice-join", "of": "voice-section"}]}}
 {"click": "voice-join"}
 {"wait": {"path": "/lobby/voice/controls", "eq": "in_voice"}, "timeout_ms": 8000}
 {"on": "b", "type": "{lobby}", "into": "lobby-url"}
@@ -20,7 +21,7 @@
 {"click": "voice-join"}
 {"wait": {"path": "/lobby/voice/controls", "eq": "in_voice"}, "timeout_ms": 8000}
 {"on": "a", "click": "voice-mute"}
-{"expect": {"path": "/lobby/voice", "contains": {"muted": true}}}
+{"expect": {"all": [{"inside": "voice-mute", "of": "voice-controls"}, {"inside": "voice-controls", "of": "voice-section"}, {"inside": "member-alice", "of": "voice-section"}, {"gone": "voice-join"}, {"visible": "voice-leave"}, {"path": "/lobby/voice", "contains": {"muted": true}}]}}
 {"wait": {"path": "/lobby/members/alice/muted", "eq": true}}
 {"on": "b", "wait": {"path": "/lobby/members/alice/muted", "eq": true}}
 {"shot": "alice-muted", "id": "voice-section"}

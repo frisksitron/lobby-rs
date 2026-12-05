@@ -1,5 +1,4 @@
-//! The watch tile at the end of a sharer's member row: one screen-shaped tile, the same size in
-//! every state, that puts their share on screen and takes it off again.
+//! The Watch button at the end of a sharer's Member row.
 
 use gpui_kit::{
     App, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
@@ -7,31 +6,19 @@ use gpui_kit::{
 };
 use lobby_client::copy;
 
-use super::{
-    Callback, ROW_HEIGHT, SURFACE_INNER_RADIUS, Sharer, Whose, member_row::ROW_PAD_X, nested_radius,
-};
-use crate::kit::{ActiveTheme as _, Colorize as _, Theme};
+use super::{Callback, Sharer, Whose};
+use crate::kit::{ActiveTheme as _, Theme};
 use crate::scale::u;
 use crate::ui::{self, Icon};
 
-/// The drawn tile. The press lands on its slot, which is as tall as the row.
-const TILE_W: f32 = 44.;
-const TILE_H: f32 = 32.;
-/// The tile's gap to the row's top and bottom edges, and, in the row's padding, to its end.
-const TILE_INSET: f32 = (ROW_HEIGHT - TILE_H) / 2.;
-const _: () = assert!(TILE_INSET == ROW_PAD_X);
-const TILE_RADIUS: f32 = nested_radius(SURFACE_INNER_RADIUS, TILE_INSET);
-const TILE_ICON: f32 = 18.;
-/// The muted mark beside a tile has a slot of the same width, so right edges line up.
-pub const SLOT_W: f32 = TILE_W;
+const SLOT_W: f32 = ui::BAR_CONTROL_H;
 
 /// What a sharer's tile shows. Pressing it asks for what [`Tile::press`] says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tile {
-    /// Watching needs Voice: an outline that does nothing.
+    /// Watching needs Voice.
     Faint,
-    /// This computer cannot watch a share at all, and no Voice would change that: the same
-    /// outline, whose tooltip says so.
+    /// This computer cannot watch a share.
     Unavailable,
     /// Pressing it puts this share on screen.
     Rest,
@@ -42,15 +29,6 @@ pub enum Tile {
     OnScreen { switching: bool },
 }
 
-/// A tile's fill, ring and icon colour, and the fill and ring under the pointer.
-#[derive(Debug, Clone, Copy)]
-pub struct TilePaint {
-    pub bg: Hsla,
-    pub ring: Hsla,
-    pub fg: Hsla,
-    pub hover: Option<(Hsla, Hsla)>,
-}
-
 /// What a press on a tile asks the Lobby view for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TilePress {
@@ -59,6 +37,14 @@ pub enum TilePress {
 }
 
 impl Tile {
+    pub fn icon(self) -> IconName {
+        match self {
+            Tile::OnScreen { .. } => IconName::EyeOff,
+            Tile::Coming => IconName::Clock,
+            _ => IconName::Eye,
+        }
+    }
+
     /// The press on the tile of `sharer`'s row. Showing the share on screen while another is
     /// coming is the Session's take-back of that switch.
     pub fn press(self, sharer: Sharer) -> Option<TilePress> {
@@ -71,7 +57,7 @@ impl Tile {
         }
     }
 
-    /// An outline that does nothing, for whatever reason.
+    /// The share cannot be watched right now.
     pub fn faint(self) -> bool {
         matches!(self, Tile::Faint | Tile::Unavailable)
     }
@@ -89,33 +75,18 @@ impl Tile {
         }
     }
 
-    /// Its colours: the face badges of the small window's Voice bar wear the same.
-    pub fn paint(self, theme: &Theme) -> TilePaint {
-        let (primary, rest) = (theme.primary, theme.sidebar_primary);
-        let lifted = primary.mix(rest, 0.3);
-        let clear = gpui_kit::transparent_black();
-        let (bg, ring, fg, hover) = match self {
-            Tile::Faint | Tile::Unavailable => (clear, theme.border, theme.muted_foreground, None),
-            Tile::Rest => (
-                rest,
-                clear,
-                theme.sidebar_primary_foreground,
-                Some((lifted, primary.opacity(0.6))),
-            ),
-            Tile::Coming => (lifted, primary, theme.sidebar_primary_foreground, None),
-            Tile::OnScreen { .. } => (
-                primary,
-                primary,
-                theme.primary_foreground,
-                Some((theme.primary_hover, theme.primary_hover)),
-            ),
-        };
-        TilePaint {
-            bg,
-            ring,
-            fg,
-            hover,
+    pub(super) fn ink(self, theme: &Theme) -> Hsla {
+        if self.faint() {
+            theme.muted_foreground
+        } else if self.on_screen() {
+            theme.button_primary_foreground
+        } else {
+            theme.link
         }
+    }
+
+    pub(super) fn on_screen(self) -> bool {
+        matches!(self, Tile::OnScreen { .. })
     }
 
     /// What a press does, with whose share it is: "Watch bob", "Show your share".
@@ -134,7 +105,6 @@ pub struct WatchTile {
     tile: Tile,
     sharer: Sharer,
     on_press: Option<Callback<TilePress>>,
-    hovered: bool,
 }
 
 impl WatchTile {
@@ -144,14 +114,7 @@ impl WatchTile {
             tile,
             sharer,
             on_press: None,
-            hovered: false,
         }
-    }
-
-    /// Paints the look under the pointer with no pointer there, for the gallery.
-    pub fn hovered(mut self) -> Self {
-        self.hovered = true;
-        self
     }
 
     pub fn on_press(mut self, on_press: Callback<TilePress>) -> Self {
@@ -163,57 +126,41 @@ impl WatchTile {
 impl RenderOnce for WatchTile {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let on_screen = self.tile.on_screen();
+        let faint = self.tile.faint();
         let tip = self.tile.tip(self.sharer.whose == Whose::Mine);
         let label = self.tile.label(&self.sharer);
-        let clear = gpui_kit::transparent_black();
-        let TilePaint {
-            bg,
-            ring,
-            fg,
-            hover,
-        } = self.tile.paint(theme);
-        let group = self.id.clone();
-        let hovered = self.hovered;
-        let drawn = div()
-            .w(u(TILE_W))
-            .h(u(TILE_H))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(u(TILE_RADIUS))
-            .border_1()
-            .border_color(ring)
-            .bg(bg)
-            .child(
-                Icon::new(IconName::Monitor)
-                    .size(u(TILE_ICON))
-                    .text_color(fg),
-            )
-            .when_some(hover, |d, (bg, ring)| {
-                if hovered {
-                    d.bg(bg).border_color(ring)
-                } else {
-                    d.group_hover(group.clone(), move |s| s.bg(bg).border_color(ring))
-                }
-            });
         let press = self.tile.press(self.sharer);
-        ui::Button::new(self.id)
-            .group(group)
-            .variant(ui::Variant::Custom(ui::Custom::new(
-                clear,
-                theme.foreground,
-            )))
+        let button = ui::Button::new(self.id)
+            .size(ui::Size::Bar)
             .w(u(SLOT_W))
-            .h(u(ROW_HEIGHT))
+            .h(u(SLOT_W))
             .p_0()
+            .rounded_full()
+            .text_color(self.tile.ink(theme))
+            .when(on_screen, |b| {
+                b.bg(theme.button_primary)
+                    .hover_bg(theme.button_primary_hover)
+                    .active_bg(theme.button_primary_active)
+            })
+            .when(!faint && !on_screen, |b| {
+                b.hover_bg(ui::voice_control_hover())
+                    .active_bg(ui::voice_control_active())
+            })
+            .icon(Icon::new(self.tile.icon()).size(u(ui::ICON_SM)))
             .accessibility_label(label)
             .tooltip(tip)
+            .toggled(on_screen)
             .disabled(press.is_none())
             // Its press is the tile's, not the row's: the Member card stays shut.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(drawn)
             .when_some(press.zip(self.on_press), |b, (press, on_press)| {
                 b.on_click(move |_, window, cx| on_press(press.clone(), window, cx))
-            })
+            });
+        div()
+            .flex_shrink_0()
+            .rounded_full()
+            .when(!faint && !on_screen, |d| d.bg(ui::voice_control_well()))
+            .child(button)
     }
 }

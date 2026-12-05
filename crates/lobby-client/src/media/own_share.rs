@@ -19,7 +19,7 @@ use super::video::{VideoFeed, VideoFrame};
 use super::{
     MediaError,
     gpu::{Blitter, GpuPicture, Lease, Readback},
-    video::{I420, i420_to_bgra},
+    video::nv12_to_bgra,
 };
 
 /// Under the 33 ms of 30 fps, so a 30 fps share is copied whole when a picture comes a little
@@ -105,7 +105,6 @@ pub(crate) struct OwnShareTap {
 struct GpuCopy {
     blitter: Blitter,
     readback: Readback,
-    picture: I420,
 }
 
 #[cfg(windows)]
@@ -161,24 +160,23 @@ impl OwnShareTap {
             _ => GpuCopy {
                 blitter: Blitter::new(lease.device(), 1)?,
                 readback: Readback::default(),
-                picture: I420::empty(),
             },
         };
         let small = copy
             .blitter
             .blit(lease.texture(), OWN_SHARE_MAX)?
             .ok_or_else(|| MediaError::Video("the own share's texture is held".into()))?;
-        copy.readback.read(&small, &mut copy.picture)?;
+        let frame = copy.readback.read_nv12(&small, |nv12, pitch, (w, h)| {
+            nv12_to_bgra(nv12, pitch, (w, h), NonZeroUsize::MIN).map(|bgra| VideoFrame {
+                width: w,
+                height: h,
+                bgra,
+                source: (w, h),
+                decoded: self.sent + 1,
+                sharer: None,
+            })
+        })?;
         drop(small);
-        let picture = &copy.picture;
-        let frame = i420_to_bgra(&picture.planes(), NonZeroUsize::MIN).map(|bgra| VideoFrame {
-            width: picture.width,
-            height: picture.height,
-            bgra,
-            source: (picture.width, picture.height),
-            decoded: self.sent + 1,
-            sharer: None,
-        });
         self.gpu = Some(copy);
         frame
     }

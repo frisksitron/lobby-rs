@@ -1,41 +1,43 @@
-//! One Member's row in the member list, the same for every Member: one line, whose name never
-//! moves. A right-click opens their Member Card at the pointer; a left-click opens nothing. A
-//! sharer's row ends in their [`WatchTile`], with the muted mark in a slot of the same width
-//! before it.
+//! One Member's row in the member list. The name starts at the same place as marks come and go.
+//! A right-click opens their Member Card at the pointer.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    AnyElement, App, Hsla, ImageSource, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, assets::IconName, div, prelude::FluentBuilder as _,
+    AnyElement, App, ElementId, FontWeight, Hsla, ImageSource, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    assets::IconName,
+    base::{Transition, transition},
+    div,
+    prelude::FluentBuilder as _,
 };
 use lobby_protocol::{BlobId, Presence, UserId, VoiceState};
 
 use super::{
     AvatarState, Callback, MemberAvatar, Sharer, Tile, TilePress, WatchTile,
-    tokens::{
-        AvatarSize, BORDER, ICON_MD, MEMBER_ROW_GAP, SURFACE_INNER_RADIUS, SURFACE_PAD,
-        SURFACE_RADIUS, nested_radius,
-    },
-    truncated_text, watch_tile,
+    tokens::{AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, ICON_MD},
+    truncated_text,
+    voice_bar::Join,
 };
 use crate::kit::ActiveTheme as _;
-use crate::scale::{device_in, u};
-use crate::ui::{self, Icon};
+use crate::scale::u;
+use crate::ui::{self, Icon, Surface};
 
-/// The row's air at its sides, which a watch tile at its end sits in.
-pub const ROW_PAD_X: f32 = 4.;
+/// Matches the 8 px horizontal avatar inset (26 px avatar + 2 × 8 px = 42 px) so avatars, VAD
+/// speaking rings, and 28 px Voice controls keep identical horizontal and vertical margins.
+pub(crate) const COMPACT_ROW_HEIGHT: f32 = 42.;
+pub(crate) const MEMBER_INSET: f32 = ui::PAGE_INSET;
+/// The page's border reads as chrome, so it counts toward the trailing gap.
+pub(crate) const MEMBER_TRAILING_INSET: f32 = ui::PAGE_INSET - BORDER;
+pub(crate) const COMPACT_ROW_PAD: f32 = MEMBER_INSET - ui::SURFACE_PAD;
+pub(crate) const COMPACT_ROW_GAP: f32 = 11.;
 
-/// How far the Voice box reaches into the gaps around its rows.
-const VOICE_REACH: f32 = MEMBER_ROW_GAP / 2.;
-
-/// The Voice box lies inside the sheet's border and the list's padding, less its reach.
-const VOICE_BOX_RADIUS: f32 = nested_radius(SURFACE_RADIUS, BORDER + SURFACE_PAD - VOICE_REACH);
-
-// A row in the box lies the box's padding and border in from its edge, which is its whole reach,
-// and its corners are the ones a row on the sheet has.
-const _: () = assert!(nested_radius(VOICE_BOX_RADIUS, VOICE_REACH) == SURFACE_INNER_RADIUS);
+const MARK_GAP: f32 = 4.;
+/// Tight ease-out for the Voice box resizing and swapping between Join Voice and controls.
+pub(crate) const VOICE_TRANSITION: Duration = Duration::from_millis(130);
+/// Subtle vertical travel as the Voice box's top row swaps in.
+pub(crate) const VOICE_SWAP_SHIFT: f32 = 3.;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberRowModel {
@@ -52,24 +54,50 @@ pub struct MemberRowModel {
     pub owner: bool,
 }
 
-/// The purple box around the Members who are In Voice. Its padding and border are half the gap
-/// between rows and its margins are the negative of that, so it takes no room of its own: it only
-/// fills the gaps around its rows, and appearing, growing or shrinking moves no row outside it and
-/// covers none.
-pub fn voice_box(rows: Vec<AnyElement>, surface: Hsla) -> AnyElement {
+/// The box around the Members who are In Voice, in `surface`. The painted fill and rim follow
+/// height changes on a short ease-out while the layout bounds stay exact.
+pub fn voice_box(
+    motion_key: impl Into<ElementId>,
+    rows: Vec<AnyElement>,
+    surface: Hsla,
+    radius: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let radius = u(radius);
+    let target_h = rows.len() as f32 * COMPACT_ROW_HEIGHT;
+    let anim_h = transition(
+        (motion_key.into(), "height"),
+        target_h,
+        Transition::new(VOICE_TRANSITION),
+        window,
+        cx,
+    );
+    let backdrop = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(u(anim_h))
+        .rounded(radius)
+        .bg(surface)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(radius)
+                .border_1()
+                .border_color(gpui_kit::white().opacity(0.08)),
+        );
     div()
         .id("voice-section")
         .debug_selector(|| "voice-section".into())
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(u(MEMBER_ROW_GAP))
-        .m(u(-VOICE_REACH))
-        .p(u(VOICE_REACH - BORDER))
-        .border_1()
-        .border_color(surface)
-        .rounded(u(VOICE_BOX_RADIUS))
-        .bg(surface)
+        .relative()
+        .rounded(radius)
+        .child(backdrop)
         .children(rows)
         .test_support()
         .into_any_element()
@@ -83,11 +111,74 @@ pub struct MemberRowActions {
     pub stop_watching: Callback<()>,
 }
 
+fn row_button(id: &'static str, radius: f32) -> ui::Button {
+    ui::Button::new(id)
+        .rounded(u(radius))
+        .w_full()
+        // Keep the speaking ring inside the button's content clip.
+        .h(u(COMPACT_ROW_HEIGHT))
+        .px_0()
+        .justify_start()
+}
+
+pub(crate) fn join_voice_row(join: Join, radius: f32, enter: f32, cx: &App) -> ui::Button {
+    let avatar = AvatarSize::CompactRow.px();
+    let ink = if join == Join::Ready {
+        cx.theme().foreground
+    } else {
+        ui::chrome_secondary()
+    };
+    row_button("voice-join", radius)
+        .debug_selector(|| "voice-join".into())
+        .accessibility_label("Join Voice")
+        .disabled(join != Join::Ready)
+        .when_some(join.tooltip(), ui::Button::tooltip)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .px(u(COMPACT_ROW_PAD))
+                .gap(u(COMPACT_ROW_GAP))
+                .text_size(u(BODY_TEXT_SIZE))
+                .line_height(u(BODY_LINE_HEIGHT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .child(
+                    div()
+                        .size(u(avatar))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .border_1()
+                        .border_dashed()
+                        .border_color(ui::voice_join_ring(cx))
+                        .child(Icon::new(IconName::Phone).size(u(ui::ICON_SM))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(enter < 1., |d| {
+                            d.relative()
+                                .top(u(-VOICE_SWAP_SHIFT * (1. - enter)))
+                                .opacity(0.2 + 0.8 * enter)
+                        })
+                        .child(truncated_text("join-voice-label", "Join Voice".into())),
+                ),
+        )
+}
+
 #[derive(IntoElement)]
 pub struct MemberRow {
     model: MemberRowModel,
     known: bool,
     in_voice_group: bool,
+    radius: f32,
+    beside_page: bool,
     surface: Option<Hsla>,
     /// Their card is open: the row keeps the wash a hover gives it.
     open: bool,
@@ -101,6 +192,8 @@ impl MemberRow {
             model,
             known,
             in_voice_group: false,
+            radius: ui::PAGE_RADIUS,
+            beside_page: false,
             surface: None,
             open: false,
             actions: None,
@@ -116,6 +209,16 @@ impl MemberRow {
 
     pub fn in_voice_group(mut self, in_voice_group: bool) -> Self {
         self.in_voice_group = in_voice_group;
+        self
+    }
+
+    pub(crate) fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    pub(crate) fn beside_page(mut self, beside_page: bool) -> Self {
+        self.beside_page = beside_page;
         self
     }
 
@@ -144,33 +247,44 @@ impl RenderOnce for MemberRow {
         let row = self.model;
         let in_voice_group = self.in_voice_group;
         let theme = cx.theme();
-        let (fg, muted, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
-        let surface = self.surface.unwrap_or(theme.sidebar);
+        let (fg, muted, danger) = (theme.foreground, ui::chrome_secondary(), theme.danger);
+        let surface = self.surface.unwrap_or_else(|| Surface::Sheet.ink(cx));
         let key = Self::key(&row.id, in_voice_group);
         let dimmed = row.presence == Presence::Offline;
         let voice_shown = in_voice_group || row.is_me;
         let voice = row.voice.filter(|_| voice_shown);
         let state = AvatarState {
-            presence: Some(row.presence),
+            presence: (!in_voice_group).then_some(row.presence),
             known: self.known,
             voice,
         };
-        // Deafened is muted too: its one mark says both.
-        let muted_token = voice.filter(|v| v.muted).map(|v| {
-            let (icon, label) = if v.deafened {
-                (IconName::HeadphoneOff, "Deafened")
-            } else {
-                (IconName::MicOff, "Muted")
-            };
+        let mic = voice.filter(|v| v.muted).map(|_| {
             div()
                 .id(SharedString::from(format!("muted-{}", row.id)))
-                .flex_shrink_0()
-                .w(u(watch_tile::SLOT_W))
                 .flex()
-                .justify_center()
-                .child(Icon::new(icon).size(u(ICON_MD)).text_color(danger))
-                .tooltip(move |_, cx| ui::tooltip(label, cx))
+                .child(
+                    Icon::new(IconName::MicOff)
+                        .size(u(ICON_MD))
+                        .text_color(danger),
+                )
+                .debug_selector({
+                    let name = row.name.clone();
+                    move || format!("member-muted-{name}")
+                })
+                .tooltip(|_, cx| ui::tooltip("Muted", cx))
         });
+        let deafened = voice.filter(|v| v.deafened).map(|_| {
+            div()
+                .id(SharedString::from(format!("deafened-{}", row.id)))
+                .flex()
+                .child(
+                    Icon::new(IconName::HeadphoneOff)
+                        .size(u(ICON_MD))
+                        .text_color(danger),
+                )
+                .tooltip(|_, cx| ui::tooltip("Deafened", cx))
+        });
+        let has_status = mic.is_some() || deafened.is_some();
         let tile = row.tile.filter(|_| in_voice_group).map(|tile| {
             let tile = WatchTile::new(format!("watch-{}", row.name), tile, Sharer::of(&row));
             match self.actions.clone() {
@@ -187,16 +301,26 @@ impl RenderOnce for MemberRow {
             .min_w_0()
             .flex()
             .items_center()
-            .gap_2()
+            .px(u(COMPACT_ROW_PAD))
+            .when(self.beside_page || tile.is_some(), |d| {
+                d.pr(u(MEMBER_TRAILING_INSET - ui::SURFACE_PAD))
+            })
             .child(
-                MemberAvatar::new(
-                    SharedString::from(format!("avatar-{key}")),
-                    row.name.clone(),
-                    state,
-                )
-                .size(AvatarSize::Row)
-                .image(self.image)
-                .surface(surface),
+                div()
+                    .flex_shrink_0()
+                    .debug_selector({
+                        let name = row.name.clone();
+                        move || format!("member-avatar-{name}")
+                    })
+                    .child(
+                        MemberAvatar::new(
+                            SharedString::from(format!("avatar-{key}")),
+                            row.name.clone(),
+                            state,
+                        )
+                        .image(self.image)
+                        .surface(surface),
+                    ),
             )
             .child(
                 div()
@@ -204,42 +328,44 @@ impl RenderOnce for MemberRow {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .text_sm()
-                    .line_height(u(18.))
-                    .text_color(if dimmed { muted } else { fg })
+                    .ml(u(COMPACT_ROW_GAP))
+                    .text_size(u(BODY_TEXT_SIZE))
+                    .line_height(u(BODY_LINE_HEIGHT))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(if dimmed || !self.known { muted } else { fg })
                     .child(truncated_text(name_id, row.name.clone()).debug_selector({
                         let name = row.name.clone();
                         move || format!("member-name-{name}")
                     })),
             )
-            .children(muted_token)
-            .children(tile);
+            .when(tile.is_some() || has_status, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(u(MARK_GAP))
+                        .ml(u(MARK_GAP))
+                        .children(tile)
+                        .children(deafened)
+                        .children(mic),
+                )
+            });
         let name = row.name.clone();
-        let trigger = ui::Button::new(SharedString::from(format!("member-{name}")))
+        let trigger = row_button("row", self.radius)
+            .tab_stop(!row.is_me)
             .accessibility_label(if row.is_me {
                 format!("{name} (you)")
             } else {
                 name.to_string()
             })
-            .debug_selector({
-                let name = name.clone();
-                move || format!("member-row-{name}")
-            })
-            // A wash of the text colour, so hover and the open panel read the same on the sidebar
-            // and in the purple Voice box.
-            .variant(ui::Variant::Custom(
-                ui::Custom::new(gpui_kit::transparent_black(), fg)
-                    .hover(fg.opacity(0.06))
-                    .active(fg.opacity(0.09)),
-            ))
-            .rounded(device_in(SURFACE_INNER_RADIUS, cx))
-            .w_full()
-            .px(u(ROW_PAD_X))
-            .justify_start()
+            .when(self.open, |b| b.bg(fg.opacity(0.09)))
             .selected(self.open)
             .child(content);
         let id = row.id.clone();
         div()
+            .id(SharedString::from(format!("member-{name}")))
+            .debug_selector(move || format!("member-row-{name}"))
             .w_full()
             .flex_shrink_0()
             .child(trigger)
@@ -248,5 +374,6 @@ impl RenderOnce for MemberRow {
                     (actions.open)((id.clone(), ev.position), window, cx)
                 })
             })
+            .test_support()
     }
 }

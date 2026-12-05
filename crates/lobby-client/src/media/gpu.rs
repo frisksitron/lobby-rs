@@ -53,7 +53,9 @@ use windows::{
     core::Interface,
 };
 
-use super::{MediaError, screen::Rect, video::I420};
+#[cfg(test)]
+use super::video::I420;
+use super::{MediaError, screen::Rect};
 
 /// NV12 textures per pool. The slot's picture, the encoder's fresh and last ones and the one
 /// being drawn hold four at most; the rest are for earlier pictures the hardware encoder holds.
@@ -656,7 +658,11 @@ pub(crate) struct Readback {
 }
 
 impl Readback {
-    pub fn read(&mut self, lease: &Lease, out: &mut I420) -> Result<(), MediaError> {
+    pub fn read_nv12<T>(
+        &mut self,
+        lease: &Lease,
+        read: impl FnOnce(&[u8], usize, (u32, u32)) -> T,
+    ) -> Result<T, MediaError> {
         let pool = &lease.0.pool;
         let fits = self
             .staging
@@ -669,11 +675,19 @@ impl Readback {
         // SAFETY: a plain copy between two live textures of one size and format.
         unsafe { pool.context.CopyResource(staging, lease.texture()) };
         read_nv12(&pool.context, staging, |nv12, pitch| {
-            nv12_to_i420(nv12, pitch, pool.size, out);
+            read(nv12, pitch, pool.size)
+        })
+    }
+
+    #[cfg(test)]
+    pub fn read(&mut self, lease: &Lease, out: &mut I420) -> Result<(), MediaError> {
+        self.read_nv12(lease, |nv12, pitch, size| {
+            nv12_to_i420(nv12, pitch, size, out);
         })
     }
 }
 
+#[cfg(test)]
 fn nv12_to_i420(nv12: &[u8], pitch: usize, (w, h): (u32, u32), out: &mut I420) {
     out.resize(w, h);
     let (w, h) = (w as usize, h as usize);
@@ -685,7 +699,7 @@ fn nv12_to_i420(nv12: &[u8], pitch: usize, (w, h): (u32, u32), out: &mut I420) {
     let rows = out.u.chunks_exact_mut(cw).zip(out.v.chunks_exact_mut(cw));
     for (row, (u, v)) in rows.enumerate() {
         let line = &chroma[row * pitch..][..cw * 2];
-        for (i, uv) in line.chunks_exact(2).enumerate() {
+        for (i, uv) in line.as_chunks::<2>().0.iter().enumerate() {
             u[i] = uv[0];
             v[i] = uv[1];
         }
@@ -836,7 +850,7 @@ mod tests {
     fn picture(seed: u8) -> Vec<u8> {
         let (w, h) = SIZE;
         let mut bgra = vec![0u8; (w * h * 4) as usize];
-        for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
+        for (i, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (i as u32 % w, i as u32 / w);
             let [b, g, r] = if y < h / 4 {
                 BARS[(x * 8 / w) as usize]

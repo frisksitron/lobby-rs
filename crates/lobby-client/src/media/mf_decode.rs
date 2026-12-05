@@ -4,7 +4,7 @@
 //! ([`Scaler`]), so only the pixels on screen are read back.
 #![allow(unsafe_code)]
 
-use std::{borrow::Cow, mem::ManuallyDrop, num::NonZeroUsize};
+use std::{mem::ManuallyDrop, num::NonZeroUsize};
 
 use tracing::{info, warn};
 use windows::{
@@ -34,7 +34,7 @@ use super::{
     MediaError,
     gpu::{self, Scaler},
     mf::{Com, FRAME_TIME, Platform, memory_sample},
-    video::{Nv12Planes, nv12_to_bgra, scaled_for},
+    video::{nv12_to_bgra, scaled_for},
 };
 
 fn failed(what: &'static str) -> impl Fn(windows::core::Error) -> MediaError {
@@ -586,28 +586,8 @@ impl Picture {
 
     pub fn to_bgra(&self, bands: NonZeroUsize) -> Result<Vec<u8>, MediaError> {
         let (width, height) = (self.width, self.height);
-        let convert = |bytes: &[u8], pitch: usize| {
-            let (w, h) = (width as usize, height as usize);
-            let (y, uv) = bytes.split_at(pitch * h);
-            let uv = &uv[..pitch * (h / 2)];
-            // yuvutils takes interleaved chroma only without row padding.
-            let tight: Cow<'_, [u8]> = if pitch == w {
-                Cow::Borrowed(uv)
-            } else {
-                let mut tight = Vec::with_capacity(w * (h / 2));
-                for row in uv.chunks_exact(pitch) {
-                    tight.extend_from_slice(&row[..w]);
-                }
-                Cow::Owned(tight)
-            };
-            let planes = Nv12Planes {
-                width,
-                height,
-                y: (y, pitch as u32),
-                uv: &tight,
-            };
-            nv12_to_bgra(&planes, bands)
-        };
+        let convert =
+            |bytes: &[u8], pitch: usize| nv12_to_bgra(bytes, pitch, (width, height), bands);
         match &self.store {
             Store::Gpu {
                 staging,

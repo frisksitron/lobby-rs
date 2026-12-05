@@ -101,6 +101,7 @@ pub enum IssueKind {
     StateCorrupt,
     StateReadFailed,
     StateWriteFailed,
+    KeysInvalid,
 }
 
 impl IssueKind {
@@ -143,6 +144,7 @@ impl IssueKind {
             Self::StateCorrupt => "settings.corrupt",
             Self::StateReadFailed => "settings.read_failed",
             Self::StateWriteFailed => "settings.write_failed",
+            Self::KeysInvalid => "keys.invalid",
         }
     }
 
@@ -190,7 +192,10 @@ impl IssueKind {
             | Self::RenameFailed
             | Self::PictureFailed
             | Self::LeaveFailed => Source::Admission,
-            Self::StateCorrupt | Self::StateReadFailed | Self::StateWriteFailed => Source::Device,
+            Self::StateCorrupt
+            | Self::StateReadFailed
+            | Self::StateWriteFailed
+            | Self::KeysInvalid => Source::Device,
         }
     }
 

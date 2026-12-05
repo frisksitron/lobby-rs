@@ -17,7 +17,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
 };
 
-use super::{focus, key, motion};
+use super::{contrast, focus, key, motion};
 use crate::{
     kit::ActiveTheme as _,
     scale::{device, u},
@@ -110,13 +110,13 @@ impl RenderOnce for Switch {
             (TRACK, THUMB)
         };
         let theme = cx.theme();
-        let checked_bg: Background = theme.tokens.primary.into();
-        let unchecked_bg: Background = theme.tokens.switch.into();
+        let colours = contrast::colours(cx);
+        let checked_bg: Background = colours.switch_tracks[contrast::sample(1.)].into();
+        let unchecked_bg: Background = colours.switch_tracks[0].into();
         // GPUI multiplies each primitive's alpha by the element's opacity, so fading the whole
         // control would let the track show through the thumb. Fading the track alone gives the
         // pixels a grouped fade would: the thumb is the page's colour.
         let disabled_bg = if checked { checked_bg } else { unchecked_bg }.opacity(0.5);
-        let thumb_bg: Background = theme.tokens.switch_thumb.into();
         let (clear, ring_color, muted) = (theme.transparent, theme.ring, theme.muted_foreground);
         let radius = if theme.radius >= device(4., window) {
             device(track_h, window)
@@ -139,6 +139,9 @@ impl RenderOnce for Switch {
             window,
             cx,
         );
+        let sample = contrast::sample(on);
+        let track_bg = contrast::colours(cx).switch_tracks[sample];
+        let thumb_bg: Background = contrast::colours(cx).switch_thumbs[sample].into();
         let thumb_x: Pixels = device(track_w - thumb - INSET * 2., window) * on;
 
         let mut track = SwitchTrack::new((self.id.clone(), "track"))
@@ -153,7 +156,7 @@ impl RenderOnce for Switch {
             .border_1()
             .border_color(clear)
             .p_px()
-            .bg(motion::mix_fill(unchecked_bg, checked_bg, on))
+            .bg(track_bg)
             .styles(|styles| styles.disabled(|style| style.bg(disabled_bg)));
         let ring: Option<AnyElement> = focused.then(|| focus::ring(track.style(), window, cx));
         let track = track

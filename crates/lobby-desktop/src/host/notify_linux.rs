@@ -26,9 +26,8 @@ use tokio::sync::{
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use zbus::{
-    Connection, MatchRule, MessageStream,
+    Connection, MatchRule, MessageStream, Variant,
     message::{Message, Type},
-    zvariant::Value,
 };
 
 use crate::{
@@ -455,23 +454,23 @@ enum Input {
 }
 
 async fn connect() -> zbus::Result<Bus> {
-    let conn = zbus::connection::Builder::session()?
+    let conn = zbus::connection::Builder::session()
         .method_timeout(CALL_TIMEOUT)
         .build()
         .await?;
     let signals = MatchRule::builder()
         .msg_type(Type::Signal)
-        .sender(DEST)?
-        .interface(DEST)?
-        .path(PATH)?
-        .build();
+        .sender(DEST)
+        .interface(DEST)
+        .path(PATH)
+        .build()?;
     let owner = MatchRule::builder()
         .msg_type(Type::Signal)
-        .sender(DBUS)?
-        .interface(DBUS)?
-        .member("NameOwnerChanged")?
-        .arg(0, DEST)?
-        .build();
+        .sender(DBUS)
+        .interface(DBUS)
+        .member("NameOwnerChanged")
+        .arg(0, DEST)
+        .build()?;
     Ok(Bus {
         signals: MessageStream::for_match_rule(signals, &conn, None).await?,
         owner: MessageStream::for_match_rule(owner, &conn, None).await?,
@@ -701,10 +700,10 @@ async fn post(
         return false;
     };
     let call = compose(toast, caps, desk.replaces(&toast.tag, &owner), &daemon.icon);
-    let hints: HashMap<&str, Value<'_>> = HashMap::from([
-        ("desktop-entry", Value::from(APP_ID)),
-        ("category", Value::from(call.category)),
-        ("suppress-sound", Value::from(call.suppress_sound)),
+    let hints: HashMap<&str, Variant<'_>> = HashMap::from([
+        ("desktop-entry", Variant::from(APP_ID)),
+        ("category", Variant::from(call.category)),
+        ("suppress-sound", Variant::from(call.suppress_sound)),
     ]);
     let reply = conn
         .call_method(
@@ -1073,9 +1072,7 @@ mod tests {
 
     /// A daemon's signal as the bus hands it over: from the daemon's own bus name.
     fn from<'a>(sender: &'a str, member: &'a str) -> zbus::message::Builder<'a> {
-        Message::signal(PATH, DEST, member)
-            .and_then(|m| m.sender(sender))
-            .expect("a signal")
+        Message::signal(PATH, DEST, member).sender(sender)
     }
 
     #[test]
@@ -1131,7 +1128,7 @@ mod tests {
             String,
             String,
             Vec<String>,
-            HashMap<String, zbus::zvariant::OwnedValue>,
+            HashMap<String, zbus::OwnedVariant>,
             i32,
         );
         let mut calls = MessageStream::from(&conn);
@@ -1141,9 +1138,7 @@ mod tests {
             let header = call.header();
             let member = header.member().expect("a method").to_string();
             let to = header.destination().expect("addressed").to_string();
-            let answer = Message::method_return(&header)
-                .and_then(|b| b.sender(owner))
-                .expect("an answer");
+            let answer = Message::method_return(&header).sender(owner);
             let (answer, replaces) = match member.as_str() {
                 "GetNameOwner" => (answer.build(&(owner,)), 0),
                 "GetCapabilities" => (answer.build(&(vec!["actions", "body"],)), 0),
@@ -1164,12 +1159,9 @@ mod tests {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
         zbus::block_on(async {
             let (conn, other_end) = futures_lite::future::zip(
-                zbus::connection::Builder::async_io_unix_stream(ours)
-                    .p2p()
-                    .build(),
-                zbus::connection::Builder::async_io_unix_stream(theirs)
+                zbus::connection::Builder::unix_stream(ours).p2p().build(),
+                zbus::connection::Builder::unix_stream(theirs)
                     .server(zbus::Guid::generate())
-                    .expect("a server")
                     .p2p()
                     .build(),
             )

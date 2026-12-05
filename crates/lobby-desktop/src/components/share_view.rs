@@ -35,12 +35,9 @@ use tokio::sync::mpsc;
 
 use super::ink::{InkLayer, InkStroke, InkTags, ink_canvas};
 use super::share_controls::{Controls, FADE_IN, FADE_OUT, Look, Pointer};
-use super::{
-    BAR_CONTROL_H, BORDER, Callback, ICON_SM, MemberRowModel, SURFACE_RADIUS, live_red,
-    picture_backdrop,
-};
+use super::{BAR_CONTROL_H, BORDER, Callback, ICON_SM, MemberRowModel, SURFACE_RADIUS, live_red};
 use crate::kit::ActiveTheme as _;
-use crate::scale::u;
+use crate::scale::{CONTROL_RADIUS, u, window_scale};
 use crate::ui;
 
 const FPS_WINDOW: Duration = Duration::from_secs(1);
@@ -92,7 +89,7 @@ pub struct ShareView {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Place {
     /// Above the feed, in a rounded frame.
-    Panel(Size<Pixels>),
+    Panel { size: Size<Pixels>, radius: f32 },
     /// Filling the view, edge to edge.
     Fullscreen(Size<Pixels>),
 }
@@ -100,7 +97,7 @@ pub enum Place {
 impl Place {
     pub fn size(self) -> Size<Pixels> {
         match self {
-            Self::Panel(size) | Self::Fullscreen(size) => size,
+            Self::Panel { size, .. } | Self::Fullscreen(size) => size,
         }
     }
 }
@@ -297,7 +294,7 @@ impl ShareView {
             self.pressing.clone(),
             ink.spot.clone(),
             &self.tags,
-            window,
+            cx,
         ))
     }
 
@@ -432,14 +429,9 @@ impl Sharer {
 
 /// The toolbar's distance from the picture's top and right edges, in design pixels.
 const TOOLBAR_INSET: f32 = 8.;
-/// The air between the toolbar's pill and its buttons.
+/// The air between the toolbar and its buttons.
 const TOOLBAR_PAD: f32 = 2.;
-/// The pill's height: a bar control, its air and its edge.
 const TOOLBAR_H: f32 = BAR_CONTROL_H + 2. * (TOOLBAR_PAD + BORDER);
-/// How much of the sheet's brown the pill keeps: dark enough to read over any picture, with the
-/// picture still behind it.
-const TOOLBAR_OPACITY: f32 = 0.85;
-
 /// What a share's toolbar shows: whose share it is, and where drawing stands on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarState {
@@ -462,7 +454,7 @@ pub enum ToolbarAt {
     Fullscreen,
 }
 
-/// The share's toolbar: one dark pill over the picture's top right with the draw control,
+/// The share's toolbar: one dark box over the picture's top right with the draw control,
 /// fullscreen and close, close at the far right. [`panel_frame`] and [`fullscreen_frame`] tie it
 /// to the pointer over their view, so it shows and fades as [`Controls`] says; a toolbar on its
 /// own stays shown. Hidden, a cover on it takes the pointer, so a touch that arrives with its
@@ -571,12 +563,26 @@ impl RenderOnce for ShareToolbar {
             .as_ref()
             .map(|v| v.read(cx).controls_focus.clone());
         let theme = cx.theme();
-        let (surface, edge, text) = (
-            theme.popover.opacity(TOOLBAR_OPACITY),
-            theme.border,
-            theme.foreground,
-        );
+        let (surface, edge, text) = (theme.popover, theme.border, theme.foreground);
         let fullscreen = matches!(self.at, ToolbarAt::Fullscreen);
+        let frame_radius =
+            self.over
+                .as_ref()
+                .map_or(SURFACE_RADIUS, |view| match view.read(cx).place {
+                    Some(Place::Panel { radius, .. }) => radius,
+                    _ => SURFACE_RADIUS,
+                });
+        let toolbar_radius = if TOOLBAR_INSET < frame_radius {
+            ui::filled_radius(frame_radius, TOOLBAR_INSET)
+        } else {
+            CONTROL_RADIUS
+        };
+        let key_radius = ui::filled_radius(toolbar_radius, TOOLBAR_PAD + BORDER);
+        let key = |id| {
+            ui::Button::new(id)
+                .size(ui::Size::Bar)
+                .when(!fullscreen, |b| b.rounded(u(key_radius)))
+        };
         let draw = self.draw;
         let draw: Option<AnyElement> = match self.state {
             ToolbarState::Mine {
@@ -593,10 +599,8 @@ impl RenderOnce for ShareToolbar {
                 Some(control.into_any_element())
             }
             ToolbarState::Friend { pen: Some(on) } => Some(
-                ui::Button::new("share-pen")
+                key("share-pen")
                     .debug_selector(|| "share-pen".into())
-                    .size(ui::Size::Bar)
-                    .rounded_full()
                     .selected(on)
                     .toggled(on)
                     .icon(IconName::Pencil)
@@ -609,12 +613,10 @@ impl RenderOnce for ShareToolbar {
         };
         let mine = matches!(self.state, ToolbarState::Mine { .. });
         let close = self.close;
-        let close = ui::Button::new("share-close")
-            .size(ui::Size::Bar)
+        let close = key("share-close")
             .icon(IconName::X)
             .debug_selector(|| "share-close".into())
             .accessibility_label(if mine { "Close" } else { "Stop watching" })
-            .rounded_full()
             .tooltip(if mine {
                 "Close. Your share goes on."
             } else {
@@ -631,12 +633,10 @@ impl RenderOnce for ShareToolbar {
             ("share-fullscreen", IconName::Maximize, "Fullscreen")
         };
         let toggle = self.fullscreen;
-        let fullscreen_button = ui::Button::new(id)
-            .size(ui::Size::Bar)
+        let fullscreen_button = key(id)
             .icon(icon)
             .debug_selector(move || id.into())
             .accessibility_label(label)
-            .rounded_full()
             .tooltip(if fullscreen {
                 "Leave fullscreen (Esc twice)"
             } else {
@@ -647,13 +647,19 @@ impl RenderOnce for ShareToolbar {
         let cover = over.filter(|_| look == Look::Hidden);
         let pill = div()
             .id("share-controls")
+            .role(gpui_kit::Role::Toolbar)
+            .aria_label("Screen Share controls")
             .h(u(TOOLBAR_H))
             .px(u(TOOLBAR_PAD))
             .relative()
             .flex()
             .items_center()
             .gap(u(TOOLBAR_PAD))
-            .rounded_full()
+            .when_else(
+                fullscreen,
+                |d| d.rounded_full(),
+                |d| d.rounded(u(toolbar_radius)),
+            )
             .bg(surface)
             .border_1()
             .border_color(edge)
@@ -702,31 +708,15 @@ impl RenderOnce for ShareToolbar {
 /// Enough that a 16:9 share fills the column's width at the default 680×480, with no slivers of
 /// backdrop at its sides.
 const VIEWER_MAX_SHARE: f32 = 0.62;
-/// Folded, the Voice strip also lives in the column: the tile takes less, so two lines of the
-/// feed still show under it at the 480×400 minimum, as in the mock.
-const VIEWER_MAX_SHARE_FOLDED: f32 = 0.34;
-/// Under the panel's picture, in design pixels: its air above the feed.
-const VIEWER_PANEL_PAD: f32 = 4.;
-
-/// The picture's box in the panel above the feed, in design pixels: the column's width between
-/// its gutters, and the picture's height at that width. The panel is capped at a share of the
+/// The picture's box in the panel above the feed, in design pixels: the content column's width,
+/// and the picture's height at that width. The panel is capped at a share of the
 /// column's height, so the feed below keeps room and stays anchored at the bottom; a picture the
 /// cap makes narrower sits in the middle of the box, on the backdrop.
-pub fn panel_fit(
-    main_w: f32,
-    main_h: f32,
-    folded: bool,
-    picture: Option<(u32, u32)>,
-) -> (f32, f32) {
+pub fn panel_fit(main_w: f32, main_h: f32, picture: Option<(u32, u32)>) -> (f32, f32) {
     let (pw, ph) = picture.unwrap_or((16, 9));
-    let tile_w = (main_w - 32.).max(1.);
+    let tile_w = main_w.max(1.);
     let natural = tile_w * ph.max(1) as f32 / pw.max(1) as f32;
-    let share = if folded {
-        VIEWER_MAX_SHARE_FOLDED
-    } else {
-        VIEWER_MAX_SHARE
-    };
-    let cap = main_h * share + 16. - VIEWER_PANEL_PAD;
+    let cap = main_h * VIEWER_MAX_SHARE;
     (tile_w, natural.min(cap).floor().max(1.))
 }
 
@@ -749,9 +739,7 @@ pub fn panel_frame(
     let toolbar = toolbar.over(&view);
     div()
         .flex_shrink_0()
-        .h(u(tile_h + VIEWER_PANEL_PAD))
-        .px_4()
-        .pb(u(VIEWER_PANEL_PAD))
+        .h(u(tile_h))
         .child(stage.child(view).child(toolbar))
 }
 
@@ -782,7 +770,7 @@ pub fn esc_hint(cx: &App) -> Div {
                 .px_3()
                 .py_1p5()
                 .rounded_full()
-                .bg(picture_backdrop(theme).opacity(0.78))
+                .bg(theme.popover)
                 .text_sm()
                 .text_color(theme.foreground)
                 .child("Press Esc again to leave fullscreen"),
@@ -808,11 +796,11 @@ pub fn strain_notice(warning: &StrainWarning, framed: bool, cx: &App) -> impl In
                 .max_w_full()
                 .px(u(12.))
                 .py(u(6.))
-                .rounded_xl()
+                .rounded(u(CONTROL_RADIUS))
                 .flex()
                 .items_center()
                 .gap(u(8.))
-                .bg(picture_backdrop(theme).opacity(0.85))
+                .bg(theme.popover)
                 .child(
                     ui::Icon::new(IconName::CircleAlert)
                         .size(u(ICON_SM))
@@ -847,7 +835,8 @@ impl Render for ShareView {
         let stats = self.stats;
         let name = self.name.clone();
         let theme = cx.theme();
-        let (soft, backdrop) = (theme.muted_foreground, picture_backdrop(theme));
+        let colours = ui::contrast::colours(cx);
+        let (soft, backdrop) = (colours.waiting_text, colours.picture_backdrop);
         let outline = live_red(theme).opacity(0.35);
         let fitted = self
             .place
@@ -856,14 +845,18 @@ impl Render for ShareView {
         if let Some(fitted) = fitted {
             self.tell_paint_size(fitted, window.scale_factor());
         }
-        let framed = !matches!(self.place, Some(Place::Fullscreen(_)));
-        // GPUI clips children to a rectangle only, so the picture rounds its own corners where
-        // they are the frame's. Behind bars as wide as the radius (a tall share) its corners are
-        // clear of the frame's, and stay square against the bars.
-        let radius = u(SURFACE_RADIUS).to_pixels(window.rem_size());
-        let in_corners = self.place.zip(fitted).is_none_or(|(place, fitted)| {
-            let bars = place.size() - fitted;
-            bars.width.max(bars.height) < radius * 2.
+        let frame_radius = match self.place {
+            Some(Place::Panel { radius, .. }) => Some(radius),
+            Some(Place::Fullscreen(_)) => None,
+            None => Some(SURFACE_RADIUS),
+        };
+        // GPUI clips to a rectangle. The image rounds its own corners until it clears the curve.
+        let image_radius = frame_radius.map(|radius| {
+            let inset = self.place.zip(fitted).map_or(0., |(place, fitted)| {
+                let bars = place.size() - fitted;
+                f32::from(bars.width.max(bars.height)) / (2. * window_scale(window))
+            });
+            ui::nested_radius(radius, inset)
         });
         let body = match frame {
             // Explicit pixels: the kit's image takes its intrinsic aspect ratio, so a percentage
@@ -871,7 +864,7 @@ impl Render for ShareView {
             Some(image) => {
                 let picture = img(image)
                     .object_fit(ObjectFit::Contain)
-                    .when(framed && in_corners, |p| p.rounded(u(SURFACE_RADIUS)));
+                    .when_some(image_radius, |p, radius| p.rounded(u(radius)));
                 let picture = match fitted {
                     Some(size) => {
                         let fitted = div()
@@ -912,24 +905,26 @@ impl Render for ShareView {
                 .when(self.ended, |d| d.child("The Screen Share ended."))
                 .into_any_element(),
         };
-        let notice = self.strain.map(|w| strain_notice(&w, framed, cx));
+        let notice = self
+            .strain
+            .map(|w| strain_notice(&w, frame_radius.is_some(), cx));
         div()
             .id("share-view")
             .relative()
             .size_full()
             .overflow_hidden()
             .bg(backdrop)
-            .when(framed, |d| d.rounded(u(SURFACE_RADIUS)))
+            .when_some(frame_radius, |d, radius| d.rounded(u(radius)))
             .child(body)
             .children(notice)
             // The outline lies over the picture: a border on the tile would inset the picture
             // by its width, and the picture's corners would no longer meet the outline's.
-            .when(framed, |d| {
+            .when_some(frame_radius, |d, radius| {
                 d.child(
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(u(SURFACE_RADIUS))
+                        .rounded(u(radius))
                         .border_1()
                         .border_color(outline),
                 )

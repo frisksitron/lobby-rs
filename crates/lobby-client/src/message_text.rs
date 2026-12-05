@@ -78,6 +78,7 @@ pub(crate) fn mentions_in<'a>(
 pub struct MessageText {
     pub markdown: String,
     pub plain: String,
+    ends_in_paragraph: bool,
     mentions: BTreeSet<String>,
 }
 
@@ -101,6 +102,7 @@ impl MessageText {
             };
             return MessageText {
                 markdown: literal(text),
+                ends_in_paragraph: !plain.is_empty(),
                 plain,
                 mentions: BTreeSet::new(),
             };
@@ -114,9 +116,15 @@ impl MessageText {
             in_link: Cell::new(false),
         };
         let markdown = writer.blocks(children(&root), "\n\n");
+        let ends_in_paragraph = children(&root)
+            .iter()
+            .rev()
+            .find(|node| !writer.block(node).trim().is_empty())
+            .is_some_and(|node| matches!(node, Node::Paragraph(_)));
         MessageText {
             markdown,
             plain,
+            ends_in_paragraph,
             mentions: writer.mentioned.into_inner(),
         }
     }
@@ -125,6 +133,11 @@ impl MessageText {
     pub fn mentions(&self, username: &Username) -> bool {
         self.mentions.contains(&username.as_str().to_lowercase())
             || self.mentions.contains(EVERYONE)
+    }
+
+    /// Whether the last displayed top-level block is a paragraph, with room for inline content.
+    pub fn ends_in_paragraph(&self) -> bool {
+        self.ends_in_paragraph
     }
 }
 
@@ -574,6 +587,30 @@ mod tests {
         ] {
             assert_eq!(MessageText::of(content).plain, plain, "{content:?}");
         }
+        for (content, paragraph) in [
+            ("hello", true),
+            ("two\nlines", true),
+            ("hello\n\n[r]: https://example.com", true),
+            ("```\ncode\n```", false),
+            ("```\ncode", false),
+            ("```\ncode\n```\nafter", true),
+            ("- one\n- two", false),
+            ("> quote", false),
+            ("# heading", false),
+            ("", false),
+        ] {
+            assert_eq!(
+                MessageText::of(content).ends_in_paragraph(),
+                paragraph,
+                "{content:?}"
+            );
+        }
+        let typed_marker = MessageText::of("[](lobby-meta:)");
+        assert_eq!(typed_marker.markdown, "\\[\\]\\(lobby\\-meta\\:\\)");
+        assert!(!any(&as_rendered("[](lobby-meta:)"), &|n| matches!(
+            n,
+            Node::Link(_)
+        )));
     }
 
     #[test]

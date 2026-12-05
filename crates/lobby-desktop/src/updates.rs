@@ -72,6 +72,31 @@ struct UpdatesGlobal(Entity<AppUpdates>);
 impl Global for UpdatesGlobal {}
 
 impl AppUpdates {
+    pub(crate) fn command(
+        id: crate::commands::Id,
+        cx: &mut App,
+    ) -> Result<(), crate::shell::Refused> {
+        let entity = Self::entity(cx).ok_or(crate::shell::Refused::State(
+            "This build does not update itself.",
+        ))?;
+        match id {
+            crate::commands::Id::UpdatesCheck => entity.read(cx).check_now(),
+            crate::commands::Id::UpdatesNotes => {
+                let url = entity.read(cx).changelog_url().to_owned();
+                crate::links::open_external(&url, cx);
+            }
+            crate::commands::Id::UpdatesRestart => {
+                if !matches!(entity.read(cx).status(), UpdateStatus::Ready { .. }) {
+                    return Err(crate::shell::Refused::State(
+                        "No downloaded update is ready.",
+                    ));
+                }
+                entity.update(cx, |u, cx| u.restart(cx));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     /// Starts checking `feed` and makes the entity the title bars find. `quit` is the Shell's
     /// Quit flow.
     pub fn install(
@@ -183,12 +208,15 @@ impl AppUpdates {
             return None;
         }
         let wide = design_viewport(window).0 >= WIDE_FROM;
-        let (restart, retry) = (entity.clone(), entity);
         Some(UpdatePill::new(
             status,
             wide,
-            Rc::new(move |cx: &mut App| restart.update(cx, |u, cx| u.restart(cx))),
-            Rc::new(move |cx: &mut App| retry.read(cx).check_now()),
+            Rc::new(move |(), window, cx| {
+                crate::commands::dispatch(crate::commands::Id::UpdatesRestart, window, cx);
+            }),
+            Rc::new(move |(), window, cx| {
+                crate::commands::dispatch(crate::commands::Id::UpdatesCheck, window, cx);
+            }),
         ))
     }
 }
