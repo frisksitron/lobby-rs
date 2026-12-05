@@ -303,11 +303,17 @@ mod tests {
     #[test]
     fn a_deep_link_is_a_bare_address_and_nothing_else() {
         for (link, expected) in [
-            ("lobby://lobby.late.fm", Some("https://lobby.late.fm")),
-            ("LOBBY://Lobby.Late.FM/", Some("https://lobby.late.fm")),
             (
-                "lobby://lobby.late.fm:8443",
-                Some("https://lobby.late.fm:8443"),
+                "lobby://lobby.example.com",
+                Some("https://lobby.example.com"),
+            ),
+            (
+                "LOBBY://Lobby.Example.COM/",
+                Some("https://lobby.example.com"),
+            ),
+            (
+                "lobby://lobby.example.com:8443",
+                Some("https://lobby.example.com:8443"),
             ),
             ("lobby://localhost:8080", Some("http://localhost:8080")),
             ("lobby://127.0.0.1:8080/", Some("http://127.0.0.1:8080")),
@@ -325,14 +331,14 @@ mod tests {
             ("lobby://x y", None),
             ("lobby://x\ty", None),
             ("lobby://x\\y", None),
-            ("lobby://lo%62by.late.fm", None),
+            ("lobby://lo%62by.example.com", None),
             ("lobby://", None),
             ("lobby:///", None),
             ("lobby://:8080", None),
-            (" lobby://lobby.late.fm", None),
-            ("lobby:lobby.late.fm", None),
-            ("https://lobby.late.fm", None),
-            ("lobbyx://lobby.late.fm", None),
+            (" lobby://lobby.example.com", None),
+            ("lobby:lobby.example.com", None),
+            ("https://lobby.example.com", None),
+            ("lobbyx://lobby.example.com", None),
             ("", None),
         ] {
             assert_eq!(
