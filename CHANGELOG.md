@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 (2026-12-05)
+
+### New
+
+- Add profile banners, smoother voice controls, and redesigned settings
+- Add 7TV emotes, composer autocomplete, and emote reactions
+
 ## 0.2.0 (2026-12-05)
 
 ### New
