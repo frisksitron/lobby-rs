@@ -152,6 +152,9 @@ impl From<WriteError> for ApiError {
                 ErrorCode::LimitReached,
                 message,
             ),
+            E::TooManyReactions => {
+                ApiError::new(StatusCode::BAD_REQUEST, ErrorCode::LimitReached, message)
+            }
             E::NotOwner => ApiError::forbidden_because(ErrorDetail::NotOwner, message),
             E::UsernameTaken => ApiError::conflict(ErrorDetail::UsernameTaken, message),
             E::EmailTaken => ApiError::conflict(ErrorDetail::EmailTaken, message),

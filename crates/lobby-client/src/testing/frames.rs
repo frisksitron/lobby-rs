@@ -147,6 +147,8 @@ pub fn message(id: i64, author: &str, content: &str, nonce: &str) -> ServerMsg {
             created_at: UnixMs(1_792_750_245_123),
             edited_at: None,
             rev: None,
+            reply_to: None,
+            reactions: Vec::new(),
         },
     }
 }

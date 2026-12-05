@@ -56,6 +56,8 @@ pub enum WriteError {
     MessageMissing,
     #[error("Only its author can change a Message")]
     NotYourMessage,
+    #[error("This Message already has the maximum number of reactions")]
+    TooManyReactions,
     #[error("Server is shutting down. Try again in a moment.")]
     Unavailable,
     #[error("Server is busy. Try again in a moment.")]

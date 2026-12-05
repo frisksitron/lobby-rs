@@ -120,7 +120,7 @@ pub struct FakeLobby {
 
 /// What a test makes the Lobby do on its live WebSocket.
 enum Push {
-    Msg(ServerMsg),
+    Msg(Box<ServerMsg>),
     Close(u16),
 }
 
@@ -193,7 +193,7 @@ impl FakeLobby {
     /// `msg` goes to the client on its WebSocket now, as if the Lobby had sent it.
     pub fn emit(&self, msg: ServerMsg) {
         let mut live = self.shared.live.lock().expect("live sockets");
-        live.retain(|socket| socket.send(Push::Msg(msg.clone())).is_ok());
+        live.retain(|socket| socket.send(Push::Msg(Box::new(msg.clone()))).is_ok());
     }
 
     /// Closes the live WebSocket (1001, going away): the client reconnects, and the next READY

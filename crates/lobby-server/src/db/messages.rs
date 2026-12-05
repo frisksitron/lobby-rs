@@ -1,12 +1,13 @@
 //! `messages`: the Lobby's single Chat. `seq` is the `MessageId`. A deleted Message keeps its
 //! row, emptied, and nothing but a resend of its nonce and the changes feed ever reads it.
 
-use std::str::FromStr;
+use std::{collections::HashMap, str::FromStr};
 
 use lobby_protocol::{
-    AuthorRef, BlobId, Message, MessageChanges, MessageId, UnixMs, UserId, limits,
+    AuthorRef, BlobId, Message, MessageChanges, MessageId, Reaction, ReplyRef, UnixMs, UserId,
+    limits,
 };
-use sqlx::{FromRow, SqliteConnection};
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
 
 use super::{Db, DbError, blobs, users};
 use crate::blobs::BlobFiles;
@@ -15,6 +16,7 @@ use crate::blobs::BlobFiles;
 struct Row {
     seq: i64,
     content: String,
+    reply_to: Option<i64>,
     nonce: String,
     created_at: i64,
     edited_at: Option<i64>,
@@ -42,6 +44,18 @@ impl TryFrom<Row> for Message {
             },
             content: r.content,
             attachments: Vec::new(),
+            reply_to: r
+                .reply_to
+                .map(|seq| {
+                    Ok::<_, DbError>(Box::new(ReplyRef {
+                        id: MessageId::new(seq).map_err(corrupt)?,
+                        author: None,
+                        content: None,
+                        deleted: false,
+                    }))
+                })
+                .transpose()?,
+            reactions: Vec::new(),
             nonce: r.nonce,
             created_at: UnixMs(r.created_at),
             edited_at: r.edited_at.map(UnixMs),
@@ -54,7 +68,7 @@ fn rev(r: i64) -> Result<u64, DbError> {
     u64::try_from(r).map_err(|e| DbError::Corrupt(e.to_string()))
 }
 
-const SELECT: &str = "SELECT m.seq, m.content, m.nonce, m.created_at, m.edited_at, m.rev,
+const SELECT: &str = "SELECT m.seq, m.content, m.reply_to, m.nonce, m.created_at, m.edited_at, m.rev,
         u.id AS author_id, u.username, u.avatar_blob_id, (u.deactivated_at IS NOT NULL) AS deactivated
  FROM messages m JOIN users u ON u.id = m.author_id";
 
@@ -90,6 +104,8 @@ pub enum Inserted {
     /// The author is no longer an active Member: a send that waited for the writer while a ban
     /// committed. Nothing stored.
     AuthorRemoved,
+    /// `reply_to` points to a Message that does not exist or was deleted.
+    ReplyMissing,
 }
 
 /// On the writer the caller holds. The caller broadcasts a `New` Message before it releases
@@ -102,6 +118,7 @@ pub async fn insert(
     content: &str,
     nonce: &str,
     attachments: &[BlobId],
+    reply_to: Option<MessageId>,
     now: UnixMs,
 ) -> Result<Inserted, DbError> {
     let mut tx = super::begin_immediate(writer).await?;
@@ -109,12 +126,25 @@ pub async fn insert(
         tx.rollback().await?;
         return Ok(Inserted::AuthorRemoved);
     }
+    if let Some(target) = reply_to {
+        let exists: Option<i64> =
+            sqlx::query_scalar("SELECT seq FROM messages WHERE seq = ?1 AND deleted_at IS NULL")
+                .bind(target.get())
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            tx.rollback().await?;
+            return Ok(Inserted::ReplyMissing);
+        }
+    }
     let seq: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO messages (author_id, content, nonce, created_at) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO messages (author_id, content, reply_to, nonce, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (author_id, nonce) DO NOTHING RETURNING seq",
     )
     .bind(author.as_str())
     .bind(content)
+    .bind(reply_to.map(MessageId::get))
     .bind(nonce)
     .bind(now.0)
     .fetch_optional(&mut *tx)
@@ -217,6 +247,10 @@ pub async fn delete(
         return Ok(Err(no));
     }
     let files = blobs::take_of_message(&mut tx, id.get()).await?;
+    sqlx::query("DELETE FROM message_reactions WHERE message_seq = ?1")
+        .bind(id.get())
+        .execute(&mut *tx)
+        .await?;
     let changed: i64 = sqlx::query_scalar(
         "UPDATE messages SET content = '', deleted_at = ?2,
              rev = (SELECT coalesce(max(rev), 0) + 1 FROM messages)
@@ -231,6 +265,109 @@ pub async fn delete(
         files,
         rev: rev(changed)?,
     }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReactionRefused {
+    Missing,
+    AuthorRemoved,
+    TooManyReactions,
+}
+
+/// Idempotently adds (`active = true`) or removes (`active = false`) a Member's reaction on a
+/// Message. Returns `Ok(Ok(Some(message)))` when the reaction set changed and `messages.rev`
+/// bumped, or `Ok(Ok(None))` when it was already in the requested state.
+pub async fn set_reaction(
+    writer: &mut SqliteConnection,
+    user: &UserId,
+    id: MessageId,
+    emoji: &str,
+    active: bool,
+    now: UnixMs,
+) -> Result<Result<Option<Message>, ReactionRefused>, DbError> {
+    let mut tx = super::begin_immediate(writer).await?;
+    if users::active_profile(&mut tx, user).await?.is_none() {
+        tx.rollback().await?;
+        return Ok(Err(ReactionRefused::AuthorRemoved));
+    }
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT seq FROM messages WHERE seq = ?1 AND deleted_at IS NULL")
+            .bind(id.get())
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        tx.rollback().await?;
+        return Ok(Err(ReactionRefused::Missing));
+    }
+    let changed = if active {
+        let already: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM message_reactions
+             WHERE message_seq = ?1 AND user_id = ?2 AND emoji = ?3",
+        )
+        .bind(id.get())
+        .bind(user.as_str())
+        .bind(emoji)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if already.is_some() {
+            false
+        } else {
+            let emoji_exists: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM message_reactions WHERE message_seq = ?1 AND emoji = ?2 LIMIT 1",
+            )
+            .bind(id.get())
+            .bind(emoji)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if emoji_exists.is_none() {
+                let distinct: i64 = sqlx::query_scalar(
+                    "SELECT count(DISTINCT emoji) FROM message_reactions WHERE message_seq = ?1",
+                )
+                .bind(id.get())
+                .fetch_one(&mut *tx)
+                .await?;
+                if distinct >= limits::REACTIONS_PER_MESSAGE_MAX as i64 {
+                    tx.rollback().await?;
+                    return Ok(Err(ReactionRefused::TooManyReactions));
+                }
+            }
+            sqlx::query(
+                "INSERT INTO message_reactions (message_seq, user_id, emoji, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(id.get())
+            .bind(user.as_str())
+            .bind(emoji)
+            .bind(now.0)
+            .execute(&mut *tx)
+            .await?;
+            true
+        }
+    } else {
+        let res = sqlx::query(
+            "DELETE FROM message_reactions WHERE message_seq = ?1 AND user_id = ?2 AND emoji = ?3",
+        )
+        .bind(id.get())
+        .bind(user.as_str())
+        .bind(emoji)
+        .execute(&mut *tx)
+        .await?;
+        res.rows_affected() > 0
+    };
+    if !changed {
+        tx.commit().await?;
+        return Ok(Ok(None));
+    }
+    sqlx::query(
+        "UPDATE messages SET rev = (SELECT coalesce(max(rev), 0) + 1 FROM messages)
+         WHERE seq = ?1",
+    )
+    .bind(id.get())
+    .execute(&mut *tx)
+    .await?;
+    let message = by_seq(&mut tx, id.get()).await?;
+    tx.commit().await?;
+    Ok(Ok(Some(message)))
 }
 
 /// The Messages edited or deleted after change revision `after`, each once as it is now, the
@@ -270,10 +407,146 @@ async fn with_attachments(
     conn: &mut SqliteConnection,
     messages: &mut [Message],
 ) -> Result<(), DbError> {
+    if messages.is_empty() {
+        return Ok(());
+    }
     let seqs: Vec<i64> = messages.iter().map(|m| m.id.get()).collect();
     let mut attachments = blobs::of_messages(conn, &seqs).await?;
-    for m in messages {
+    for m in messages.iter_mut() {
         m.attachments = attachments.remove(&m.id.get()).unwrap_or_default();
+    }
+    with_replies(conn, messages).await?;
+    with_reactions(conn, messages).await?;
+    Ok(())
+}
+
+#[derive(FromRow)]
+struct ReplyRow {
+    seq: i64,
+    content: String,
+    deleted: bool,
+    author_id: String,
+    username: String,
+    avatar_blob_id: Option<String>,
+    deactivated: bool,
+}
+
+async fn with_replies(
+    conn: &mut SqliteConnection,
+    messages: &mut [Message],
+) -> Result<(), DbError> {
+    let mut ids: Vec<i64> = messages
+        .iter()
+        .filter_map(|m| m.reply_to.as_ref().map(|r| r.id.get()))
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut q = QueryBuilder::<Sqlite>::new(
+        "SELECT m.seq, m.content, (m.deleted_at IS NOT NULL) AS deleted,
+                u.id AS author_id, u.username, u.avatar_blob_id,
+                (u.deactivated_at IS NOT NULL) AS deactivated
+         FROM messages m JOIN users u ON u.id = m.author_id
+         WHERE m.seq IN (",
+    );
+    let mut sep = q.separated(", ");
+    for id in &ids {
+        sep.push_bind(*id);
+    }
+    sep.push_unseparated(")");
+    let rows: Vec<ReplyRow> = q.build_query_as().fetch_all(&mut *conn).await?;
+    let corrupt = |e: lobby_protocol::IdError| DbError::Corrupt(e.to_string());
+    let mut map: HashMap<i64, ReplyRef> = HashMap::with_capacity(rows.len());
+    for r in rows {
+        let id = MessageId::new(r.seq).map_err(corrupt)?;
+        let reply = if r.deleted {
+            ReplyRef {
+                id,
+                author: None,
+                content: None,
+                deleted: true,
+            }
+        } else {
+            let snippet = truncate_snippet(&r.content, limits::REPLY_SNIPPET_MAX_CHARS);
+            ReplyRef {
+                id,
+                author: Some(AuthorRef {
+                    id: UserId::from_str(&r.author_id).map_err(corrupt)?,
+                    username: r.username,
+                    avatar: r
+                        .avatar_blob_id
+                        .map(|id| BlobId::from_str(&id).map_err(corrupt))
+                        .transpose()?,
+                    deactivated: r.deactivated,
+                }),
+                content: Some(snippet),
+                deleted: false,
+            }
+        };
+        map.insert(r.seq, reply);
+    }
+    for m in messages.iter_mut() {
+        if let Some(reply) = m.reply_to.as_deref_mut() {
+            if let Some(hydrated) = map.get(&reply.id.get()) {
+                *reply = hydrated.clone();
+            } else {
+                reply.deleted = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn truncate_snippet(text: &str, max_chars: usize) -> String {
+    let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = single_line.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
+#[derive(FromRow)]
+struct ReactionRow {
+    message_seq: i64,
+    user_id: String,
+    emoji: String,
+}
+
+async fn with_reactions(
+    conn: &mut SqliteConnection,
+    messages: &mut [Message],
+) -> Result<(), DbError> {
+    let seqs: Vec<i64> = messages.iter().map(|m| m.id.get()).collect();
+    let mut q = QueryBuilder::<Sqlite>::new(
+        "SELECT message_seq, user_id, emoji FROM message_reactions WHERE message_seq IN (",
+    );
+    let mut sep = q.separated(", ");
+    for seq in &seqs {
+        sep.push_bind(*seq);
+    }
+    sep.push_unseparated(") ORDER BY message_seq ASC, created_at ASC, user_id ASC");
+    let rows: Vec<ReactionRow> = q.build_query_as().fetch_all(&mut *conn).await?;
+    let corrupt = |e: lobby_protocol::IdError| DbError::Corrupt(e.to_string());
+    let mut by_msg: HashMap<i64, Vec<Reaction>> = HashMap::new();
+    for r in rows {
+        let user = UserId::from_str(&r.user_id).map_err(corrupt)?;
+        let list = by_msg.entry(r.message_seq).or_default();
+        if let Some(existing) = list.iter_mut().find(|item| item.emoji == r.emoji) {
+            existing.users.push(user);
+        } else {
+            list.push(Reaction {
+                emoji: r.emoji,
+                users: vec![user],
+            });
+        }
+    }
+    for m in messages.iter_mut() {
+        m.reactions = by_msg.remove(&m.id.get()).unwrap_or_default();
     }
     Ok(())
 }

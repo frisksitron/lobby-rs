@@ -14,7 +14,9 @@ use lobby_client::{
     LobbyState, Older, Phase, day_label, local_stamp,
     message_text::{MentionNames, MessageText},
 };
-use lobby_protocol::{Attachment, BlobId, Member, Message, MessageId, UnixMs, UserId, Username};
+use lobby_protocol::{
+    Attachment, BlobId, Member, Message, MessageId, ReplyRef, UnixMs, UserId, Username,
+};
 
 pub const GROUP_WITHIN_MS: i64 = 5 * 60 * 1000;
 /// A group ends once a Message comes this long after its first, however steady the trickle: one
@@ -26,6 +28,14 @@ const GROUP_SPAN_MS: i64 = 10 * 60 * 1000;
 pub enum Pending {
     Sending,
     Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionRow {
+    pub emoji: SharedString,
+    pub count: usize,
+    pub reacted: bool,
+    pub names: SharedString,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +58,8 @@ pub struct MessageRow {
     pub edited: bool,
     pub deactivated: bool,
     pub attachments: Vec<Attachment>,
+    pub reply_to: Option<Box<ReplyRef>>,
+    pub reactions: Vec<ReactionRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +170,8 @@ struct RowItem<'a> {
     edited: bool,
     deactivated: bool,
     attachments: Vec<Attachment>,
+    reply_to: Option<Box<ReplyRef>>,
+    reactions: Vec<ReactionRow>,
 }
 
 fn push_row_item(
@@ -218,6 +232,8 @@ fn push_row_item(
         edited: item.edited,
         deactivated: item.deactivated,
         attachments: item.attachments,
+        reply_to: item.reply_to,
+        reactions: item.reactions,
     })));
 }
 
@@ -247,6 +263,32 @@ fn confirmed_item<'a>(
         edited: m.edited_at.is_some(),
         deactivated: m.author.deactivated,
         attachments: m.attachments.clone(),
+        reply_to: m.reply_to.clone(),
+        reactions: m
+            .reactions
+            .iter()
+            .map(|r| {
+                let reacted = state.me.as_ref().is_some_and(|me| r.users.contains(me));
+                let names = r
+                    .users
+                    .iter()
+                    .map(|uid| {
+                        state
+                            .members
+                            .get(uid)
+                            .map(|mem| mem.username.as_str())
+                            .unwrap_or("Member")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                ReactionRow {
+                    emoji: r.emoji.clone().into(),
+                    count: r.users.len(),
+                    reacted,
+                    names: names.into(),
+                }
+            })
+            .collect(),
     }
 }
 
@@ -288,6 +330,8 @@ fn push_pending_rows(
                 .iter()
                 .filter_map(|d| d.attachment().cloned())
                 .collect(),
+            reply_to: p.reply_to.clone().map(Box::new),
+            reactions: Vec::new(),
         };
         push_row_item(rows, item, me, today, group);
     }

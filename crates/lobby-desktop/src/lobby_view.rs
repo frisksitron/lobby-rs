@@ -692,6 +692,44 @@ impl LobbyView {
                 self.session
                     .update(cx, |s, cx| s.dispatch(Intent::DeleteMessage(id), cx));
             }
+            MessageChange::Reply => {
+                let target = self
+                    .session
+                    .read(cx)
+                    .state()
+                    .and_then(|s| s.chat.get(&id))
+                    .map(|m| {
+                        let snippet: String = m
+                            .content
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(120)
+                            .collect();
+                        (m.author.username.clone(), snippet)
+                    });
+                if let Some((author, snippet)) = target {
+                    self.composer
+                        .update(cx, |c, cx| c.start_reply(id, author, snippet, window, cx));
+                }
+            }
+            MessageChange::React { emoji, active } => {
+                self.session.update(cx, |s, cx| {
+                    s.dispatch(
+                        Intent::SetReaction {
+                            message_id: id,
+                            emoji,
+                            active,
+                        },
+                        cx,
+                    )
+                });
+            }
+            MessageChange::JumpTo(target) => {
+                self.feed
+                    .update(cx, |f, cx| f.scroll_to_message(target, cx));
+            }
         }
     }
 

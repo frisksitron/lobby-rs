@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use lobby_protocol::{
     BlobId, ClientFrame, ClientMsg, ErrorBody, ErrorCode, Message, MessageChanges, MessageDelete,
-    MessageEdit, MessageId, MessagePage, MessageSend, Ready, ReadyHistory, Rid, UserId, content,
-    limits,
+    MessageEdit, MessageId, MessagePage, MessageSend, ReactionSet, Ready, ReadyHistory, ReplyRef,
+    Rid, UserId, content, limits,
 };
 use tracing::{debug, info, warn};
 
@@ -423,8 +423,8 @@ impl Session {
     /// A send the Session takes shows in the feed at once and clears the composer. One it
     /// refuses is its Issue, of the kind the Lobby's refusal for the same reason would have.
     /// Nothing is said for a blank one, or while an upload runs or failed: Send is disabled then.
-    pub(super) fn send(&mut self, draft: &str, now: Instant) {
-        let Err(e) = self.send_message(draft, now) else {
+    pub(super) fn send(&mut self, draft: &str, reply_to: Option<MessageId>, now: Instant) {
+        let Err(e) = self.send_message(draft, reply_to, now) else {
             let draft = draft.to_owned();
             self.queued.push(UiEffect::Sent { draft });
             return;
@@ -442,7 +442,12 @@ impl Session {
     /// Optimistic send: the Message shows as pending at once and is reconciled by author and
     /// nonce. While not connected it waits in the feed (queued) and goes out when the connection
     /// is back. The Ready drafts go with it (blank text is fine then).
-    fn send_message(&mut self, draft: &str, now: Instant) -> Result<(), SendError> {
+    fn send_message(
+        &mut self,
+        draft: &str,
+        reply_to: Option<MessageId>,
+        now: Instant,
+    ) -> Result<(), SendError> {
         if let Some(block) = self.state.send_block(draft) {
             return Err(SendError::Blocked(block));
         }
@@ -461,6 +466,20 @@ impl Session {
         let nonce = retried
             .as_ref()
             .map_or_else(random_nonce, |f| f.nonce.clone());
+        let reply_ref = reply_to.map(|id| match self.state.chat.get(&id) {
+            Some(target) => ReplyRef {
+                id,
+                author: Some(target.author.clone()),
+                content: Some(target.content.clone()),
+                deleted: false,
+            },
+            None => ReplyRef {
+                id,
+                author: None,
+                content: None,
+                deleted: false,
+            },
+        });
         let mut pending = PendingMessage {
             nonce,
             draft: draft.to_owned(),
@@ -469,6 +488,7 @@ impl Session {
             throttled: false,
             at: lobby_protocol::UnixMs::now(),
             attachments: self.state.drafts.take_ready(),
+            reply_to: reply_ref,
         };
         // The next keystroke says "typing" again at once: the Message just sent cleared it (the
         // Lobby's TYPING budget starts afresh with an accepted send too).
@@ -533,6 +553,24 @@ impl Session {
         }
     }
 
+    pub(super) fn set_reaction(
+        &mut self,
+        message_id: MessageId,
+        emoji: String,
+        active: bool,
+        now: Instant,
+    ) {
+        if !self.state.chat.contains_key(&message_id) {
+            return;
+        }
+        let msg = ClientMsg::ReactionSet(ReactionSet {
+            message_id,
+            emoji,
+            active,
+        });
+        self.change(msg, now);
+    }
+
     fn change(&mut self, msg: ClientMsg, now: Instant) {
         if self.command(msg, Command::MessageChange, now).is_err() {
             self.raise(IssueKind::ChangeFailed, copy::NOT_CONNECTED);
@@ -551,6 +589,7 @@ impl Session {
             ClientMsg::MessageSend(MessageSend {
                 content: p.content.clone(),
                 attachment_ids: blob_ids(&p.attachments),
+                reply_to: p.reply_to.as_ref().map(|r| r.id),
             }),
         );
         conn.send(&frame)?;

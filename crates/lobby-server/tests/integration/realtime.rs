@@ -350,3 +350,134 @@ async fn history_pages_in_both_directions() {
     }
     assert!(env.shutdown().await.is_clean());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replies_and_reactions_persist_and_survive_deletes() {
+    let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
+    let alice_auth = sign_in(&env, "alice").await;
+    let bob_auth = sign_in(&env, "bob").await;
+    let alice_id = alice_auth["user"]["id"].as_str().unwrap().to_owned();
+    let bob_id = bob_auth["user"]["id"].as_str().unwrap().to_owned();
+    let (mut a, _) = identify(&env.ws_url(), &access(&alice_auth)).await;
+    let (mut b, _) = identify(&env.ws_url(), &access(&bob_auth)).await;
+    let _ = next_of(&mut a, "MEMBER_UPSERT").await;
+
+    let first = send_and_confirm(&mut a, "hello world").await;
+    let first_id = first["id"].as_i64().unwrap();
+    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+
+    send_text(
+        &mut b,
+        &json!({
+            "t": "MESSAGE_SEND",
+            "rid": "reply-nonce-0001",
+            "d": { "content": "hi back", "replyTo": first_id }
+        })
+        .to_string(),
+    )
+    .await;
+    let reply = next_of(&mut a, "MESSAGE_CREATE").await["message"].clone();
+    let reply_id = reply["id"].as_i64().unwrap();
+    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+    assert_eq!(reply["replyTo"]["id"], first_id);
+    assert_eq!(reply["replyTo"]["author"]["username"], "alice");
+    assert_eq!(reply["replyTo"]["content"], "hello world");
+    assert!(reply["replyTo"]["deleted"].is_null());
+
+    // Bob reacts with thumbs up; idempotent second add keeps one user entry.
+    for rid in ["react-1", "react-2"] {
+        send_text(
+            &mut b,
+            &json!({
+                "t": "REACTION_SET",
+                "rid": rid,
+                "d": { "messageId": reply_id, "emoji": "👍", "active": true }
+            })
+            .to_string(),
+        )
+        .await;
+    }
+    let updated = next_of(&mut a, "MESSAGE_UPDATE").await["message"].clone();
+    let _ = next_of(&mut b, "MESSAGE_UPDATE").await;
+    assert_eq!(
+        updated["reactions"],
+        json!([{ "emoji": "👍", "users": [&bob_id] }])
+    );
+
+    // Alice also reacts, then Bob removes his reaction.
+    send_text(
+        &mut a,
+        &json!({
+            "t": "REACTION_SET",
+            "rid": "react-3",
+            "d": { "messageId": reply_id, "emoji": "👍", "active": true }
+        })
+        .to_string(),
+    )
+    .await;
+    let updated = next_of(&mut b, "MESSAGE_UPDATE").await["message"].clone();
+    let _ = next_of(&mut a, "MESSAGE_UPDATE").await;
+    assert_eq!(
+        updated["reactions"],
+        json!([{ "emoji": "👍", "users": [&bob_id, &alice_id] }])
+    );
+
+    send_text(
+        &mut b,
+        &json!({
+            "t": "REACTION_SET",
+            "rid": "react-4",
+            "d": { "messageId": reply_id, "emoji": "👍", "active": false }
+        })
+        .to_string(),
+    )
+    .await;
+    let updated = next_of(&mut a, "MESSAGE_UPDATE").await["message"].clone();
+    assert_eq!(
+        updated["reactions"],
+        json!([{ "emoji": "👍", "users": [&alice_id] }])
+    );
+
+    // Deleting the original marks the reply quote as deleted and strips its content.
+    send_text(
+        &mut a,
+        &json!({
+            "t": "MESSAGE_DELETE",
+            "rid": "del-1",
+            "d": { "messageId": first_id }
+        })
+        .to_string(),
+    )
+    .await;
+    let _ = next_of(&mut b, "MESSAGE_REMOVED").await;
+
+    let page = get_auth(env.addr, "/api/v1/messages", &access(&bob_auth))
+        .await
+        .json();
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    let stored = &page["messages"][0];
+    assert_eq!(stored["id"], reply_id);
+    assert_eq!(stored["replyTo"]["id"], first_id);
+    assert_eq!(stored["replyTo"]["deleted"], true);
+    assert!(stored["replyTo"]["content"].is_null());
+    assert_eq!(
+        stored["reactions"],
+        json!([{ "emoji": "👍", "users": [&alice_id] }])
+    );
+
+    let changes = get_auth(
+        env.addr,
+        "/api/v1/messages/changes?after=0",
+        &access(&bob_auth),
+    )
+    .await
+    .json();
+    let updated = changes["updated"].as_array().unwrap();
+    assert!(
+        updated
+            .iter()
+            .any(|m| m["id"] == reply_id && m["reactions"][0]["emoji"] == "👍"),
+        "changes should carry reactions: {changes}"
+    );
+    assert!(env.shutdown().await.is_clean());
+}

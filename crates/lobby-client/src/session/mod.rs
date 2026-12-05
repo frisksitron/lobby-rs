@@ -329,9 +329,15 @@ impl Session {
     /// The one way a Member's action comes in. A refusal is an Issue among the next effects.
     pub fn dispatch(&mut self, intent: Intent, now: Instant) {
         match intent {
-            Intent::Send(draft) => self.send(&draft, now),
+            Intent::Send(draft) => self.send(&draft, None, now),
+            Intent::Reply { content, to } => self.send(&content, Some(to), now),
             Intent::EditMessage { id, content } => self.edit_message(id, content, now),
             Intent::DeleteMessage(id) => self.delete_message(id, now),
+            Intent::SetReaction {
+                message_id,
+                emoji,
+                active,
+            } => self.set_reaction(message_id, emoji, active, now),
             Intent::Typing => self.typing(now),
             Intent::LoadOlder => self.load_older(),
             Intent::Attach(source) => self.attach(source),

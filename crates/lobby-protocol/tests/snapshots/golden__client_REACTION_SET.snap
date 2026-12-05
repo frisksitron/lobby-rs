@@ -1,0 +1,13 @@
+---
+source: crates/lobby-protocol/tests/golden.rs
+expression: value
+---
+{
+  "d": {
+    "active": true,
+    "emoji": "👍",
+    "messageId": 4182
+  },
+  "rid": "e3",
+  "t": "REACTION_SET"
+}

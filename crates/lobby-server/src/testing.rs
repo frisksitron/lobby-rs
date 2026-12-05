@@ -322,6 +322,7 @@ async fn seed_history(config: &Config, author: &UserId, count: usize) {
             &format!("Message {i} of {count}"),
             &format!("seed-{i:06}-nonce-0000"),
             &[],
+            None,
             at,
         )
         .await
@@ -971,6 +972,7 @@ impl RunningServer {
                 nonce.parse().expect("a seeded nonce is a rid"),
                 content.to_owned(),
                 vec![blob.id.clone()],
+                None,
             )
             .await
             .expect("the seeded Message is stored");

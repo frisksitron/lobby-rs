@@ -9,9 +9,10 @@ use crate::{chat::ChatError, domain::WriteError, limits::retry_error, voice::Voi
 
 pub(crate) fn chat(e: &ChatError, rid: Option<Rid>, now: Instant) -> ErrorBody {
     let code = match e {
-        ChatError::BadNonce | ChatError::TooManyAttachments | ChatError::Empty => {
-            ErrorCode::InvalidRequest
-        }
+        ChatError::BadNonce
+        | ChatError::TooManyAttachments
+        | ChatError::Empty
+        | ChatError::InvalidEmoji => ErrorCode::InvalidRequest,
         ChatError::TooLong => ErrorCode::MessageTooLong,
         ChatError::TooNested(_) => ErrorCode::MessageTooNested,
         ChatError::RateLimited(_) => ErrorCode::RateLimited,
@@ -20,6 +21,7 @@ pub(crate) fn chat(e: &ChatError, rid: Option<Rid>, now: Instant) -> ErrorBody {
         ChatError::Write(WriteError::Unavailable) => ErrorCode::Unavailable,
         ChatError::Write(WriteError::MessageMissing) => ErrorCode::NotFound,
         ChatError::Write(WriteError::NotYourMessage) => ErrorCode::Forbidden,
+        ChatError::Write(WriteError::TooManyReactions) => ErrorCode::LimitReached,
         ChatError::Write(_) => ErrorCode::InternalError,
     };
     let message = match e {

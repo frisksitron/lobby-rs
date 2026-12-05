@@ -8,6 +8,9 @@ pub const HISTORY_MAX: u8 = 100;
 /// feed over.
 pub const CHANGES_MAX: u64 = 200;
 pub const ATTACHMENTS_MAX: usize = 10;
+pub const REACTION_EMOJI_MAX_BYTES: usize = 32;
+pub const REACTIONS_PER_MESSAGE_MAX: usize = 20;
+pub const REPLY_SNIPPET_MAX_CHARS: usize = 160;
 pub const USERNAME_LEN: RangeInclusive<usize> = 3..=32;
 pub const MAGIC_CODE_ATTEMPTS: u32 = 5;
 /// The window of the per-email cap on mailed Magic Codes (`LobbyInfo::magic_code_sends`).

@@ -12,9 +12,9 @@ use std::{
 
 use gpui_kit::{
     App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Corners, DragMoveEvent, Entity,
-    EventEmitter, ExternalPaths, Focusable as _, ImageFormat, InteractiveElement as _, IntoElement,
-    KeyDownEvent, Keystroke, MouseButton, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window,
+    EventEmitter, ExternalPaths, Focusable as _, FontWeight, ImageFormat, InteractiveElement as _,
+    IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Task, TestSupportExt as _, Window,
     assets::IconName,
     base::input::{self, Cut, InputEvent, Paste, SelectAll, TextareaState},
     canvas, div,
@@ -155,6 +155,7 @@ pub struct ComposerView {
     /// Failed drafts already notified (one failing again after a Retry is notified again).
     failed_drafts: HashSet<DraftId>,
     editing: Option<Editing>,
+    replying: Option<Replying>,
     /// The Member lit in the mention menu, as a place in the offered ones.
     mention_pick: usize,
     /// Where the `@` is of a mention menu Esc closed: it stays closed until the caret leaves it.
@@ -170,6 +171,13 @@ pub struct ComposerView {
 struct Editing {
     id: MessageId,
     stash: String,
+}
+
+/// The Message the next send will reply to.
+struct Replying {
+    id: MessageId,
+    author: String,
+    snippet: String,
 }
 
 impl EventEmitter<ComposerEvent> for ComposerView {}
@@ -247,6 +255,7 @@ impl ComposerView {
             picking: None,
             failed_drafts: HashSet::new(),
             editing: None,
+            replying: None,
             mention_pick: 0,
             mention_dismissed: None,
             mention_open: false,
@@ -314,6 +323,32 @@ impl ComposerView {
         if let Some(Editing { stash, .. }) = self.editing.take() {
             let end = stash.len();
             self.set_text(stash, end, window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn start_reply(
+        &mut self,
+        id: MessageId,
+        author: String,
+        snippet: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.is_some() {
+            self.leave_edit(window, cx);
+        }
+        self.replying = Some(Replying {
+            id,
+            author,
+            snippet,
+        });
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_reply(&mut self, cx: &mut Context<Self>) {
+        if self.replying.take().is_some() {
             cx.notify();
         }
     }
@@ -515,9 +550,14 @@ impl ComposerView {
             return;
         };
         let draft = draft.to_owned();
-        let n = self
-            .session
-            .update(cx, |s, cx| s.dispatch(Intent::Send(draft.clone()), cx));
+        let intent = match self.replying.take() {
+            Some(reply) => Intent::Reply {
+                content: draft.clone(),
+                to: reply.id,
+            },
+            None => Intent::Send(draft.clone()),
+        };
+        let n = self.session.update(cx, |s, cx| s.dispatch(intent, cx));
         self.submitted.push((n, draft));
     }
 
@@ -1033,18 +1073,66 @@ impl Render for ComposerView {
         let (ring, muted) = (theme.ring, theme.muted_foreground);
         let corners = Corners::all(crate::scale::CONTROL_RADIUS);
         // The attachments waiting to go are not part of the edit: they show again after it.
-        let hint = self.editing.is_some().then(|| {
-            div()
-                .id("composer-editing")
-                .debug_selector(|| "composer-editing".into())
-                .pt(u(6.))
-                .text_xs()
-                .text_color(muted)
-                .truncate()
-                .child(copy::EDITING_MESSAGE)
-                .test_support()
-        });
-        let strip = (!drafts.is_empty() && hint.is_none()).then(|| {
+        let hint = if self.editing.is_some() {
+            Some(
+                div()
+                    .id("composer-editing")
+                    .debug_selector(|| "composer-editing".into())
+                    .pt(u(6.))
+                    .text_xs()
+                    .text_color(muted)
+                    .truncate()
+                    .child(copy::EDITING_MESSAGE)
+                    .test_support()
+                    .into_any_element(),
+            )
+        } else {
+            self.replying.as_ref().map(|r| {
+                let snippet = if r.snippet.trim().is_empty() {
+                    "Attachment".to_owned()
+                } else {
+                    r.snippet.clone()
+                };
+                div()
+                    .id("composer-replying")
+                    .debug_selector(|| "composer-replying".into())
+                    .pt(u(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(u(8.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(u(6.))
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(format!("Replying to {}", r.author)),
+                            )
+                            .child(div().min_w_0().flex_1().truncate().child(snippet)),
+                    )
+                    .child(
+                        ui::Button::new("composer-reply-cancel")
+                            .debug_selector(|| "composer-reply-cancel".into())
+                            .size(ui::Size::Bar)
+                            .icon(IconName::X)
+                            .accessibility_label("Cancel reply")
+                            .tooltip("Cancel reply (Esc)")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_reply(cx))),
+                    )
+                    .test_support()
+                    .into_any_element()
+            })
+        };
+        let strip = (!drafts.is_empty() && self.editing.is_none()).then(|| {
             let retry = forward(cx, |v: &mut Self, id, _, cx| {
                 v.command_draft(id, crate::commands::Id::DraftRetry, cx);
             });
@@ -1089,9 +1177,14 @@ impl Render for ComposerView {
             })
             .cursor_text()
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && this.editing.is_some() {
-                    this.leave_edit(window, cx);
-                    cx.stop_propagation();
+                if ev.keystroke.key == "escape" {
+                    if this.editing.is_some() {
+                        this.leave_edit(window, cx);
+                        cx.stop_propagation();
+                    } else if this.replying.is_some() {
+                        this.cancel_reply(cx);
+                        cx.stop_propagation();
+                    }
                 }
             }))
             // Up is the field's MoveUp action, which a key listener never sees.

@@ -14,8 +14,8 @@ use lobby_protocol::{
     MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Member, MemberRemoved, Message,
     MessageChanges, MessageDelete, MessageEdit, MessageId, MessagePage, MessageRemoved,
     MessageSend, OwnerTransfer, PROTOCOL_VERSION, Presence, PresenceSet, Preview, Quality,
-    RawClientFrame, Ready, ReadyHistory, RefreshRequest, RefreshToken, RequestLabel, RtcAnswer,
-    RtcOffer, RtcRestart, RtcTrack, ScreenShare, Sdp, ServerMsg, SessionTokens, ShareId,
+    RawClientFrame, ReactionSet, Ready, ReadyHistory, RefreshRequest, RefreshToken, RequestLabel,
+    RtcAnswer, RtcOffer, RtcRestart, RtcTrack, ScreenShare, Sdp, ServerMsg, SessionTokens, ShareId,
     ShareSource, ShareStart, ShareWatch, SignOutRequest, SignedIn, SourceSize, StrokeId,
     TrackPurpose, TypingStart, UnixMs, User, UsernameChange, VerifyOutcome, VoiceEndReason,
     VoiceEnded, VoiceFlags, VoiceSessionId, VoiceSpeaking, VoiceState, WaitToken, WatchDropped,
@@ -150,6 +150,8 @@ fn message_sample() -> Message {
         created_at: UnixMs(1_792_750_245_123),
         edited_at: None,
         rev: None,
+        reply_to: None,
+        reactions: Vec::new(),
     }
 }
 
@@ -340,6 +342,7 @@ fn client_sample(kind: &str) -> ClientFrame {
             ClientMsg::MessageSend(MessageSend {
                 content: "hi <b>".into(),
                 attachment_ids: vec![],
+                reply_to: None,
             }),
         ),
         "MESSAGE_EDIT" => ClientFrame::with_rid(
@@ -353,6 +356,14 @@ fn client_sample(kind: &str) -> ClientFrame {
             "e2".parse().unwrap(),
             ClientMsg::MessageDelete(MessageDelete {
                 message_id: MessageId::new(4182).unwrap(),
+            }),
+        ),
+        "REACTION_SET" => ClientFrame::with_rid(
+            "e3".parse().unwrap(),
+            ClientMsg::ReactionSet(ReactionSet {
+                message_id: MessageId::new(4182).unwrap(),
+                emoji: "👍".into(),
+                active: true,
             }),
         ),
         "VOICE_JOIN" => ClientFrame::with_rid(

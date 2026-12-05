@@ -93,6 +93,14 @@ impl FeedView {
         self.feed.sent(cx);
         cx.notify();
     }
+
+    pub fn scroll_to_message(&mut self, id: MessageId, cx: &mut Context<Self>) -> bool {
+        let jumped = self.feed.scroll_to_message(id, cx);
+        if jumped {
+            cx.notify();
+        }
+        jumped
+    }
 }
 
 impl Render for FeedView {

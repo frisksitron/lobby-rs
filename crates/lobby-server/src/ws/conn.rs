@@ -503,6 +503,11 @@ impl Connection<'_> {
                     self.chat_outcome(deleted, rid);
                     return Next::Continue;
                 }
+                ClientMsg::ReactionSet(cmd) => {
+                    let reacted = chat::react(self.app, &identity.user, cmd).await;
+                    self.chat_outcome(reacted, rid);
+                    return Next::Continue;
+                }
                 ClientMsg::Typing => {
                     self.app.lobby.typing(&identity.user, self.id);
                     return Next::Continue;
@@ -600,6 +605,7 @@ impl Connection<'_> {
             ClientMsg::MessageSend(_)
             | ClientMsg::MessageEdit(_)
             | ClientMsg::MessageDelete(_)
+            | ClientMsg::ReactionSet(_)
             | ClientMsg::VoiceJoin(_)
             | ClientMsg::VoiceLeave
             | ClientMsg::VoiceStateSet(_) => None,

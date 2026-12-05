@@ -17,6 +17,11 @@ use crate::{
 pub enum Intent {
     /// The composer's text, with the Ready drafts.
     Send(String),
+    /// Reply to an existing Message with the composer's text and Ready drafts.
+    Reply {
+        content: String,
+        to: MessageId,
+    },
     /// New text for one of this Member's Messages; its attachments stay. The feed changes when
     /// the Lobby says so.
     EditMessage {
@@ -24,6 +29,12 @@ pub enum Intent {
         content: String,
     },
     DeleteMessage(MessageId),
+    /// Idempotently add (`active: true`) or remove (`active: false`) an emoji reaction.
+    SetReaction {
+        message_id: MessageId,
+        emoji: String,
+        active: bool,
+    },
     Typing,
     LoadOlder,
     /// A picked, dropped or pasted file.

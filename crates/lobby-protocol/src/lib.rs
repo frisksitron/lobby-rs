@@ -25,8 +25,8 @@ pub use drawing::{DrawingEpoch, DrawingSet, InkBatch, InkPoint, InkRelay, Stroke
 pub use encoder::Quality;
 pub use entities::{
     AccessRequest, AccessRequestOutcome, Attachment, AuthorRef, LobbyInfo, Member, Message,
-    MessageChanges, MessagePage, OwnerTransfer, Preview, ScreenShare, User, UsernameChange,
-    VoiceState,
+    MessageChanges, MessagePage, OwnerTransfer, Preview, Reaction, ReplyRef, ScreenShare, User,
+    UsernameChange, VoiceState,
 };
 pub use error::{ErrorBody, ErrorCode, ErrorDetail, ErrorEnvelope};
 pub use ids::{
@@ -44,7 +44,7 @@ pub use voice::{
 pub use ws::{
     AccessRequestRemoved, Ack, ClientFrame, ClientMsg, DecodeError, HeldHistory, Hello, Identify,
     MemberRemoved, MessageDelete, MessageEdit, MessageRemoved, MessageSend, PresenceSet,
-    RawClientFrame, Ready, ReadyHistory, ServerMsg, TypingStart,
+    RawClientFrame, ReactionSet, Ready, ReadyHistory, ServerMsg, TypingStart,
 };
 
 /// Reported by `GET /api/v1/lobby` and `HELLO`, sent in `IDENTIFY`. REST lives under `/api/v1`.

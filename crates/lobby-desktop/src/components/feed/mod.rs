@@ -131,12 +131,25 @@ impl ContentColumn {
 
 pub type FeedAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// What a right-click on one of this Member's own Messages offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Actions triggered from a Message row (hover bar, reaction pills, reply quote, context menu).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageChange {
     Edit,
     Delete,
+    Reply,
+    React { emoji: String, active: bool },
+    JumpTo(MessageId),
 }
+
+const QUICK_REACTIONS: &[(&str, &str, &str)] = &[
+    ("menu-react-0", "👍", "👍 ✓"),
+    ("menu-react-1", "❤️", "❤️ ✓"),
+    ("menu-react-2", "😂", "😂 ✓"),
+    ("menu-react-3", "🔥", "🔥 ✓"),
+    ("menu-react-4", "🎉", "🎉 ✓"),
+    ("menu-react-5", "👀", "👀 ✓"),
+];
+const HOVER_REACTIONS: &[&str] = &["👍", "❤️", "😂"];
 
 pub type ChangeMessage = Rc<dyn Fn(MessageId, MessageChange, &mut Window, &mut App)>;
 
@@ -241,6 +254,19 @@ impl Feed {
             self.new_divider = Some(first);
         }
         self.scroll_to_end(cx);
+    }
+
+    pub fn scroll_to_message(&mut self, id: MessageId, cx: &mut App) -> bool {
+        let Some(ix) = self
+            .rows
+            .iter()
+            .position(|r| r.as_message().is_some_and(|m| m.id == Some(id)))
+        else {
+            return false;
+        };
+        self.scroller
+            .update(cx, |s, cx| s.scroll_to_item(ix + 1, cx));
+        true
     }
 
     pub fn sent(&mut self, cx: &mut App) {
@@ -950,10 +976,19 @@ fn message_row(
     cards: &Cards,
     cx: &mut App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let (pad_x, pad_y) = (BUBBLE_PAD_X, BUBBLE_PAD_Y);
     let avatar_size = MESSAGE_AVATAR;
-    let (muted, fg) = (theme.muted_foreground, theme.foreground);
+    let (muted, fg, accent_color, secondary_color, border_color, popover_color) = {
+        let theme = cx.theme();
+        (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.accent,
+            theme.secondary,
+            theme.border,
+            theme.popover,
+        )
+    };
     let surface = if m.mine {
         Surface::OwnMessage
     } else {
@@ -1025,7 +1060,88 @@ fn message_row(
                 }
             })
     });
-    let has_bubble = has_text || header.is_some() || inline_files;
+    let has_bubble = has_text || header.is_some() || inline_files || m.reply_to.is_some();
+    let reply_quote = m.reply_to.as_ref().map(|reply| {
+        let target_id = reply.id;
+        let on_change = cards.on_change.clone();
+        let accent = if m.mine {
+            ui::chrome_secondary()
+        } else {
+            accent_color
+        };
+        let quote_bg = if m.mine {
+            gpui_kit::white().opacity(0.10)
+        } else {
+            fg.opacity(0.05)
+        };
+        let quote_fg = if m.mine {
+            ui::chrome_secondary()
+        } else {
+            muted
+        };
+        let body = if reply.deleted {
+            div()
+                .text_xs()
+                .italic()
+                .text_color(quote_fg)
+                .truncate()
+                .child("Original message was deleted")
+                .into_any_element()
+        } else {
+            let who = reply
+                .author
+                .as_ref()
+                .map(|a| a.username.as_str())
+                .unwrap_or("Member")
+                .to_owned();
+            let snippet = reply
+                .content
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Attachment")
+                .to_owned();
+            div()
+                .flex()
+                .items_baseline()
+                .gap(u(6.))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(who),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_xs()
+                        .text_color(quote_fg)
+                        .truncate()
+                        .child(snippet),
+                )
+                .into_any_element()
+        };
+        div()
+            .id(SharedString::from(format!("reply-quote-{}", m.key)))
+            .mb(u(4.))
+            .px(u(8.))
+            .py(u(3.))
+            .rounded(u(ui::nested_radius(BUBBLE_RADIUS, pad_x)))
+            .border_l_2()
+            .border_color(accent)
+            .bg(quote_bg)
+            .min_w_0()
+            .max_w_full()
+            .when(!reply.deleted, |d| {
+                d.cursor_pointer().on_click(move |_, window, cx| {
+                    on_change(target_id, MessageChange::JumpTo(target_id), window, cx);
+                })
+            })
+            .child(body)
+    });
     let time_color = if m.mine {
         ui::chrome_secondary()
     } else {
@@ -1089,6 +1205,7 @@ fn message_row(
         .when(!has_text && !inline_files, |d| {
             d.flex_row().items_end().gap(u(8.))
         })
+        .children(reply_quote)
         .children(header)
         .child(body)
         .when(inline_files, |d| {
@@ -1109,6 +1226,150 @@ fn message_row(
                 .child(message_meta(m, time_color))
         })
         .test_support();
+    let reactions_row = (!m.reactions.is_empty()).then(|| {
+        let msg_id = m.id;
+        div()
+            .id(SharedString::from(format!("reactions-{}", m.key)))
+            .flex()
+            .flex_wrap()
+            .gap(u(4.))
+            .when(m.mine, |d| d.justify_end())
+            .children(m.reactions.iter().enumerate().map(|(ix, r)| {
+                let emoji = r.emoji.clone();
+                let reacted = r.reacted;
+                let names = r.names.clone();
+                let on_change = cards.on_change.clone();
+                let pill_bg = if reacted {
+                    accent_color.opacity(0.18)
+                } else {
+                    secondary_color.opacity(0.55)
+                };
+                let pill_border = if reacted {
+                    accent_color.opacity(0.65)
+                } else {
+                    border_color
+                };
+                div()
+                    .id(SharedString::from(format!("reaction-{}-{ix}", m.key)))
+                    .h(u(24.))
+                    .px(u(8.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(pill_border)
+                    .bg(pill_bg)
+                    .flex()
+                    .items_center()
+                    .gap(u(4.))
+                    .text_xs()
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(accent_color.opacity(0.24)))
+                    .tooltip(move |_, cx| ui::tooltip(names.clone(), cx))
+                    .when_some(msg_id, |d, id| {
+                        let emoji_str = emoji.to_string();
+                        d.on_click(move |_, window, cx| {
+                            on_change(
+                                id,
+                                MessageChange::React {
+                                    emoji: emoji_str.clone(),
+                                    active: !reacted,
+                                },
+                                window,
+                                cx,
+                            );
+                        })
+                    })
+                    .child(r.emoji.clone())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if reacted { fg } else { muted })
+                            .child(r.count.to_string()),
+                    )
+            }))
+    });
+    let hover_actions = m.id.map(|id| {
+        let key_str = m.key.clone();
+        let reacted_set: HashSet<&str> = m
+            .reactions
+            .iter()
+            .filter(|r| r.reacted)
+            .map(|r| r.emoji.as_ref())
+            .collect();
+        let mut bar = div()
+            .id(SharedString::from(format!("msg-actions-{key_str}")))
+            .flex()
+            .items_center()
+            .gap(u(2.))
+            .px(u(4.))
+            .py(u(2.))
+            .rounded(u(crate::scale::CONTROL_RADIUS))
+            .border_1()
+            .border_color(border_color)
+            .bg(popover_color)
+            .opacity(0.)
+            .group_hover(SharedString::from(format!("msg-row-{key_str}")), |s| {
+                s.opacity(1.)
+            });
+        for (ix, &emoji) in HOVER_REACTIONS.iter().enumerate() {
+            let active = !reacted_set.contains(emoji);
+            let on_change = cards.on_change.clone();
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("quick-react-{key_str}-{ix}")))
+                    .size(u(22.))
+                    .rounded(u(ui::nested_radius(crate::scale::CONTROL_RADIUS, 3.)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(secondary_color))
+                    .on_click(move |_, window, cx| {
+                        on_change(
+                            id,
+                            MessageChange::React {
+                                emoji: emoji.to_owned(),
+                                active,
+                            },
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(emoji),
+            );
+        }
+        let on_reply = cards.on_change.clone();
+        bar.child(
+            div()
+                .id(SharedString::from(format!("quick-reply-{key_str}")))
+                .size(u(22.))
+                .rounded(u(ui::nested_radius(crate::scale::CONTROL_RADIUS, 3.)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_color(muted)
+                .hover(move |s| s.bg(secondary_color).text_color(fg))
+                .tooltip(|_, cx| ui::tooltip("Reply", cx))
+                .on_click(move |_, window, cx| {
+                    on_reply(id, MessageChange::Reply, window, cx);
+                })
+                .child(Icon::new(IconName::Reply).size(u(ICON_XS))),
+        )
+    });
+    let bubble_and_actions = div()
+        .flex()
+        .items_center()
+        .gap(u(6.))
+        .min_w_0()
+        .max_w_full()
+        .when(m.mine, |d| d.flex_row_reverse())
+        .when(has_bubble, |d| d.child(content))
+        .when(!has_bubble, |d| {
+            d.child(feed_chip().child(message_meta(m, muted)))
+        })
+        .children(hover_actions);
     let message = div()
         .id(SharedString::from(format!("message-{}", m.key)))
         .role(Role::ListItem)
@@ -1131,10 +1392,8 @@ fn message_row(
                 .flex_1()
                 .min_w_0()
                 .gap(u(4.))
-                .when(has_bubble, |d| d.child(content))
-                .when(!has_bubble, |d| {
-                    d.child(feed_chip().child(message_meta(m, muted)))
-                }),
+                .child(bubble_and_actions)
+                .children(reactions_row),
         )
         .test_support();
     let top = match (m.first, after_divider) {
@@ -1142,15 +1401,24 @@ fn message_row(
         (true, true) => GROUP_GAP_AFTER_DIVIDER,
         (false, _) => LATER_ROW_GAP,
     };
+    let reacted_emojis: Vec<String> = m
+        .reactions
+        .iter()
+        .filter(|r| r.reacted)
+        .map(|r| r.emoji.to_string())
+        .collect();
     div()
         .id(SharedString::from(format!("row-{}", m.key)))
+        .group(SharedString::from(format!("msg-row-{}", m.key)))
         .w_full()
         .pt(u(top))
         .child(div().relative().w_full().px(u(ROW_INSET)).child(message))
         .test_support()
         .context_menu(message_menu(
             m.text.clone(),
-            m.id.filter(|_| m.mine),
+            m.id,
+            m.mine,
+            reacted_emojis,
             cards.on_change.clone(),
         ))
         .into_any_element()
@@ -1169,7 +1437,9 @@ fn message_meta(m: &MessageRow, muted: Hsla) -> gpui_kit::Div {
 /// there is no link item. Edit and Delete are for `mine`, one of this Member's sent Messages.
 fn message_menu(
     text: SharedString,
-    mine: Option<MessageId>,
+    msg_id: Option<MessageId>,
+    mine: bool,
+    reacted: Vec<String>,
     on_change: ChangeMessage,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, window, cx| {
@@ -1188,16 +1458,45 @@ fn message_menu(
                     .on_click(move |_, _, cx| clipboard::copy_text(text.to_string(), cx)),
             );
         }
-        if let Some(id) = mine {
-            for (item, label, change) in [
-                ("menu-edit", copy::EDIT_MESSAGE, MessageChange::Edit),
-                ("menu-delete", copy::DELETE_MESSAGE, MessageChange::Delete),
-            ] {
-                let on_change = on_change.clone();
-                menu = menu.item(
-                    menu_item(item, label)
-                        .on_click(move |_, window, cx| on_change(id, change, window, cx)),
-                );
+        if let Some(id) = msg_id {
+            let on_reply = on_change.clone();
+            menu = menu.item(
+                menu_item("menu-reply", "Reply")
+                    .on_click(move |_, window, cx| on_reply(id, MessageChange::Reply, window, cx)),
+            );
+            let reacted = reacted.clone();
+            let on_react = on_change.clone();
+            menu = menu.submenu("React", window, cx, move |mut sub, window, _| {
+                sub = menu_frame(sub, window);
+                for &(item_id, emoji, checked_label) in QUICK_REACTIONS {
+                    let active = !reacted.iter().any(|e| e == emoji);
+                    let on_react = on_react.clone();
+                    let label = if active { emoji } else { checked_label };
+                    sub = sub.item(menu_item(item_id, label).on_click(move |_, window, cx| {
+                        on_react(
+                            id,
+                            MessageChange::React {
+                                emoji: emoji.to_owned(),
+                                active,
+                            },
+                            window,
+                            cx,
+                        );
+                    }));
+                }
+                sub
+            });
+            if mine {
+                for (item, label, change) in [
+                    ("menu-edit", copy::EDIT_MESSAGE, MessageChange::Edit),
+                    ("menu-delete", copy::DELETE_MESSAGE, MessageChange::Delete),
+                ] {
+                    let on_change = on_change.clone();
+                    menu =
+                        menu.item(menu_item(item, label).on_click(move |_, window, cx| {
+                            on_change(id, change.clone(), window, cx)
+                        }));
+                }
             }
         }
         menu
@@ -1396,6 +1695,8 @@ mod tests {
             created_at,
             edited_at: None,
             rev: None,
+            reply_to: None,
+            reactions: Vec::new(),
         };
         state.chat.insert(id, Arc::new(message));
     }
@@ -1507,6 +1808,7 @@ mod tests {
                 throttled: false,
                 at: at(33),
                 attachments: Vec::new(),
+                reply_to: None,
             });
         });
         let before = reading_y(cx);

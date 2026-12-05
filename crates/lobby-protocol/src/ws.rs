@@ -268,6 +268,18 @@ pub struct MessageSend {
     pub content: String,
     #[serde(default)]
     pub attachment_ids: Vec<BlobId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<MessageId>,
+}
+
+/// `REACTION_SET`: idempotently add (`active: true`) or remove (`active: false`) this Member's
+/// emoji reaction on a Message. Answered with `ACK` after `MESSAGE_UPDATE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionSet {
+    pub message_id: MessageId,
+    pub emoji: String,
+    pub active: bool,
 }
 
 /// `MESSAGE_EDIT`: new content for one of the sender's own Messages; its attachments stay.
@@ -306,6 +318,7 @@ pub enum ClientMsg {
     MessageSend(MessageSend),
     MessageEdit(MessageEdit),
     MessageDelete(MessageDelete),
+    ReactionSet(ReactionSet),
     VoiceJoin(VoiceFlags),
     VoiceLeave,
     VoiceStateSet(VoiceFlags),
@@ -330,6 +343,7 @@ wire_kinds!(ClientMsg {
     MessageSend => "MESSAGE_SEND",
     MessageEdit => "MESSAGE_EDIT",
     MessageDelete => "MESSAGE_DELETE",
+    ReactionSet => "REACTION_SET",
     VoiceJoin => "VOICE_JOIN",
     VoiceLeave => "VOICE_LEAVE",
     VoiceStateSet => "VOICE_STATE_SET",

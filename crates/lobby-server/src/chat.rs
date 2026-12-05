@@ -5,7 +5,7 @@ use axum::{
     extract::{Query, State, rejection::QueryRejection},
 };
 use lobby_protocol::{
-    HeldHistory, MessageChanges, MessageDelete, MessageEdit, MessagePage, MessageSend,
+    HeldHistory, MessageChanges, MessageDelete, MessageEdit, MessagePage, MessageSend, ReactionSet,
     ReadyHistory, Rid, UserId, content, limits,
     routes::{ChangesQuery, HistoryQuery},
 };
@@ -42,6 +42,8 @@ pub enum ChatError {
     RateLimited(Instant),
     #[error("Message is empty")]
     Empty,
+    #[error("Invalid reaction emoji")]
+    InvalidEmoji,
     #[error(transparent)]
     Write(#[from] WriteError),
 }
@@ -76,7 +78,14 @@ pub async fn send(
     }
     content::parse(&content)?;
     app.domain
-        .send_message(user.clone(), conn, nonce.clone(), content, attachments)
+        .send_message(
+            user.clone(),
+            conn,
+            nonce.clone(),
+            content,
+            attachments,
+            cmd.reply_to,
+        )
         .await?;
     Ok(())
 }
@@ -132,6 +141,25 @@ pub async fn edit(app: &App, user: &UserId, cmd: MessageEdit) -> Result<(), Chat
 pub async fn delete(app: &App, user: &UserId, cmd: MessageDelete) -> Result<(), ChatError> {
     app.domain
         .delete_message(user.clone(), cmd.message_id)
+        .await?;
+    Ok(())
+}
+
+pub async fn react(app: &App, user: &UserId, cmd: ReactionSet) -> Result<(), ChatError> {
+    let emoji = cmd.emoji.trim();
+    if emoji.is_empty()
+        || emoji.len() > limits::REACTION_EMOJI_MAX_BYTES
+        || emoji.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(ChatError::InvalidEmoji);
+    }
+    if app.limits.enabled() {
+        app.lobby
+            .try_send_slot(user, Instant::now())
+            .map_err(ChatError::RateLimited)?;
+    }
+    app.domain
+        .set_reaction(user.clone(), cmd.message_id, emoji.to_owned(), cmd.active)
         .await?;
     Ok(())
 }

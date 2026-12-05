@@ -361,6 +361,8 @@ fn message(seq: i64, author: &Profile) -> Message {
         created_at: UnixMs(seq),
         edited_at: None,
         rev: None,
+        reply_to: None,
+        reactions: Vec::new(),
     }
 }
 

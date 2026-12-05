@@ -10,8 +10,8 @@ use std::{
 
 use lobby_protocol::{
     AccessRequest, AccessRequestId, DrawingEpoch, Email, HeldHistory, LobbyInfo, Member, Message,
-    MessageChanges, MessageId, MessagePage, Presence, ReadyHistory, ScreenShare, ServerMsg,
-    ShareId, UnixMs, UserId, Username, VoiceSessionId, VoiceState,
+    MessageChanges, MessageId, MessagePage, Presence, Reaction, ReadyHistory, ReplyRef,
+    ScreenShare, ServerMsg, ShareId, UnixMs, UserId, Username, VoiceSessionId, VoiceState,
 };
 
 use crate::{
@@ -85,6 +85,7 @@ pub struct PendingMessage {
     /// What goes with it: the Ready drafts taken at Send. The row shows them from the
     /// first frame, so the confirmed Message replaces it at the same height.
     pub attachments: Vec<DraftAttachment>,
+    pub reply_to: Option<ReplyRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,6 +307,7 @@ enum Change {
         rev: u64,
         content: String,
         at: Option<UnixMs>,
+        reactions: Vec<Reaction>,
     },
     Removed,
 }
@@ -807,11 +809,24 @@ impl LobbyState {
             m.author.username = member.username.to_string();
             m.author.avatar = member.avatar.clone();
         }
+        if let Some(reply) = m.reply_to.as_mut()
+            && let Some(author) = reply.author.as_mut()
+            && let Some(member) = self.members.get(&author.id)
+        {
+            author.username = member.username.to_string();
+            author.avatar = member.avatar.clone();
+        }
         match self.changes.newest.get(&m.id) {
             Some(Change::Removed) => return,
-            Some(Change::Edited { rev, content, at }) if Some(*rev) > m.rev => {
+            Some(Change::Edited {
+                rev,
+                content,
+                at,
+                reactions,
+            }) if Some(*rev) > m.rev => {
                 m.content.clone_from(content);
                 m.edited_at = *at;
+                m.reactions.clone_from(reactions);
                 m.rev = Some(*rev);
             }
             _ => {
@@ -820,6 +835,7 @@ impl LobbyState {
                         rev,
                         content: m.content.clone(),
                         at: m.edited_at,
+                        reactions: m.reactions.clone(),
                     };
                     self.changes.newest.insert(m.id, edit);
                 }
@@ -849,6 +865,26 @@ impl LobbyState {
         if self.chat.contains_key(&id) {
             self.chat.remove(&id);
             self.chat_changes += 1;
+        }
+        let affected: Vec<MessageId> = self
+            .chat
+            .iter()
+            .filter_map(|(&mid, m)| {
+                m.reply_to
+                    .as_ref()
+                    .is_some_and(|r| r.id == id && !r.deleted)
+                    .then_some(mid)
+            })
+            .collect();
+        for mid in affected {
+            if let Some(m) = self.chat.get_mut(&mid)
+                && let Some(reply) = Arc::make_mut(m).reply_to.as_mut()
+            {
+                reply.author = None;
+                reply.content = None;
+                reply.deleted = true;
+                self.chat_changes += 1;
+            }
         }
     }
 
@@ -912,6 +948,8 @@ mod tests {
             created_at: UnixMs(id),
             edited_at: None,
             rev: None,
+            reply_to: None,
+            reactions: Vec::new(),
         }
     }
 

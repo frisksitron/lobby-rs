@@ -60,6 +60,7 @@ mod extra {
             PhoneOff,
             Plug,
             RefreshCw,
+            Reply,
             RotateCcw,
             RotateCw,
             ScreenShare,
@@ -171,6 +172,7 @@ mod tests {
             "icons/panel-left-close.svg",
             "icons/volume-2.svg",
             "icons/volume-x.svg",
+            "icons/reply.svg",
         ] {
             let svg = LobbyAssets.load(path).unwrap().expect(path);
             // Some SVGs start with an XML prolog.
