@@ -17,6 +17,9 @@ use super::{
 /// A Viewer still waiting for a keyframe this long after the request asks again (the request or
 /// the keyframe's packets were lost).
 pub const KEYFRAME_RETRY: Duration = Duration::from_secs(1);
+/// Coalesce concurrent PLI bursts from simultaneous Viewers so the Sharer does not flood the
+/// pacer with back-to-back keyframes.
+const KEYFRAME_COALESCE: Duration = Duration::from_millis(250);
 /// A Viewer's video that has waited this long in str0m's pacer, beyond what the line's last
 /// keyframe takes at the rate the share needs, is more than the downlink carries. str0m sends a
 /// queue whose packets wait 2 s on average in one burst: a 1 Mbps Viewer was sent 80-230 KB in
@@ -61,25 +64,22 @@ impl Sfu {
                 kind: SfuEventKind::Speaking(speaking),
             });
         }
-        let source = from.user.clone();
-        let mut forwarded = 0;
-        for (j, to) in self.peers.iter_mut().enumerate() {
-            if j == src || to.closing {
-                continue;
-            }
-            let Some(mid) = to
-                .downlinks
-                .iter()
-                .find(|d| d.source.committed() == Some(&source))
-                .map(|d| d.mid)
-            else {
-                continue;
-            };
-            if write_at(&mut to.rtc, mid, data, data.time) {
-                to.audio_out.sent(data.data.len());
-                forwarded += 1;
+        let mut forwarded = 0u64;
+        let routes = std::mem::take(&mut self.voice_routes);
+        if let Some(targets) = routes.get(src) {
+            for &(dst, mid) in targets {
+                let to = &mut self.peers[dst];
+                if to.closing {
+                    continue;
+                }
+                if write_at(&mut to.rtc, mid, data, data.time) {
+                    to.audio_out.sent(data.data.len());
+                    self.mark_dirty(dst);
+                    forwarded += 1;
+                }
             }
         }
+        self.voice_routes = routes;
         self.peers[src].forwarded += forwarded;
     }
 
@@ -115,52 +115,58 @@ impl Sfu {
         self.peers[src].video_received += 1;
         let mut forwarded = 0;
         let mut asked = false;
-        for (j, to) in self.peers.iter_mut().enumerate() {
-            if j == src || to.closing {
-                continue;
-            }
-            let Some(line) = to.line_of(&source) else {
-                continue;
-            };
-            let w = &mut to.watch[line];
-            if gap {
-                w.lost();
-                asked = true;
-            } else if first && !keyframe && w.shows != Shows::Live {
-                debug!(viewer = %to.user, sharer = %source, "keyframe asked again: the share arrived");
-                w.asked_at = Some(now);
-                asked = true;
-            }
-            let was_first = w.shows == Shows::NotYet;
-            if !w.admits(keyframe) {
-                continue;
-            }
-            let mid = w.mid;
-            let time = MediaTime::new(
-                w.timeline.map(data.time.numer(), now),
-                data.time.frequency(),
-            );
-            if behind(to, line, now) {
-                if to.watch[line].fall_behind_newly() {
-                    restart_estimate(to);
+        let routes = std::mem::take(&mut self.video_routes);
+        if let Some(targets) = routes.get(src) {
+            for &(dst, line) in targets {
+                let to = &mut self.peers[dst];
+                if to.closing || line >= to.watch.len() {
+                    continue;
                 }
-                continue;
-            }
-            if !write_at(&mut to.rtc, mid, data, time) {
-                to.watch[line].lost();
-                debug!(viewer = %to.user, sharer = %source, "frame rejected: the viewer waits for a keyframe");
-                asked = true;
-                continue;
-            }
-            forwarded += 1;
-            if keyframe {
-                to.watch[line].keyframe_sent(data.data.len());
-                if was_first {
-                    debug!(viewer = %to.user, sharer = %source, "first keyframe forwarded to a viewer");
-                    to.shown(line);
+                let w = &mut to.watch[line];
+                if gap {
+                    w.lost();
+                    asked = true;
+                } else if first && !keyframe && w.shows != Shows::Live {
+                    debug!(viewer = %to.user, sharer = %source, "keyframe asked again: the share arrived");
+                    w.asked_at = Some(now);
+                    asked = true;
                 }
+                let was_first = w.shows == Shows::NotYet;
+                if !w.admits(keyframe) {
+                    continue;
+                }
+                let mid = w.mid;
+                let time = MediaTime::new(
+                    w.timeline.map(data.time.numer(), now),
+                    data.time.frequency(),
+                );
+                if behind(to, line, now) {
+                    if to.watch[line].fall_behind_newly() {
+                        restart_estimate(to);
+                        self.mark_dirty(dst);
+                    }
+                    continue;
+                }
+                if !write_at(&mut to.rtc, mid, data, time) {
+                    to.watch[line].lost();
+                    debug!(viewer = %to.user, sharer = %source, "frame rejected: the viewer waits for a keyframe");
+                    asked = true;
+                    continue;
+                }
+                forwarded += 1;
+                if keyframe {
+                    to.watch[line].keyframe_sent(data.data.len());
+                    if was_first {
+                        debug!(viewer = %to.user, sharer = %source, "first keyframe forwarded to a viewer");
+                        to.shown(line);
+                        self.routes_dirty = true;
+                        self.topology_dirty = true;
+                    }
+                }
+                self.mark_dirty(dst);
             }
         }
+        self.video_routes = routes;
         if gap && asked {
             debug!(sharer = %source, "gap in a share uplink");
         }
@@ -170,16 +176,15 @@ impl Sfu {
         self.peers[src].video_forwarded += forwarded;
     }
 
-    /// Every request goes to the Sharer at once. The Sharer's encoder decides how often a
-    /// keyframe is made, and serves the requests that come sooner with its next one.
-    pub(super) fn ask_keyframes(&mut self) {
-        let asks = &self.sharers_asked_for_keyframes;
-        for p in &mut self.peers {
-            if !p.closing && p.sharing() && asks.contains(&p.user) {
-                request_keyframe(p);
+    /// Requests a keyframe from each named Sharer, coalescing concurrent Viewer PLI bursts.
+    pub(super) fn ask_keyframes(&mut self, now: Instant) {
+        let asks = std::mem::take(&mut self.sharers_asked_for_keyframes);
+        for i in 0..self.peers.len() {
+            let p = &mut self.peers[i];
+            if !p.closing && p.sharing() && asks.contains(&p.user) && request_keyframe(p, now) {
+                self.mark_dirty(i);
             }
         }
-        self.sharers_asked_for_keyframes.clear();
     }
 
     pub(super) fn report_dropped(&mut self) {
@@ -225,23 +230,31 @@ impl Sfu {
                 }
             }
         }
-        self.ask_keyframes();
+        self.ask_keyframes(now);
     }
 
     pub(super) fn set_desired_bitrates(&mut self, now: Instant) {
+        self.bitrates_dirty = false;
+        let share_bps_by_user: std::collections::HashMap<&lobby_protocol::UserId, u64> = self
+            .peers
+            .iter()
+            .filter(|p| !p.closing)
+            .filter_map(|p| Some((&p.user, u64::from(p.share_wanted?.bps()))))
+            .collect();
         let watched: Vec<u64> = self
             .peers
             .iter()
             .map(|p| {
-                let watched = p.watch_wanted.as_ref().filter(|_| !p.closing);
-                let bps = watched.and_then(|sharer| {
-                    let s = self.peers.iter().find(|s| &s.user == sharer)?;
-                    s.share_wanted?.bps()
-                });
-                bps.map_or(0, u64::from)
+                p.watch_wanted
+                    .as_ref()
+                    .filter(|_| !p.closing)
+                    .and_then(|sharer| share_bps_by_user.get(sharer).copied())
+                    .unwrap_or(0)
             })
             .collect();
-        for (p, share_bps) in self.peers.iter_mut().zip(watched) {
+        for i in 0..self.peers.len() {
+            let share_bps = watched[i];
+            let p = &mut self.peers[i];
             p.audio_out.roll(now);
             let need = match share_bps {
                 0 => 0,
@@ -252,28 +265,42 @@ impl Sfu {
                     .bwe()
                     .set_bitrate(Bitrate::ZERO, Bitrate::bps(desired_bps(need)));
                 p.need_bps = need;
+                self.mark_dirty(i);
             }
         }
     }
 }
 
-fn request_keyframe(p: &mut Peer) {
-    let Some(share) = p.share.as_ref() else {
-        return;
+fn request_keyframe(p: &mut Peer, now: Instant) -> bool {
+    let Some(share) = p.share.as_mut() else {
+        return false;
     };
+    if share.video_seen
+        && share
+            .last_keyframe_req
+            .is_some_and(|t| now.saturating_duration_since(t) < KEYFRAME_COALESCE)
+    {
+        return false;
+    }
+    let mid = share.mid;
     let asked = p
         .rtc
-        .writer(share.mid)
+        .writer(mid)
         .map(|mut w| w.request_keyframe(None, KeyframeRequestKind::Pli));
     match asked {
         Some(Ok(())) => {
+            if let Some(share) = p.share.as_mut() {
+                share.last_keyframe_req = Some(now);
+            }
             p.keyframe_requests += 1;
             debug!(sharer = %p.user, "keyframe requested");
+            true
         }
         Some(Err(e)) => {
             debug!(sharer = %p.user, error = %e, "keyframe request not possible yet");
+            false
         }
-        None => {}
+        None => false,
     }
 }
 

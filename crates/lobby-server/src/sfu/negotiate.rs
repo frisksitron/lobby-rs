@@ -88,12 +88,12 @@ impl Sfu {
                     .iter()
                     .any(|d| d.source.assigned() == Some(&user))
         });
-        for old in self
-            .peers
-            .iter_mut()
-            .filter(|p| p.user == user && !p.closing)
-        {
-            old.close();
+        for i in 0..self.peers.len() {
+            if self.peers[i].user == user && !self.peers[i].closing {
+                self.peers[i].close();
+                self.mark_dirty(i);
+                self.has_dead_or_closing = true;
+            }
         }
         let others: Vec<UserId> = self
             .peers
@@ -182,7 +182,14 @@ impl Sfu {
                 tracks: peer.tracks(),
             },
         });
+        let idx = self.peers.len();
         self.peers.push(peer);
+        self.probe.live.store(self.peers.len(), Ordering::Relaxed);
+        self.dirty.push(false);
+        self.mark_dirty(idx);
+        self.topology_dirty = true;
+        self.routes_dirty = true;
+        self.bitrates_dirty = true;
     }
 
     pub(super) fn answer(
@@ -193,14 +200,17 @@ impl Sfu {
         sdp: Sdp,
         rid: Option<Rid>,
     ) {
-        let Some(p) = self
+        let Some(idx) = self
             .peers
-            .iter_mut()
-            .find(|p| p.user == user && p.vsid == vsid && !p.closing)
+            .iter()
+            .position(|p| p.user == user && p.vsid == vsid && !p.closing)
         else {
             debug!(%user, vsid = vsid.get(), "answer for no live peer");
             return;
         };
+        let p = &mut self.peers[idx];
+        let mut applied_ok = false;
+        let mut failed_fatal = false;
         let kind = match p.pending.take() {
             None => {
                 warn!(%user, rev, "answer without an outstanding offer");
@@ -218,6 +228,7 @@ impl Sfu {
                     .and_then(|answer| p.rtc.sdp_api().accept_answer(pending, answer));
                 match applied {
                     Ok(()) => {
+                        applied_ok = true;
                         p.answered = true;
                         p.restart.answered();
                         for d in &mut p.downlinks {
@@ -240,6 +251,7 @@ impl Sfu {
                     Err(e) => {
                         // The `Rtc` may be half-changed now; the session cannot continue.
                         warn!(%user, rev, error = %e, "answer rejected");
+                        failed_fatal = true;
                         p.closing = true;
                         p.rtc.disconnect();
                         SfuEventKind::NegotiationFailed { rid, fatal: true }
@@ -247,10 +259,22 @@ impl Sfu {
                 }
             }
         };
+        self.mark_dirty(idx);
+        if applied_ok {
+            self.topology_dirty = true;
+            self.routes_dirty = true;
+            self.bitrates_dirty = true;
+        } else if failed_fatal {
+            self.has_dead_or_closing = true;
+            self.topology_dirty = true;
+            self.routes_dirty = true;
+            self.bitrates_dirty = true;
+        }
         self.events.push(SfuEvent { user, vsid, kind });
     }
 
     pub(super) fn renegotiate(&mut self) {
+        self.topology_dirty = false;
         // A Member still connecting is offered too, so the others have answered by the time
         // their audio comes.
         let live: Vec<UserId> = self
@@ -265,7 +289,8 @@ impl Sfu {
             .filter(|p| p.connected && !p.closing && p.sharing())
             .map(|p| p.user.clone())
             .collect();
-        for p in &mut self.peers {
+        for idx in 0..self.peers.len() {
+            let p = &mut self.peers[idx];
             if !p.connected || p.closing || p.pending.is_some() || !p.answered {
                 continue;
             }
@@ -382,6 +407,7 @@ impl Sfu {
                     tracks: p.tracks(),
                 },
             });
+            self.mark_dirty(idx);
         }
     }
 }

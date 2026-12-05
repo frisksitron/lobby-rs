@@ -71,9 +71,11 @@ pub(super) struct ShareWanted {
 }
 
 impl ShareWanted {
-    pub(super) fn bps(&self) -> Option<u32> {
-        let s = self.source?;
-        Some(self.quality.bps_from((s.width.get(), s.height.get())))
+    pub(super) fn bps(&self) -> u32 {
+        match self.source {
+            Some(s) => self.quality.bps_from((s.width.get(), s.height.get())),
+            None => self.quality.bps(),
+        }
     }
 }
 
@@ -83,6 +85,7 @@ impl ShareWanted {
 pub(super) struct ShareUplink {
     pub(super) mid: Mid,
     pub(super) video_seen: bool,
+    pub(super) last_keyframe_req: Option<Instant>,
 }
 
 impl ShareUplink {
@@ -90,6 +93,7 @@ impl ShareUplink {
         Self {
             mid,
             video_seen: false,
+            last_keyframe_req: None,
         }
     }
 }
@@ -317,10 +321,6 @@ impl Peer {
                 w.shows = Shows::Stopped;
             }
         }
-    }
-
-    pub(super) fn line_of(&self, source: &UserId) -> Option<usize> {
-        (0..self.watch.len()).find(|&i| self.forwards(i) == Some(source))
     }
 
     pub(super) fn watched(&self) -> Vec<&UserId> {
