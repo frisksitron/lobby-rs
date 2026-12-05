@@ -50,7 +50,9 @@ use super::{
 use super::{
     capture::CaptureSetup,
     rtc::KeyframeRequests,
+    screen::SourceId,
     share::{ENCODED_QUEUE, ShareHandle, ShareLink},
+    share_audio::{SHARE_AUDIO_QUEUE, ShareAudioHandle},
 };
 use crate::{ClientTask, Volume};
 
@@ -78,6 +80,10 @@ pub(crate) struct VoiceHandle {
     capture: CaptureSetup,
     #[cfg(windows)]
     share: Option<ShareHandle>,
+    #[cfg(windows)]
+    share_audio: Option<ShareAudioHandle>,
+    #[cfg(windows)]
+    share_source: Option<SourceId>,
     watch: Option<WatchHandle>,
     stopped: Vec<JoinHandle<()>>,
     _network: Option<crate::netwatch::NetworkWatch>,
@@ -144,6 +150,10 @@ impl VoiceHandle {
             },
             #[cfg(windows)]
             share: None,
+            #[cfg(windows)]
+            share_audio: None,
+            #[cfg(windows)]
+            share_source: None,
             watch: None,
             stopped: Vec::new(),
             _network: media
@@ -222,6 +232,10 @@ impl VoiceHandle {
         let _ = self.offers.try_send(RtcCmd::Volume { user, volume });
     }
 
+    pub fn set_share_volume(&self, volume: Volume) {
+        self.gains.set_share(volume.gain());
+    }
+
     /// The microphone or the speakers move to `choice` now, mid-call.
     pub fn choose_device(&self, kind: DeviceKind, choice: DeviceChoice) {
         if let Some(devices) = &self.devices {
@@ -234,6 +248,7 @@ impl VoiceHandle {
         &mut self,
         source: ScreenSource,
         quality: Quality,
+        audio: bool,
         share: ShareOpId,
         own: Arc<OwnShareFeed>,
     ) -> Result<(), MediaError> {
@@ -244,6 +259,7 @@ impl VoiceHandle {
             frames: frames_rx,
             keyframes: keyframes.clone(),
         })?;
+        let source_id = source.id.clone();
         let link = ShareLink {
             frames: frames_tx,
             keyframes,
@@ -253,6 +269,10 @@ impl VoiceHandle {
         };
         let share = ShareHandle::start(source, link, self.events.clone(), share)?;
         self.share = Some(share);
+        self.share_source = Some(source_id);
+        if audio {
+            self.start_share_audio();
+        }
         Ok(())
     }
 
@@ -261,17 +281,68 @@ impl VoiceHandle {
         &mut self,
         _: ScreenSource,
         _: Quality,
+        _: bool,
         _: ShareOpId,
         _: Arc<OwnShareFeed>,
     ) -> Result<(), MediaError> {
         Err(MediaError::ShareUnsupported)
     }
 
+    pub fn set_share_audio(&mut self, audio: bool) {
+        #[cfg(windows)]
+        {
+            if audio {
+                if self.share_audio.is_none() && self.share.is_some() {
+                    self.start_share_audio();
+                }
+            } else {
+                self.stop_share_audio();
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = audio;
+    }
+
+    #[cfg(windows)]
+    fn start_share_audio(&mut self) {
+        let Some(source_id) = self.share_source.clone() else {
+            return;
+        };
+        let (tx, rx) = rtrb::RingBuffer::new(SHARE_AUDIO_QUEUE);
+        let ready = Arc::new(Notify::new());
+        match ShareAudioHandle::start(source_id, tx, ready.clone()) {
+            Ok(handle) => {
+                if self
+                    .offers
+                    .try_send(RtcCmd::ShareAudio { frames: rx, ready })
+                    .is_ok()
+                {
+                    self.share_audio = Some(handle);
+                } else {
+                    self.keep_stopped(handle.stop());
+                }
+            }
+            Err(e) => warn!(error = %e, "screen share audio did not start"),
+        }
+    }
+
+    #[cfg(windows)]
+    fn stop_share_audio(&mut self) {
+        if let Some(audio) = self.share_audio.take() {
+            let _ = self.offers.try_send(RtcCmd::StopShareAudio);
+            self.keep_stopped(audio.stop());
+        }
+    }
+
     pub fn stop_share(&mut self) {
         #[cfg(windows)]
-        if let Some(share) = self.share.take() {
-            let _ = self.offers.try_send(RtcCmd::StopShare);
-            self.keep_stopped(share.stop());
+        {
+            self.stop_share_audio();
+            self.share_source = None;
+            if let Some(share) = self.share.take() {
+                let _ = self.offers.try_send(RtcCmd::StopShare);
+                self.keep_stopped(share.stop());
+            }
         }
     }
 
@@ -346,8 +417,13 @@ impl VoiceHandle {
     fn all_threads(&mut self) -> Vec<JoinHandle<()>> {
         let mut threads: Vec<JoinHandle<()>> = Vec::new();
         #[cfg(windows)]
-        if let Some(share) = self.share.take() {
-            threads.push(share.stop());
+        {
+            if let Some(audio) = self.share_audio.take() {
+                threads.push(audio.stop());
+            }
+            if let Some(share) = self.share.take() {
+                threads.push(share.stop());
+            }
         }
         if let Some(watch) = self.watch.take() {
             threads.push(watch.stop());

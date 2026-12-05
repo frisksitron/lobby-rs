@@ -30,13 +30,33 @@ pub(crate) fn add_gain(acc: &mut [f32], src: &[f32], from: f32, to: f32) {
     }
 }
 
-/// `buf *= gain`, ramped like [`add_gain`].
-pub(crate) fn scale(buf: &mut [f32], from: f32, to: f32) {
+/// `acc += src * gain` for interleaved stereo `[L, R, ...]`, ramped by frame index.
+pub(crate) fn add_gain_stereo(acc: &mut [f32], src: &[f32], from: f32, to: f32) {
+    if from == to {
+        for (a, s) in acc.iter_mut().zip(src) {
+            *a += *s * to;
+        }
+        return;
+    }
+    let (acc_pairs, _) = acc.as_chunks_mut::<2>();
+    let (src_pairs, _) = src.as_chunks::<2>();
+    for (frame, (a, s)) in acc_pairs.iter_mut().zip(src_pairs).enumerate() {
+        let g = gain_at(from, to, frame);
+        a[0] += s[0] * g;
+        a[1] += s[1] * g;
+    }
+}
+
+/// `buf *= gain` for interleaved stereo `[L, R, ...]`, ramped by frame index.
+pub(crate) fn scale_stereo(buf: &mut [f32], from: f32, to: f32) {
     if from == 1.0 && to == 1.0 {
         return;
     }
-    for (i, s) in buf.iter_mut().enumerate() {
-        *s *= gain_at(from, to, i);
+    let (pairs, _) = buf.as_chunks_mut::<2>();
+    for (frame, lr) in pairs.iter_mut().enumerate() {
+        let g = gain_at(from, to, frame);
+        lr[0] *= g;
+        lr[1] *= g;
     }
 }
 

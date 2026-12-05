@@ -79,6 +79,8 @@ mod extra {
             UserPlus,
             UserX,
             Users,
+            Volume2,
+            VolumeX,
             Wifi,
             WifiOff,
             X
@@ -167,6 +169,8 @@ mod tests {
             "icons/user-pen.svg",
             "icons/panel-left-open.svg",
             "icons/panel-left-close.svg",
+            "icons/volume-2.svg",
+            "icons/volume-x.svg",
         ] {
             let svg = LobbyAssets.load(path).unwrap().expect(path);
             // Some SVGs start with an XML prolog.

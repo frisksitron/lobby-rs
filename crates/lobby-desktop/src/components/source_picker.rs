@@ -56,7 +56,7 @@ impl PickerModel {
     }
 }
 
-pub type PickHandler = Rc<dyn Fn(&ScreenSource, Quality, &mut Window, &mut App)>;
+pub type PickHandler = Rc<dyn Fn(&ScreenSource, Quality, bool, &mut Window, &mut App)>;
 
 type Pick = Rc<dyn Fn(&ScreenSource, &mut Window, &mut App)>;
 
@@ -109,6 +109,7 @@ impl SearchableListItem for QualityLine {
 pub struct PickerView {
     pub model: PickerModel,
     quality: Entity<SelectState<Qualities>>,
+    audio: bool,
     on_pick: PickHandler,
     focus: Vec<FocusHandle>,
     thumbs: HashMap<SourceId, Arc<RenderImage>>,
@@ -119,6 +120,7 @@ impl PickerView {
     pub fn new(
         on_pick: PickHandler,
         quality: Quality,
+        audio: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -133,6 +135,7 @@ impl PickerView {
         Self {
             model: PickerModel::Loading,
             quality: select,
+            audio,
             on_pick,
             focus: Vec::new(),
             thumbs: HashMap::new(),
@@ -482,9 +485,10 @@ impl Render for PickerView {
         let list_max = (viewport_h - LIST_CHROME).clamp(120., 440.);
         let handler = self.on_pick.clone();
         let quality = self.quality.clone();
+        let audio = self.audio;
         let pick: Pick = Rc::new(move |source, window, cx| {
             if let Some(quality) = quality.read(cx).selected_value().copied() {
-                handler(source, quality, window, cx);
+                handler(source, quality, audio, window, cx);
             }
         });
         let theme = cx.theme();
@@ -557,7 +561,7 @@ impl Render for PickerView {
                 }
             }
         }
-        let show_hint = viewport_w >= 500.;
+        let show_hint = viewport_w >= 540.;
         div()
             .id("source-picker")
             .flex()
@@ -630,24 +634,62 @@ impl Render for PickerView {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_4()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(muted)
-                                    .child("Quality"),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(muted)
+                                            .child("Quality"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("share-quality")
+                                            .w(u(QUALITY_W))
+                                            .flex_shrink_0()
+                                            .child(
+                                                page_select(&self.quality, "Quality", cx)
+                                                    .menu_width(u(QUALITY_MENU_W)),
+                                            )
+                                            .test_support(),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .id("share-quality")
-                                    .w(u(QUALITY_W))
-                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
                                     .child(
-                                        page_select(&self.quality, "Quality", cx)
-                                            .menu_width(u(QUALITY_MENU_W)),
+                                        div()
+                                            .id("share-audio-label")
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(muted)
+                                            .child("Audio")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.audio = !this.audio;
+                                                cx.notify();
+                                            })),
                                     )
-                                    .test_support(),
+                                    .child({
+                                        let picker = cx.weak_entity();
+                                        ui::Switch::new("share-audio-switch")
+                                            .small()
+                                            .checked(self.audio)
+                                            .accessibility_label("Share audio")
+                                            .on_change(move |on, _, cx| {
+                                                let _ = picker.update(cx, |this, cx| {
+                                                    this.audio = on;
+                                                    cx.notify();
+                                                });
+                                            })
+                                    }),
                             ),
                     )
                     .when(show_hint, |d| {

@@ -36,7 +36,9 @@ const REORDER_AUDIO_PACKETS: usize = 1;
 const REORDER_AUDIO_TIMEOUT: Duration = Duration::from_millis(40);
 const VOICE_TRACK: &str = "voice-audio";
 const SHARE_TRACK: &str = "screen-video";
+const SHARE_AUDIO_TRACK: &str = "screen-audio";
 const WATCH_TRACK: &str = "watch-video";
+const WATCH_AUDIO_TRACK: &str = "watch-audio";
 /// H.264 constrained baseline, packetization-mode 1.
 pub(crate) const H264_PT: u8 = 108;
 pub(super) const H264_RTX_PT: u8 = 109;
@@ -169,6 +171,8 @@ impl Sfu {
             over_budget_dropped: 0,
             video_received: 0,
             video_forwarded: 0,
+            share_audio_received: 0,
+            share_audio_forwarded: 0,
             keyframe_requests: 0,
         };
         info!(%user, vsid = vsid.get(), "peer joined");
@@ -341,7 +345,14 @@ impl Sfu {
                     Some(SHARE_TRACK.into()),
                     None,
                 );
-                p.share = Some(ShareUplink::new(mid));
+                let audio_mid = api.add_media(
+                    MediaKind::Audio,
+                    Direction::RecvOnly,
+                    Some(p.user.to_string()),
+                    Some(SHARE_AUDIO_TRACK.into()),
+                    None,
+                );
+                p.share = Some(ShareUplink::new(mid, audio_mid));
             }
             // With no share asked for, or its Sharer gone, the lines stay: a pause keeps the
             // m-line, since inactive it would drop what is queued or on its way and the Viewer
@@ -357,6 +368,7 @@ impl Sfu {
                 for w in &mut p.watch {
                     if w.source.assigned().is_some_and(|s| s != target) && !w.shows.on_screen() {
                         api.set_direction(w.mid, Direction::Inactive);
+                        api.set_direction(w.audio_mid, Direction::Inactive);
                         w.source.deactivate();
                     }
                 }
@@ -368,6 +380,7 @@ impl Sfu {
                     match reuse {
                         Some(i) => {
                             api.set_direction(p.watch[i].mid, Direction::SendOnly);
+                            api.set_direction(p.watch[i].audio_mid, Direction::SendOnly);
                             p.watch[i].repoint(target.clone());
                         }
                         None if p.watch.len() < WATCH_LINES => {
@@ -378,7 +391,15 @@ impl Sfu {
                                 Some(WATCH_TRACK.into()),
                                 None,
                             );
-                            p.watch.push(WatchDownlink::new(mid, target.clone()));
+                            let audio_mid = api.add_media(
+                                MediaKind::Audio,
+                                Direction::SendOnly,
+                                Some(target.to_string()),
+                                Some(WATCH_AUDIO_TRACK.into()),
+                                None,
+                            );
+                            p.watch
+                                .push(WatchDownlink::new(mid, audio_mid, target.clone()));
                         }
                         None => {}
                     }

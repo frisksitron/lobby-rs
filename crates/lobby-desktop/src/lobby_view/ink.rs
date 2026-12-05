@@ -10,7 +10,7 @@ use lobby_protocol::ScreenShare;
 use super::{LobbyView, forward, overlay::Blocked, share::Shown};
 use crate::{
     components::{
-        Callback, ToolbarState, Whose,
+        Callback, ToolbarState, WatchAudioControl, Whose,
         ink::{InkLayer, PenInput, ink_authors},
     },
     host::OverlayTarget,
@@ -153,15 +153,25 @@ impl LobbyView {
         shown: &Shown,
         cx: &Context<Self>,
     ) -> (ToolbarState, Callback<()>) {
-        let drawing = self.session.read(cx).state().is_some_and(|state| {
-            shown
-                .whose(state)
-                .and_then(|whose| share_of(state, &whose))
-                .is_some_and(|share| state.may_draw(share.share_id))
-        });
+        let session = self.session.read(cx);
+        let state = session.state();
+        let active_share = state.and_then(|s| share_of(s, &shown.whose(s)?));
+        let drawing = state
+            .zip(active_share)
+            .is_some_and(|(s, share)| s.may_draw(share.share_id));
         if !shown.own {
+            let has_audio = active_share.is_some_and(|share| share.audio);
+            let muted = self.lobbies.read(cx).settings().share_volume.percent() == 0;
+            let audio = has_audio.then(|| WatchAudioControl {
+                muted,
+                slider: self.share_volume.clone(),
+                on_mute: forward(cx, |v: &mut Self, (), window, cx| {
+                    v.toggle_watch_audio_mute(window, cx)
+                }),
+            });
             let state = ToolbarState::Friend {
                 pen: drawing.then_some(shown.pen),
+                audio,
             };
             return (
                 state,
@@ -170,11 +180,16 @@ impl LobbyView {
                 }),
             );
         }
+        let share_audio = state.is_some_and(|s| s.share.sharing_audio);
         let state = ToolbarState::Mine {
             others_draw: drawing,
             blocked: self.drawing_blocked().map(|blocked| match blocked {
                 Blocked::Opening => PEN_OPENING,
                 Blocked::Unavailable => PEN_UNAVAILABLE,
+            }),
+            audio: share_audio,
+            on_audio: forward(cx, |v: &mut Self, on: bool, _, cx| {
+                v.set_share_audio(on, cx)
             }),
         };
         let toggle = forward(cx, move |v: &mut Self, (), window, cx| {

@@ -37,6 +37,8 @@ mod rtc;
 mod screen;
 #[cfg(windows)]
 mod share;
+#[cfg(windows)]
+mod share_audio;
 pub mod sounds;
 mod thumbs;
 mod vad;

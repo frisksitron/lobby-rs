@@ -52,6 +52,8 @@ use voice::VoiceRoutes;
 
 pub(crate) use video::{EncodedVideo, KeyframeRequests};
 
+#[cfg(windows)]
+use super::share_audio::EncodedShareAudio;
 use super::{
     MediaError, PathState, StunTimings, VoiceEvent, VoiceEvents, VoiceStats,
     opus_codec::MAX_PACKET, playout::PlayoutFeed, watch::WatchInput,
@@ -87,6 +89,13 @@ pub(crate) enum RtcCmd {
         expect(dead_code, reason = "only Windows starts a share")
     )]
     StopShare,
+    #[cfg(windows)]
+    ShareAudio {
+        frames: rtrb::Consumer<EncodedShareAudio>,
+        ready: Arc<Notify>,
+    },
+    #[cfg(windows)]
+    StopShareAudio,
     Watch(WatchInput),
     Unwatch,
     /// How loud `user` plays from now on, wherever it is bound and whenever it next binds.
@@ -264,6 +273,16 @@ impl RtcTask {
                     None => std::future::pending().await,
                 }
             };
+            #[cfg(windows)]
+            let share_audio_notify = self.voice.share_audio_ready();
+            let share_audio = async {
+                #[cfg(windows)]
+                if let Some(ready) = &share_audio_notify {
+                    ready.notified().await;
+                    return;
+                }
+                std::future::pending::<()>().await;
+            };
             let step = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => break None,
@@ -271,6 +290,14 @@ impl RtcTask {
                 () = self.voice.frames_ready.notified() => {
                     let rtc = connected_rtc(&mut self.transport, self.connected);
                     self.voice.send_frames(rtc);
+                    Ok(())
+                }
+                () = share_audio => {
+                    #[cfg(windows)]
+                    {
+                        let rtc = connected_rtc(&mut self.transport, self.connected);
+                        self.voice.send_share_frames(rtc);
+                    }
                     Ok(())
                 }
                 frame = video => {
@@ -535,13 +562,24 @@ impl RtcTask {
             }
             RtcCmd::StopShare => {
                 self.video.sharing = None;
+                #[cfg(windows)]
+                self.voice.stop_share_audio();
                 self.desire_bitrate();
+            }
+            #[cfg(windows)]
+            RtcCmd::ShareAudio { frames, ready } => {
+                self.voice.set_share_audio(frames, ready);
+            }
+            #[cfg(windows)]
+            RtcCmd::StopShareAudio => {
+                self.voice.stop_share_audio();
             }
             RtcCmd::Watch(input) => {
                 self.video.watch(input);
             }
             RtcCmd::Unwatch => {
                 self.video.unwatch();
+                self.voice.unwatch_audio();
             }
             RtcCmd::Volume { user, volume } => {
                 self.voice.set_volume(user, volume);

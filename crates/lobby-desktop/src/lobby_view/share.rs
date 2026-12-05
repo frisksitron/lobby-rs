@@ -9,7 +9,7 @@ use gpui_kit::{
     Task, TestSupportExt as _, WeakEntity, Window, base::FocusTrapElement as _, px, size,
 };
 use lobby_client::{
-    Intent, LobbyState, ScreenSource, SourceId, StrainWarning, Thumbnails, list_sources,
+    Intent, LobbyState, ScreenSource, SourceId, StrainWarning, Thumbnails, Volume, list_sources,
     request_thumbnails,
 };
 use lobby_protocol::Quality;
@@ -132,13 +132,15 @@ impl LobbyView {
         self.close_picker(window, cx);
         let lobby = cx.weak_entity();
         let last = self.lobbies.read(cx).settings().share_quality;
+        let last_audio = self.lobbies.read(cx).settings().share_audio;
         let view = cx.new(|cx| {
             PickerView::new(
-                Rc::new(move |source: &ScreenSource, quality, window, cx| {
+                Rc::new(move |source: &ScreenSource, quality, audio, window, cx| {
                     let source = source.clone();
-                    let _ = lobby.update(cx, |v, cx| v.share(source, quality, window, cx));
+                    let _ = lobby.update(cx, |v, cx| v.share(source, quality, audio, window, cx));
                 }),
                 last,
+                last_audio,
                 window,
                 cx,
             )
@@ -241,18 +243,63 @@ impl LobbyView {
         &mut self,
         source: ScreenSource,
         quality: Quality,
+        audio: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_picker(window, cx);
         self.lobbies.update(cx, |l, cx| {
-            l.update_settings(|s| s.share_quality = quality, cx)
+            l.update_settings(
+                |s| {
+                    s.share_quality = quality;
+                    s.share_audio = audio;
+                },
+                cx,
+            )
         });
         // A refusal is the Session's Issue.
-        let start = Intent::StartShare { source, quality };
+        let start = Intent::StartShare {
+            source,
+            quality,
+            audio,
+        };
         let n = self.session.update(cx, |s, cx| s.dispatch(start, cx));
         self.share_asked = Some(n);
         cx.notify();
+    }
+
+    pub(super) fn set_share_audio(&mut self, audio: bool, cx: &mut Context<Self>) {
+        self.lobbies
+            .update(cx, |l, cx| l.update_settings(|s| s.share_audio = audio, cx));
+        self.session
+            .update(cx, |s, cx| s.dispatch(Intent::SetShareAudio(audio), cx));
+        cx.notify();
+    }
+
+    pub(super) fn set_share_volume(&mut self, volume: Volume, cx: &mut Context<Self>) {
+        if volume.percent() > 0 {
+            self.share_volume_before_mute = volume;
+        }
+        self.lobbies.update(cx, |l, cx| {
+            l.update_settings(|s| s.share_volume = volume, cx)
+        });
+        self.session
+            .update(cx, |s, cx| s.dispatch(Intent::ShareVolume(volume), cx));
+        cx.notify();
+    }
+
+    pub(super) fn toggle_watch_audio_mute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.lobbies.read(cx).settings().share_volume;
+        let next = if current.percent() == 0 {
+            self.share_volume_before_mute
+        } else {
+            self.share_volume_before_mute = current;
+            Volume::new(0)
+        };
+        self.share_volume.update(cx, |s, cx| {
+            s.set_value(f32::from(next.percent()), window, cx);
+        });
+        self.set_share_volume(next, cx);
     }
 
     /// The share asked for, once the Session has taken it: one that started shows if nothing else

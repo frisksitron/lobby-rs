@@ -73,8 +73,9 @@ fn picker_boxes_are_reserved_so_thumbnails_move_nothing(cx: &mut TestAppContext)
     ];
     let window = cx.add_window(|window, cx| {
         PickerView::new(
-            std::rc::Rc::new(|_, _, _, _| {}),
+            std::rc::Rc::new(|_, _, _, _, _| {}),
             lobby_protocol::Quality::UpTo2160,
+            true,
             window,
             cx,
         )

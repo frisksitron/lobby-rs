@@ -42,6 +42,7 @@ use crate::{
     issues::{Issue, IssueKind},
     media::{ShareOpId, VideoFeed, VoiceCallId, VoiceEvent, sounds::Sound},
     state::{AccountOp, Applied, LobbyState},
+    volume::Volume,
 };
 
 pub(crate) use self::driver::{RuntimeClock, drive};
@@ -225,6 +226,7 @@ pub struct Session {
     call: Option<VoiceCall>,
     /// This Member's pen on a Screen Share.
     pen: InkPen,
+    share_volume: Volume,
     voice_calls: u64,
     rids: u64,
     share_ops: u64,
@@ -292,6 +294,7 @@ impl Session {
             failed: FailedSends::default(),
             call: None,
             pen: InkPen::default(),
+            share_volume: Volume::DEFAULT,
             voice_calls: 0,
             rids: 0,
             share_ops: 0,
@@ -340,8 +343,14 @@ impl Session {
             Intent::ToggleMute => self.toggle_mute(now),
             Intent::ToggleDeafen => self.toggle_deafen(now),
             Intent::MemberVolume { user, volume } => self.set_member_volume(user, volume),
+            Intent::ShareVolume(volume) => self.set_share_volume(volume),
             Intent::ChooseDevice { kind, choice } => self.choose_device(kind, choice),
-            Intent::StartShare { source, quality } => self.start_share(source, quality, now),
+            Intent::StartShare {
+                source,
+                quality,
+                audio,
+            } => self.start_share(source, quality, audio, now),
+            Intent::SetShareAudio(audio) => self.set_share_audio(audio, now),
             Intent::StopShare => self.stop_share(now),
             Intent::Watch(sharer) => self.watch(&sharer, now),
             Intent::Unwatch => self.unwatch(now),

@@ -87,11 +87,15 @@ impl LobbyView {
             .map(|origin| self.lobbies.read(cx).settings().volumes_of(origin))
             .unwrap_or_default();
         // A refusal is the Session's Issue: it reaches the Center through `on_effects`.
+        let share_volume = self.lobbies.read(cx).settings().share_volume;
         let join = Intent::JoinVoice {
             media: Box::new(media),
             volumes,
         };
-        self.session.update(cx, |s, cx| s.dispatch(join, cx));
+        self.session.update(cx, |s, cx| {
+            s.dispatch(Intent::ShareVolume(share_volume), cx);
+            s.dispatch(join, cx);
+        });
         cx.notify();
     }
 

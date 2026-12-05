@@ -223,8 +223,11 @@ fn share_screen(
     lobby.voice(user, conn.id, None, start, Instant::now());
     let cmd = sfu.try_recv();
     assert!(
-        cmd.as_ref()
-            .is_some_and(|c| c.op == SfuOp::StartShare { quality }),
+        cmd.as_ref().is_some_and(|c| c.op
+            == SfuOp::StartShare {
+                quality,
+                audio: false,
+            }),
         "the share's quality reaches the SFU: {cmd:?}"
     );
     let started = SfuEvent {

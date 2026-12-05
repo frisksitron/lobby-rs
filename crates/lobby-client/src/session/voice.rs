@@ -128,6 +128,8 @@ enum CallStage {
 struct LocalShare {
     id: ShareOpId,
     source: ScreenSource,
+    quality: Quality,
+    audio: bool,
     own: Arc<OwnShareFeed>,
     reports: SourceReports,
     strain: Strain,
@@ -382,6 +384,7 @@ impl Session {
         if share.sharing.as_ref() != local.map(|s| &s.source) {
             share.sharing = local.map(|s| s.source.clone());
         }
+        share.sharing_audio = local.is_some_and(|s| s.audio);
         share.strain = local.and_then(|s| s.strain.warning());
         share.watch = watch;
     }
@@ -530,6 +533,9 @@ impl Session {
                 warn!(error = %e, "voice media did not start");
                 VoiceError::Media(e)
             })?;
+        if let Some(v) = self.io.voice() {
+            v.set_share_volume(self.share_volume);
+        }
         let call = VoiceCall {
             id,
             stage: CallStage::JoinSent {
@@ -658,6 +664,13 @@ impl Session {
         }
     }
 
+    pub(super) fn set_share_volume(&mut self, volume: Volume) {
+        self.share_volume = volume;
+        if let Some(v) = self.io.voice() {
+            v.set_share_volume(volume);
+        }
+    }
+
     pub(super) fn choose_device(&mut self, kind: DeviceKind, choice: DeviceChoice) {
         if let Some(v) = self.io.voice() {
             v.choose_device(kind, choice);
@@ -694,8 +707,14 @@ impl Session {
         }
     }
 
-    pub(super) fn start_share(&mut self, source: ScreenSource, quality: Quality, now: Instant) {
-        if let Err(e) = self.try_start_share(source, quality, now) {
+    pub(super) fn start_share(
+        &mut self,
+        source: ScreenSource,
+        quality: Quality,
+        audio: bool,
+        now: Instant,
+    ) {
+        if let Err(e) = self.try_start_share(source, quality, audio, now) {
             self.raise(IssueKind::ShareFailed, share_refusal(&e));
         }
     }
@@ -704,6 +723,7 @@ impl Session {
         &mut self,
         source: ScreenSource,
         quality: Quality,
+        audio: bool,
         now: Instant,
     ) -> Result<(), VoiceError> {
         let call = self.voice_call().ok_or(VoiceError::NotInVoice)?;
@@ -718,30 +738,56 @@ impl Session {
         self.io
             .voice_mut()
             .ok_or_else(not_running)
-            .and_then(|v| v.start_share(source.clone(), quality, share, own.clone()))
+            .and_then(|v| v.start_share(source.clone(), quality, audio, share, own.clone()))
             .map_err(|e| {
                 warn!(error = %e, "screen share did not start");
                 VoiceError::Media(e)
             })?;
-        let start = ClientMsg::ScreenShareStart(ShareStart {
-            audio: false,
-            quality,
-        });
+        let start = ClientMsg::ScreenShareStart(ShareStart { audio, quality });
         if let Err(e) = self.command(start, Command::ShareStart { call, share }, now) {
             self.stop_share_media();
             return Err(e.into());
         }
-        info!(source = %source.name, "sharing");
+        info!(source = %source.name, audio, "sharing");
         if let Some(call) = self.call.as_mut() {
             call.share = Some(LocalShare {
                 id: share,
                 source,
+                quality,
+                audio,
                 own,
                 reports: SourceReports::default(),
                 strain: Strain::sharer(),
             });
         }
         Ok(())
+    }
+
+    pub(super) fn set_share_audio(&mut self, audio: bool, now: Instant) {
+        let Some((call_id, share_id, quality)) = self.call.as_mut().and_then(|c| {
+            let s = c.share.as_mut()?;
+            if s.audio == audio {
+                return None;
+            }
+            s.audio = audio;
+            Some((c.id, s.id, s.quality))
+        }) else {
+            return;
+        };
+        if let Some(v) = self.io.voice_mut() {
+            v.set_share_audio(audio);
+        }
+        let msg = ClientMsg::ScreenShareStart(ShareStart { audio, quality });
+        if let Err(e) = self.command(
+            msg,
+            Command::ShareStart {
+                call: call_id,
+                share: share_id,
+            },
+            now,
+        ) {
+            warn!(error = %e, "could not update share audio");
+        }
     }
 
     pub(super) fn stop_share(&mut self, now: Instant) {

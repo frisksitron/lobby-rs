@@ -96,8 +96,8 @@ pub use notification_entry::{Detail, LEAD_SIZE, Lead, NotificationEntry};
 pub use section_label::section_label;
 pub use share_controls::Pointer;
 pub use share_view::{
-    Place, ShareToolbar, ShareView, Sharer, ToolbarAt, ToolbarState, Whose, YOU, esc_hint,
-    fullscreen_frame, panel_fit, panel_frame, strain_notice,
+    Place, ShareToolbar, ShareView, Sharer, ToolbarAt, ToolbarState, WatchAudioControl, Whose, YOU,
+    esc_hint, fullscreen_frame, panel_fit, panel_frame, strain_notice,
 };
 pub use source_picker::{PICKER_W, PickerModel, PickerView};
 pub use title_bar::{

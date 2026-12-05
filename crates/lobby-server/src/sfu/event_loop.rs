@@ -67,6 +67,8 @@ pub(super) struct Sfu {
     pub(super) voice_routes: Vec<Vec<(usize, Mid)>>,
     /// Precomputed active watch lines `(viewer_idx, watch_line_idx)` per sharer peer index.
     pub(super) video_routes: Vec<Vec<(usize, usize)>>,
+    /// Precomputed active watch audio lines `(viewer_idx, watch_line_idx)` per sharer peer index.
+    pub(super) share_audio_routes: Vec<Vec<(usize, usize)>>,
     pub(super) topology_dirty: bool,
     pub(super) routes_dirty: bool,
     pub(super) bitrates_dirty: bool,
@@ -107,6 +109,7 @@ impl Sfu {
             addr_index: HashMap::new(),
             voice_routes: Vec::new(),
             video_routes: Vec::new(),
+            share_audio_routes: Vec::new(),
             topology_dirty: false,
             routes_dirty: false,
             bitrates_dirty: false,
@@ -136,6 +139,8 @@ impl Sfu {
         self.voice_routes.resize_with(n, Vec::new);
         self.video_routes.clear();
         self.video_routes.resize_with(n, Vec::new);
+        self.share_audio_routes.clear();
+        self.share_audio_routes.resize_with(n, Vec::new);
         let mut by_user: HashMap<&UserId, usize> = HashMap::with_capacity(n);
         for (i, p) in self.peers.iter().enumerate() {
             if !p.closing {
@@ -160,6 +165,12 @@ impl Sfu {
                     && src != dst
                 {
                     self.video_routes[src].push((dst, line));
+                }
+                if let Some(sharer_user) = p.forwards_audio(line)
+                    && let Some(&src) = by_user.get(sharer_user)
+                    && src != dst
+                {
+                    self.share_audio_routes[src].push((dst, line));
                 }
             }
         }
@@ -346,11 +357,12 @@ impl Sfu {
                     p.speech.clear();
                 }
             }
-            SfuOp::StartShare { quality } => {
-                info!(%user, ?quality, "share starting");
+            SfuOp::StartShare { quality, audio } => {
+                info!(%user, ?quality, audio, "share starting");
                 let p = &mut self.peers[idx];
                 p.share_wanted = Some(ShareWanted {
                     quality,
+                    audio,
                     source: None,
                 });
                 if let Some(s) = &mut p.share {
@@ -360,6 +372,12 @@ impl Sfu {
                 self.topology_dirty = true;
                 self.routes_dirty = true;
                 self.bitrates_dirty = true;
+            }
+            SfuOp::SetShareAudio { audio } => {
+                debug!(%user, audio, "share audio");
+                if let Some(wanted) = &mut self.peers[idx].share_wanted {
+                    wanted.audio = audio;
+                }
             }
             SfuOp::ShareSource { size } => {
                 if let Some(wanted) = &mut self.peers[idx].share_wanted {
@@ -684,6 +702,8 @@ impl Sfu {
                 watching = ?p.watched(),
                 video_received = p.video_received,
                 video_forwarded = p.video_forwarded,
+                share_audio_received = p.share_audio_received,
+                share_audio_forwarded = p.share_audio_forwarded,
                 keyframe_requests = p.keyframe_requests,
                 mlines = p.mlines(),
                 "sfu peer"

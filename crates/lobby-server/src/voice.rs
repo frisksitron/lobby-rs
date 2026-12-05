@@ -622,9 +622,13 @@ impl VoiceMachine {
         let s = self.active(&user, conn).ok_or(VoiceRefusal::NotInVoice)?;
         if let Some(share) = s.share.as_mut() {
             let changed = share.audio != audio;
+            let vsid = s.id;
             share.audio = audio;
-            if changed && share.streaming() {
-                fx.push(VoiceEffect::MemberChanged(user.clone()));
+            if changed {
+                if share.streaming() {
+                    fx.push(VoiceEffect::MemberChanged(user.clone()));
+                }
+                sfu(fx, &user, vsid, SfuOp::SetShareAudio { audio });
             }
             ack(fx, &user, conn, rid);
             return Ok(());
@@ -646,7 +650,7 @@ impl VoiceMachine {
         let vsid = s.id;
         self.next_share_id = fresh.get();
         ack(fx, &user, conn, rid);
-        sfu(fx, &user, vsid, SfuOp::StartShare { quality });
+        sfu(fx, &user, vsid, SfuOp::StartShare { quality, audio });
         Ok(())
     }
 

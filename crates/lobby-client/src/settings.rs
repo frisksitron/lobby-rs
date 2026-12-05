@@ -34,6 +34,11 @@ pub struct Settings {
     pub compressor: Compressor,
     #[serde(deserialize_with = "lenient_quality")]
     pub share_quality: Quality,
+    /// Whether starting a Screen Share also captures system/app audio.
+    pub share_audio: bool,
+    /// Playback volume of a watched Screen Share's audio (0..=200 %, default 100 %).
+    #[serde(deserialize_with = "lenient_volume")]
+    pub share_volume: Volume,
 }
 
 pub const UI_SCALE_DEFAULT: u16 = 100;
@@ -72,6 +77,8 @@ impl Default for Settings {
             echo_cancellation: false,
             compressor: Compressor::default(),
             share_quality: Quality::UpTo1440,
+            share_audio: true,
+            share_volume: Volume::DEFAULT,
         }
     }
 }
@@ -332,6 +339,21 @@ fn lenient_quality<'de, D: Deserializer<'de>>(d: D) -> Result<Quality, D::Error>
     })
 }
 
+fn lenient_volume<'de, D: Deserializer<'de>>(d: D) -> Result<Volume, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Number(f64),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Stored::deserialize(d)? {
+        Stored::Number(n) if n.is_finite() => {
+            Volume::new(n.round().clamp(0., f64::from(Volume::MAX_PERCENT)) as u16)
+        }
+        _ => Volume::DEFAULT,
+    })
+}
+
 /// The text of a stored choice, or `None` for any other kind of value.
 fn stored_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     #[derive(Deserialize)]
@@ -436,6 +458,8 @@ mod tests {
                     amount: CompressorAmount::new(85),
                 },
                 share_quality: Quality::UpTo1080,
+                share_audio: false,
+                share_volume: Volume::new(75),
             },
             ..Persisted::default()
         };

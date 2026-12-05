@@ -150,6 +150,7 @@ pub struct VoiceUi {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ShareUi {
     pub sharing: Option<ScreenSource>,
+    pub sharing_audio: bool,
     pub strain: Option<StrainWarning>,
     /// While a Watch is on: the one answer to whose share the viewer shows.
     pub watch: Option<WatchUi>,

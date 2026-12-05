@@ -62,6 +62,10 @@ pub(crate) enum SfuOp {
     },
     StartShare {
         quality: Quality,
+        audio: bool,
+    },
+    SetShareAudio {
+        audio: bool,
     },
     ShareSource {
         size: SourceSize,

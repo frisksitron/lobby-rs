@@ -67,6 +67,7 @@ pub(super) const WATCH_LINES: usize = 2;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ShareWanted {
     pub(super) quality: Quality,
+    pub(super) audio: bool,
     pub(super) source: Option<SourceSize>,
 }
 
@@ -84,14 +85,18 @@ impl ShareWanted {
 #[derive(Debug)]
 pub(super) struct ShareUplink {
     pub(super) mid: Mid,
+    pub(super) audio_mid: Mid,
+    pub(super) audio_in: AudioBudget,
     pub(super) video_seen: bool,
     pub(super) last_keyframe_req: Option<Instant>,
 }
 
 impl ShareUplink {
-    pub(super) fn new(mid: Mid) -> Self {
+    pub(super) fn new(mid: Mid, audio_mid: Mid) -> Self {
         Self {
             mid,
+            audio_mid,
+            audio_in: AudioBudget::new(),
             video_seen: false,
             last_keyframe_req: None,
         }
@@ -124,6 +129,7 @@ impl Shows {
 #[derive(Debug)]
 pub(super) struct WatchDownlink {
     pub(super) mid: Mid,
+    pub(super) audio_mid: Mid,
     pub(super) source: DownlinkSource,
     pub(super) shows: Shows,
     pub(super) asked_at: Option<Instant>,
@@ -134,18 +140,21 @@ pub(super) struct WatchDownlink {
     /// carries, its RTP time only moves forward. A receiver drops frames whose time went back
     /// after its stream paused, which a re-pointed downlink otherwise does.
     pub(super) timeline: Timeline,
+    pub(super) audio_timeline: Timeline,
 }
 
 impl WatchDownlink {
-    pub(super) fn new(mid: Mid, source: UserId) -> Self {
+    pub(super) fn new(mid: Mid, audio_mid: Mid, source: UserId) -> Self {
         Self {
             mid,
+            audio_mid,
             source: DownlinkSource::Pending(source),
             shows: Shows::NotYet,
             asked_at: None,
             keyframe_bytes: 0,
             dropped: 0,
-            timeline: Timeline::default(),
+            timeline: Timeline::video(),
+            audio_timeline: Timeline::audio(),
         }
     }
 
@@ -154,6 +163,7 @@ impl WatchDownlink {
         self.shows = Shows::NotYet;
         self.asked_at = None;
         self.timeline.reanchor();
+        self.audio_timeline.reanchor();
     }
 
     pub(super) fn admits(&mut self, keyframe: bool) -> bool {
@@ -229,6 +239,8 @@ pub(super) struct Peer {
     pub(super) over_budget_dropped: u64,
     pub(super) video_received: u64,
     pub(super) video_forwarded: u64,
+    pub(super) share_audio_received: u64,
+    pub(super) share_audio_forwarded: u64,
     pub(super) keyframe_requests: u64,
 }
 
@@ -329,8 +341,23 @@ impl Peer {
             .collect()
     }
 
+    /// The Sharer whose share audio goes out on watch line `i`: the line on screen when one is
+    /// showing, or the requested share before its first keyframe arrives, so two shares never
+    /// play audio at once during a switch.
+    pub(super) fn forwards_audio(&self, i: usize) -> Option<&UserId> {
+        let line = self.watch.get(i)?;
+        let source = line.source.committed()?;
+        let any_on_screen = self.watch.iter().any(|w| w.shows.on_screen());
+        if any_on_screen {
+            line.shows.on_screen().then_some(source)
+        } else {
+            (line.shows == Shows::NotYet && self.watch_wanted.as_ref() == Some(source))
+                .then_some(source)
+        }
+    }
+
     pub(super) fn mlines(&self) -> usize {
-        1 + self.downlinks.len() + usize::from(self.share.is_some()) + self.watch.len()
+        1 + self.downlinks.len() + 2 * usize::from(self.share.is_some()) + 2 * self.watch.len()
     }
 
     pub(super) fn tracks(&self) -> Vec<RtcTrack> {
@@ -346,11 +373,14 @@ impl Peer {
         }));
         if let Some(s) = &self.share {
             tracks.push(track(s.mid, &self.user, TrackPurpose::ScreenVideo));
+            tracks.push(track(s.audio_mid, &self.user, TrackPurpose::ScreenAudio));
         }
-        tracks.extend(self.watch.iter().filter_map(|w| {
-            let source = w.source.assigned()?;
-            Some(track(w.mid, source, TrackPurpose::WatchVideo))
-        }));
+        for w in &self.watch {
+            if let Some(source) = w.source.assigned() {
+                tracks.push(track(w.mid, source, TrackPurpose::WatchVideo));
+                tracks.push(track(w.audio_mid, source, TrackPurpose::WatchAudio));
+            }
+        }
         tracks
     }
 }

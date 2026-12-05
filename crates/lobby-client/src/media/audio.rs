@@ -752,14 +752,14 @@ fn output_stream(
     let config = output_config(device)?;
     let channels = usize::from(config.channels.max(1));
     info!(device = %name, ?purpose, channels, "speakers");
-    mono_output(
+    stereo_output(
         device,
         config,
         purpose,
         error_callback("speaker", fault.clone()),
-        move |mono| match playout.try_lock() {
-            Ok(mut playout) => playout.render(mono),
-            Err(_) => mono.fill(0.0),
+        move |stereo| match playout.try_lock() {
+            Ok(mut playout) => playout.render_stereo(stereo),
+            Err(_) => stereo.fill(0.0),
         },
     )
 }
@@ -810,6 +810,80 @@ pub(super) fn mono_output(
                     render(mono);
                     for (out, s) in chunk.chunks_mut(channels).zip(mono.iter()) {
                         out.fill(*s);
+                    }
+                }
+            },
+            on_error,
+            Some(DEVICE_START_TIMEOUT),
+        )
+        .map_err(device_error)?;
+    stream.play().map_err(device_error)?;
+    Ok(Box::new(stream))
+}
+
+/// A playing stream whose callback fills interleaved stereo `[L, R, ...]`. On a mono device L and
+/// R are averaged; on devices with more than 2 channels, L/R map to channels 0/1 and extra
+/// channels stay silent.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        unused_variables,
+        reason = "only Linux's sound server is told what a stream is for"
+    )
+)]
+fn stereo_output(
+    device: &cpal::Device,
+    config: StreamConfig,
+    purpose: Purpose,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
+    mut render: impl FnMut(&mut [f32]) + Send + 'static,
+) -> Result<Open, MediaError> {
+    #[cfg(target_os = "linux")]
+    if let Some(sink) = pulse::name_of(device) {
+        let mut on_error = on_error;
+        let mut stereo = vec![0f32; OUTPUT_SCRATCH * 2];
+        let stream = pulse::output(
+            sink,
+            purpose,
+            move |mono| {
+                let n = mono.len().min(OUTPUT_SCRATCH);
+                let buf = &mut stereo[..n * 2];
+                render(buf);
+                for (m, lr) in mono[..n].iter_mut().zip(buf.chunks_exact(2)) {
+                    *m = (lr[0] + lr[1]) * 0.5;
+                }
+            },
+            move || {
+                on_error(cpal::Error::new(cpal::ErrorKind::StreamInvalidated));
+            },
+        )?;
+        return Ok(Box::new(stream));
+    }
+    let channels = usize::from(config.channels.max(1));
+    let mut scratch = vec![0f32; OUTPUT_SCRATCH * 2];
+    let stream = device
+        .build_output_stream::<f32, _, _>(
+            config,
+            move |data, _| {
+                for chunk in data.chunks_mut(OUTPUT_SCRATCH * channels) {
+                    let frames = chunk.len() / channels;
+                    let stereo = &mut scratch[..frames * 2];
+                    render(stereo);
+                    let (pairs, _) = stereo.as_chunks::<2>();
+                    match channels {
+                        1 => {
+                            for (out, lr) in chunk.iter_mut().zip(pairs) {
+                                *out = (lr[0] + lr[1]) * 0.5;
+                            }
+                        }
+                        2 => chunk.copy_from_slice(stereo),
+                        _ => {
+                            for (out, lr) in chunk.chunks_mut(channels).zip(pairs) {
+                                out[0] = lr[0];
+                                out[1] = lr[1];
+                                out[2..].fill(0.0);
+                            }
+                        }
                     }
                 }
             },

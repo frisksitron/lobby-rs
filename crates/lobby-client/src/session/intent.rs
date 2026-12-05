@@ -47,6 +47,8 @@ pub enum Intent {
         user: UserId,
         volume: Volume,
     },
+    /// Playback volume for a watched Screen Share's audio (0..=200 %).
+    ShareVolume(Volume),
     /// The running call's microphone or speakers move to `choice` now; the next call takes the
     /// choice it joins with.
     ChooseDevice {
@@ -56,7 +58,10 @@ pub enum Intent {
     StartShare {
         source: ScreenSource,
         quality: Quality,
+        audio: bool,
     },
+    /// Toggle audio capture on an active Screen Share without restarting video.
+    SetShareAudio(bool),
     StopShare,
     /// Its feed comes with the next update, as [`SessionUpdate::watch_feed`](crate::SessionUpdate).
     Watch(UserId),

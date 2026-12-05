@@ -38,6 +38,8 @@ impl Sfu {
                 self.forward_voice(src, &data);
             } else if from.share.as_ref().is_some_and(|s| s.mid == data.mid) {
                 self.forward_video(src, &data);
+            } else if from.share.as_ref().is_some_and(|s| s.audio_mid == data.mid) {
+                self.forward_share_audio(src, &data);
             }
         }
         self.media = media;
@@ -81,6 +83,46 @@ impl Sfu {
         }
         self.voice_routes = routes;
         self.peers[src].forwarded += forwarded;
+    }
+
+    fn forward_share_audio(&mut self, src: usize, data: &MediaData) {
+        let now = Instant::now();
+        let from = &mut self.peers[src];
+        if !from.share_wanted.is_some_and(|w| w.audio) {
+            return;
+        }
+        let Some(share) = from.share.as_mut() else {
+            return;
+        };
+        from.share_audio_received += 1;
+        let budget_now = tokio::time::Instant::from_std(now);
+        if !share.audio_in.admit(data.data.len(), budget_now) {
+            from.over_budget_dropped += 1;
+            return;
+        }
+        let mut forwarded = 0u64;
+        let routes = std::mem::take(&mut self.share_audio_routes);
+        if let Some(targets) = routes.get(src) {
+            for &(dst, line) in targets {
+                let to = &mut self.peers[dst];
+                if to.closing || line >= to.watch.len() {
+                    continue;
+                }
+                let w = &mut to.watch[line];
+                let mid = w.audio_mid;
+                let time = MediaTime::new(
+                    w.audio_timeline.map(data.time.numer(), now),
+                    data.time.frequency(),
+                );
+                if write_at(&mut to.rtc, mid, data, time) {
+                    to.audio_out.sent(data.data.len());
+                    self.mark_dirty(dst);
+                    forwarded += 1;
+                }
+            }
+        }
+        self.share_audio_routes = routes;
+        self.peers[src].share_audio_forwarded += forwarded;
     }
 
     fn forward_video(&mut self, src: usize, data: &MediaData) {

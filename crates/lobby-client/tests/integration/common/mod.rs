@@ -391,7 +391,12 @@ impl Member {
         source: ScreenSource,
         quality: Quality,
     ) -> Result<(), Issue> {
-        self.act(Intent::StartShare { source, quality }).await
+        self.act(Intent::StartShare {
+            source,
+            quality,
+            audio: false,
+        })
+        .await
     }
 
     #[cfg_attr(

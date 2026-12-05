@@ -24,7 +24,7 @@ use gpui_kit::{
     ParentElement, Render, SharedString, StyleRefinement, Styled, Subscription, Task,
     TestSupportExt as _, Window, base::GlobalState, canvas, div, prelude::FluentBuilder as _,
 };
-use lobby_client::{Intent, Issue, IssueKind, LobbyState, Phase, UiEffect, local_time};
+use lobby_client::{Intent, Issue, IssueKind, LobbyState, Phase, UiEffect, Volume, local_time};
 use lobby_protocol::{AccessRequestId, Attachment, Member, MessageId, UnixMs, UserId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,6 +136,9 @@ pub struct LobbyView {
     pub attachment_dialog: Option<Entity<AttachmentDialog>>,
     pub voice_stats: Option<Entity<VoiceStatsDialog>>,
     pub viewing: Viewing,
+    /// Playback volume slider for watched Screen Share audio (0..=200 %).
+    pub(super) share_volume: Entity<gpui_kit::base::slider::SliderState>,
+    pub(super) share_volume_before_mute: Volume,
     /// The share asked for (its Intent's number), until the Session has taken it.
     share_asked: Option<u64>,
     /// Held by the fullscreen overlay, so its Esc is heard wherever the focus was.
@@ -312,6 +315,28 @@ impl LobbyView {
                 },
             ),
         ];
+        let initial_share_vol = lobbies.read(cx).settings().share_volume;
+        let share_volume = cx.new(|_| {
+            gpui_kit::base::slider::SliderState::new()
+                .min(0.)
+                .max(f32::from(Volume::MAX_PERCENT))
+                .step(1.)
+                .default_value(f32::from(initial_share_vol.percent()))
+        });
+        let share_volume_before_mute = if initial_share_vol.percent() > 0 {
+            initial_share_vol
+        } else {
+            Volume::DEFAULT
+        };
+        subscriptions.push(cx.subscribe(
+            &share_volume,
+            |this, _, event: &gpui_kit::base::slider::SliderEvent, cx| match event {
+                gpui_kit::base::slider::SliderEvent::Change(value) => {
+                    this.set_share_volume(Volume::new(value.start().round() as u16), cx);
+                }
+                gpui_kit::base::slider::SliderEvent::Release(_) => {}
+            },
+        ));
         subscriptions.push(cx.on_release(|this, cx| this.close_overlay(cx)));
         let mut view = Self {
             session,
@@ -327,6 +352,8 @@ impl LobbyView {
             attachment_dialog: None,
             voice_stats: None,
             viewing: Viewing::Nothing,
+            share_volume,
+            share_volume_before_mute,
             share_asked: None,
             fullscreen_focus: cx.focus_handle(),
             picker: None,

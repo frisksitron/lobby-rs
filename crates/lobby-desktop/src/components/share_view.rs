@@ -432,18 +432,30 @@ const TOOLBAR_INSET: f32 = 8.;
 /// The air between the toolbar and its buttons.
 const TOOLBAR_PAD: f32 = 2.;
 const TOOLBAR_H: f32 = BAR_CONTROL_H + 2. * (TOOLBAR_PAD + BORDER);
-/// What a share's toolbar shows: whose share it is, and where drawing stands on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Volume control for a watched Screen Share that includes audio.
+#[derive(Clone)]
+pub struct WatchAudioControl {
+    pub muted: bool,
+    pub slider: Entity<gpui_kit::base::slider::SliderState>,
+    pub on_mute: Callback<()>,
+}
+
+/// What a share's toolbar shows: whose share it is, where drawing stands, and its audio control.
 pub enum ToolbarState {
     /// Your own share: "Let others draw" and its switch, on while friends may draw on it. With
     /// `blocked` the switch is disabled, and its tooltip says why.
     Mine {
         others_draw: bool,
         blocked: Option<&'static str>,
+        audio: bool,
+        on_audio: Callback<bool>,
     },
     /// A friend's share: "Draw" while it lets others draw, with `pen` saying whether the pointer
-    /// on the picture draws; nothing while it does not.
-    Friend { pen: Option<bool> },
+    /// on the picture draws; plus volume controls while the share includes audio.
+    Friend {
+        pen: Option<bool>,
+        audio: Option<WatchAudioControl>,
+    },
 }
 
 /// Where the toolbar lies.
@@ -583,12 +595,36 @@ impl RenderOnce for ShareToolbar {
                 .size(ui::Size::Bar)
                 .when(!fullscreen, |b| b.rounded(u(key_radius)))
         };
+        let mine = matches!(self.state, ToolbarState::Mine { .. });
         let draw = self.draw;
-        let draw: Option<AnyElement> = match self.state {
+        let (audio_el, draw): (Option<AnyElement>, Option<AnyElement>) = match self.state {
             ToolbarState::Mine {
                 others_draw,
                 blocked,
+                audio,
+                on_audio,
             } => {
+                let audio_btn = key("share-audio-toggle")
+                    .debug_selector(|| "share-audio-toggle".into())
+                    .selected(audio)
+                    .toggled(audio)
+                    .icon(if audio {
+                        IconName::Volume2
+                    } else {
+                        IconName::VolumeX
+                    })
+                    .accessibility_label(if audio {
+                        "Mute share audio"
+                    } else {
+                        "Share audio"
+                    })
+                    .tooltip(if audio {
+                        "Mute share audio"
+                    } else {
+                        "Share audio"
+                    })
+                    .on_click(move |_, window, cx| on_audio(!audio, window, cx))
+                    .into_any_element();
                 let control = let_others_draw(others_draw, blocked, draw, cx)
                     .id("share-let-draw")
                     .debug_selector(|| "share-let-draw".into())
@@ -596,22 +632,63 @@ impl RenderOnce for ShareToolbar {
                         c.tooltip(move |_, cx| ui::tooltip(why, cx))
                     })
                     .test_support();
-                Some(control.into_any_element())
+                (Some(audio_btn), Some(control.into_any_element()))
             }
-            ToolbarState::Friend { pen: Some(on) } => Some(
-                key("share-pen")
-                    .debug_selector(|| "share-pen".into())
-                    .selected(on)
-                    .toggled(on)
-                    .icon(IconName::Pencil)
-                    .label("Draw")
-                    .font_weight(FontWeight::MEDIUM)
-                    .on_click(move |_, window, cx| draw((), window, cx))
-                    .into_any_element(),
-            ),
-            ToolbarState::Friend { pen: None } => None,
+            ToolbarState::Friend { pen, audio } => {
+                let audio_el = audio.map(|ctrl| {
+                    let on_mute = ctrl.on_mute;
+                    let mute_btn = key("watch-audio-mute")
+                        .debug_selector(|| "watch-audio-mute".into())
+                        .icon(if ctrl.muted {
+                            IconName::VolumeX
+                        } else {
+                            IconName::Volume2
+                        })
+                        .accessibility_label(if ctrl.muted {
+                            "Unmute share"
+                        } else {
+                            "Mute share"
+                        })
+                        .tooltip(if ctrl.muted {
+                            "Unmute share"
+                        } else {
+                            "Mute share"
+                        })
+                        .on_click(move |_, window, cx| on_mute((), window, cx));
+                    div()
+                        .id("watch-audio")
+                        .flex()
+                        .items_center()
+                        .gap(u(6.))
+                        .pr(u(6.))
+                        .child(mute_btn)
+                        .child(
+                            div()
+                                .id("watch-audio-volume")
+                                .w(u(84.))
+                                .flex_shrink_0()
+                                .child(
+                                    ui::Slider::new(&ctrl.slider)
+                                        .accessibility_label("Share audio volume"),
+                                )
+                                .test_support(),
+                        )
+                        .into_any_element()
+                });
+                let draw_el = pen.map(|on| {
+                    key("share-pen")
+                        .debug_selector(|| "share-pen".into())
+                        .selected(on)
+                        .toggled(on)
+                        .icon(IconName::Pencil)
+                        .label("Draw")
+                        .font_weight(FontWeight::MEDIUM)
+                        .on_click(move |_, window, cx| draw((), window, cx))
+                        .into_any_element()
+                });
+                (audio_el, draw_el)
+            }
         };
-        let mine = matches!(self.state, ToolbarState::Mine { .. });
         let close = self.close;
         let close = key("share-close")
             .icon(IconName::X)
@@ -670,6 +747,7 @@ impl RenderOnce for ShareToolbar {
                 d.on_mouse_move(pointer_moves(view, Pointer::Controls))
                     .on_hover(pointer_leaves(view, Pointer::Controls))
             })
+            .children(audio_el)
             .children(draw)
             .child(fullscreen_button)
             .child(close)

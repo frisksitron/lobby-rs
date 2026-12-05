@@ -99,6 +99,8 @@ struct TestPeer {
     sharing: Arc<AtomicBool>,
     /// Sends a keyframe only by `send_keyframe`: the SFU's requests are not heard.
     holds_keyframes: Arc<AtomicBool>,
+    share_audio: Arc<AtomicBool>,
+    watch_audio: Arc<Mutex<HashMap<UserId, usize>>>,
     stop: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -108,9 +110,11 @@ impl TestPeer {
         let (cmds, rx) = mpsc::channel(8);
         let received = Arc::new(Mutex::new(HashMap::new()));
         let video = Arc::new(Mutex::new(VideoSeen::default()));
+        let watch_audio = Arc::new(Mutex::new(HashMap::new()));
         let flags = Flags {
             sending: Arc::new(AtomicBool::new(false)),
             sharing: Arc::new(AtomicBool::new(false)),
+            share_audio: Arc::new(AtomicBool::new(false)),
             holds_keyframes: Arc::new(AtomicBool::new(false)),
             stop: CancellationToken::new(),
         };
@@ -119,6 +123,7 @@ impl TestPeer {
             rx,
             received.clone(),
             video.clone(),
+            watch_audio.clone(),
             flags.clone(),
         ));
         TestPeer {
@@ -127,7 +132,9 @@ impl TestPeer {
             video,
             sending: flags.sending,
             sharing: flags.sharing,
+            share_audio: flags.share_audio,
             holds_keyframes: flags.holds_keyframes,
+            watch_audio,
             stop: flags.stop,
             task,
         }
@@ -150,6 +157,15 @@ impl TestPeer {
             .lock()
             .unwrap()
             .frames
+            .get(u)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn share_audio_from(&self, u: &UserId) -> usize {
+        self.watch_audio
+            .lock()
+            .unwrap()
             .get(u)
             .copied()
             .unwrap_or(0)
@@ -179,6 +195,7 @@ impl TestPeer {
 struct Flags {
     sending: Arc<AtomicBool>,
     sharing: Arc<AtomicBool>,
+    share_audio: Arc<AtomicBool>,
     holds_keyframes: Arc<AtomicBool>,
     stop: CancellationToken,
 }
@@ -221,6 +238,7 @@ async fn peer_loop(
     mut cmds: mpsc::Receiver<PeerCmd>,
     received: Arc<Mutex<HashMap<UserId, usize>>>,
     video: Arc<Mutex<VideoSeen>>,
+    watch_audio_seen: Arc<Mutex<HashMap<UserId, usize>>>,
     flags: Flags,
 ) {
     let socket = UdpSocket::bind(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))
@@ -232,13 +250,16 @@ async fn peer_loop(
     let mut mids: HashMap<Mid, UserId> = HashMap::new();
     let mut uplink: Option<Mid> = None;
     let mut share_mid: Option<Mid> = None;
+    let mut share_audio_mid: Option<Mid> = None;
     let mut watch: HashMap<Mid, UserId> = HashMap::new();
+    let mut watch_audio: HashMap<Mid, UserId> = HashMap::new();
     let mut buf = vec![0u8; 2000];
     let mut next_frame = Instant::now();
     let mut next_video = Instant::now();
+    let mut next_share_audio = Instant::now();
     let mut keyframe_due = false;
     let mut connected = false;
-    let (mut ts, mut vts) = (0u64, 0u64);
+    let (mut ts, mut vts, mut sats) = (0u64, 0u64, 0u64);
     loop {
         let timeout = loop {
             match rtc.poll_output().unwrap() {
@@ -265,6 +286,12 @@ async fn peer_loop(
                             from: from.clone(),
                             made_by,
                         });
+                    } else if let Some(from) = watch_audio.get(&d.mid) {
+                        *watch_audio_seen
+                            .lock()
+                            .unwrap()
+                            .entry(from.clone())
+                            .or_default() += 1;
                     }
                 }
                 Output::Event(Event::KeyframeRequest(req)) if Some(req.mid) == share_mid => {
@@ -279,6 +306,8 @@ async fn peer_loop(
         let send = flags.sending.load(Ordering::SeqCst) && connected;
         let sharing = flags.sharing.load(Ordering::SeqCst);
         let share = sharing && connected && share_mid.is_some();
+        let share_audio =
+            flags.share_audio.load(Ordering::SeqCst) && connected && share_audio_mid.is_some();
         if !sharing {
             // A new share starts a new encoder, whose clock starts again.
             vts = 0;
@@ -289,6 +318,9 @@ async fn peer_loop(
         }
         if share {
             wake = wake.min(next_video);
+        }
+        if share_audio {
+            wake = wake.min(next_share_audio);
         }
         tokio::select! {
             _ = flags.stop.cancelled() => {
@@ -324,9 +356,18 @@ async fn peer_loop(
                         .iter()
                         .find(|t| t.purpose == TrackPurpose::ScreenVideo)
                         .map(mid);
+                    share_audio_mid = tracks
+                        .iter()
+                        .find(|t| t.purpose == TrackPurpose::ScreenAudio)
+                        .map(mid);
                     watch = tracks
                         .iter()
                         .filter(|t| t.purpose == TrackPurpose::WatchVideo)
+                        .map(|t| (mid(t), t.user_id.clone()))
+                        .collect();
+                    watch_audio = tracks
+                        .iter()
+                        .filter(|t| t.purpose == TrackPurpose::WatchAudio)
                         .map(|t| (mid(t), t.user_id.clone()))
                         .collect();
                     let _ = reply.send(Sdp::new(answer.to_sdp_string()));
@@ -390,6 +431,28 @@ async fn peer_loop(
             writer.write(pt, now, time, frame).unwrap();
             vts += 3000;
             next_video = now + VIDEO_EVERY;
+        }
+        if share_audio
+            && now >= next_share_audio
+            && let Some(mid) = share_audio_mid
+            && let Some(writer) = rtc.writer(mid)
+        {
+            let pt = writer
+                .payload_params()
+                .find(|p| p.spec().codec == Codec::Opus)
+                .map(|p| p.pt())
+                .unwrap();
+            let frame = vec![0xFCu8; VOICE_BYTES];
+            writer
+                .write(
+                    pt,
+                    now,
+                    MediaTime::new(sats, Frequency::FORTY_EIGHT_KHZ),
+                    frame,
+                )
+                .unwrap();
+            sats += 960;
+            next_share_audio = now + Duration::from_millis(20);
         }
         rtc.handle_input(Input::Timeout(Instant::now())).unwrap();
     }
@@ -569,15 +632,27 @@ async fn voice_room(h: &mut Harness, members: &[UserId]) -> HashMap<UserId, Test
 }
 
 async fn start_share(h: &mut Harness, peers: &HashMap<UserId, TestPeer>, sharer: &UserId, v: u64) {
+    start_share_with_audio(h, peers, sharer, v, false).await;
+}
+
+async fn start_share_with_audio(
+    h: &mut Harness,
+    peers: &HashMap<UserId, TestPeer>,
+    sharer: &UserId,
+    v: u64,
+    audio: bool,
+) {
     let quality = Quality::UpTo2160;
-    h.send(cmd(sharer, v, SfuOp::StartShare { quality }));
+    h.send(cmd(sharer, v, SfuOp::StartShare { quality, audio }));
     peers[sharer].sharing.store(true, Ordering::SeqCst);
+    peers[sharer].share_audio.store(audio, Ordering::SeqCst);
     let s = sharer.clone();
     h.drive(peers, "the share streaming", |h| {
         h.streaming.iter().any(|(u, id)| *u == s && *id == vsid(v))
     })
     .await;
     assert!(h.has_track(sharer, TrackPurpose::ScreenVideo, Some(sharer)));
+    assert!(h.has_track(sharer, TrackPurpose::ScreenAudio, Some(sharer)));
 }
 
 async fn wait_for(
@@ -844,6 +919,58 @@ async fn a_switch_keeps_the_old_share_coming_until_the_new_one_shows() {
     assert_eq!(lines.count(), 1, "one line carries the share on screen");
     for (_, p) in peers {
         p.sharing.store(false, Ordering::SeqCst);
+        p.stop().await;
+    }
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn share_audio_flows_only_to_watchers_ignores_mic_mute_and_toggles_live() {
+    let mut h = Harness::start().await;
+    let (a, b, c) = (user(1), user(2), user(3));
+    let peers = voice_room(&mut h, &[a.clone(), b.clone(), c.clone()]).await;
+    for p in peers.values() {
+        p.sending.store(true, Ordering::SeqCst);
+    }
+    start_share_with_audio(&mut h, &peers, &a, 1, true).await;
+    watch(&mut h, &peers, &b, 2, &a).await;
+    assert!(h.has_track(&b, TrackPurpose::WatchAudio, Some(&a)));
+    assert!(!h.has_track(&c, TrackPurpose::WatchAudio, Some(&a)));
+
+    // Muting a's mic must NOT stop a's screen share audio to b.
+    h.send(cmd(&a, 1, SfuOp::SetMuted { muted: true }));
+    wait_for(&mut h, &peers, "b hears share audio from muted a", |p| {
+        p[&b].share_audio_from(&a) >= 15 && p[&b].video_from(&a) >= 3
+    })
+    .await;
+    assert_eq!(
+        peers[&c].share_audio_from(&a),
+        0,
+        "non-watcher c receives no share audio"
+    );
+
+    // Toggling share audio off stops forwarding immediately without stopping video.
+    h.send(cmd(&a, 1, SfuOp::SetShareAudio { audio: false }));
+    wait_quiet(
+        &mut h,
+        &peers,
+        "share audio stops when disabled while video continues",
+        |p| p[&b].share_audio_from(&a),
+        |p| p[&b].video_from(&a),
+    )
+    .await;
+
+    // Toggling share audio back on resumes immediately without renegotiation.
+    let before = peers[&b].share_audio_from(&a);
+    h.send(cmd(&a, 1, SfuOp::SetShareAudio { audio: true }));
+    wait_for(&mut h, &peers, "share audio resumes when re-enabled", |p| {
+        p[&b].share_audio_from(&a) >= before + 10
+    })
+    .await;
+
+    for (_, p) in peers {
+        p.sharing.store(false, Ordering::SeqCst);
+        p.share_audio.store(false, Ordering::SeqCst);
         p.stop().await;
     }
     h.shutdown().await;
