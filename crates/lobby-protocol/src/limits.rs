@@ -4,6 +4,9 @@ pub const MESSAGE_MAX_CHARS: usize = 8000;
 pub const MESSAGE_NESTING_MAX: usize = 32;
 pub const HISTORY_DEFAULT: u8 = 50;
 pub const HISTORY_MAX: u8 = 100;
+pub const SEARCH_QUERY_MAX_CHARS: usize = 200;
+pub const SEARCH_DEFAULT: u8 = 25;
+pub const SEARCH_MAX: u8 = 50;
 /// The most `GET /api/v1/messages/changes` answers with. A client further behind starts its
 /// feed over.
 pub const CHANGES_MAX: u64 = 200;

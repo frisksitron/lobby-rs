@@ -344,6 +344,9 @@ pub(super) fn feed_rows_shared(
     new_divider: Option<MessageId>,
     cache: &mut Conversions,
 ) -> (Vec<Rc<FeedRow>>, TailGroup) {
+    if !state.search.query.is_empty() {
+        return search_rows_shared(state, today, names, cache);
+    }
     cache.retain(|(id, edited_at), _| {
         state
             .chat
@@ -376,6 +379,46 @@ pub(super) fn feed_rows_shared(
         }
     }
     (rows, tail_group)
+}
+
+fn search_rows_shared(
+    state: &LobbyState,
+    today: NaiveDate,
+    names: &MentionNames,
+    cache: &mut Conversions,
+) -> (Vec<Rc<FeedRow>>, TailGroup) {
+    let terms = super::highlight::search_terms(&state.search.query);
+    let tag = query_tag(&state.search.query);
+    let me = state.me.as_ref();
+    let total = state.search.results.len();
+    let mut rows = Vec::with_capacity(total + 8);
+    if total > 0 && (state.search.has_more || state.search.loading_more) {
+        rows.push(Rc::new(FeedRow::History));
+    }
+    let mut group = TailGroup::empty();
+    // Server returns matches newest-first; show chronologically like the main feed.
+    for m in state.search.results.iter().rev() {
+        let mut item = confirmed_item(m, state, names, cache);
+        item.converted.key = format!("s{}-{tag:08x}", m.id.get()).into();
+        if !terms.is_empty() {
+            item.converted.markdown =
+                super::highlight::highlight_markdown(&item.converted.markdown, &terms).into();
+        }
+        push_row_item(&mut rows, item, me, today, &mut group);
+        group.last_confirmed_id = Some(m.id);
+    }
+    group.confirmed_len = total;
+    group.confirmed_row_end = rows.len();
+    (rows, group)
+}
+
+fn query_tag(query: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in query.as_bytes() {
+        hash ^= u32::from(*b);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
 }
 
 /// Appends confirmed Messages strictly after `prev.last_confirmed_id` plus current pending rows
@@ -475,6 +518,11 @@ pub(super) struct FastPrint {
     today: NaiveDate,
     me: Option<UserId>,
     new_divider: Option<MessageId>,
+    search_query: String,
+    search_len: usize,
+    search_first: Option<MessageId>,
+    search_last: Option<MessageId>,
+    search_has_more: bool,
 }
 
 pub(super) fn pending_key(state: &LobbyState) -> Vec<(String, bool, Vec<BlobId>)> {
@@ -505,6 +553,11 @@ impl FastPrint {
             today,
             me: state.me.clone(),
             new_divider,
+            search_query: state.search.query.clone(),
+            search_len: state.search.results.len(),
+            search_first: state.search.results.first().map(|m| m.id),
+            search_last: state.search.results.last().map(|m| m.id),
+            search_has_more: state.search.has_more || state.search.loading_more,
         }
     }
 
@@ -519,6 +572,11 @@ impl FastPrint {
             && self.today == other.today
             && self.me == other.me
             && self.new_divider == other.new_divider
+            && self.search_query == other.search_query
+            && self.search_len == other.search_len
+            && self.search_first == other.search_first
+            && self.search_last == other.search_last
+            && self.search_has_more == other.search_has_more
     }
 
     pub(super) fn same_chat(&self, other: &Self) -> bool {
@@ -543,6 +601,11 @@ pub(super) struct Fingerprint {
     /// The names a mention resolves against: rows built with other ones are built again.
     pub(super) names: MentionNames,
     pub(super) new_divider: Option<MessageId>,
+    pub(super) search_query: String,
+    pub(super) search_len: usize,
+    pub(super) search_first: Option<MessageId>,
+    pub(super) search_last: Option<MessageId>,
+    pub(super) search_has_more: bool,
 }
 
 impl Fingerprint {
@@ -567,6 +630,11 @@ impl Fingerprint {
             me: state.me.clone(),
             names,
             new_divider,
+            search_query: state.search.query.clone(),
+            search_len: state.search.results.len(),
+            search_first: state.search.results.first().map(|m| m.id),
+            search_last: state.search.results.last().map(|m| m.id),
+            search_has_more: state.search.has_more || state.search.loading_more,
         }
     }
 
@@ -579,6 +647,9 @@ impl Fingerprint {
         names: &MentionNames,
         tail: &TailGroup,
     ) -> bool {
+        if !state.search.query.is_empty() || !self.search_query.is_empty() {
+            return false;
+        }
         let Some(last_id) = tail.last_confirmed_id else {
             return false;
         };
@@ -633,6 +704,11 @@ impl Fingerprint {
             me: self.me.clone(),
             names: self.names.clone(),
             new_divider: self.new_divider,
+            search_query: self.search_query.clone(),
+            search_len: self.search_len,
+            search_first: self.search_first,
+            search_last: self.search_last,
+            search_has_more: self.search_has_more,
         }
     }
 }

@@ -78,8 +78,9 @@ impl FeedView {
         let Some(state) = self.session.read(cx).shared_state().cloned() else {
             return false;
         };
-        let older_changed = self.last_older != Some(state.older);
-        self.last_older = Some(state.older);
+        let older = effective_older(&state);
+        let older_changed = self.last_older != Some(older);
+        self.last_older = Some(older);
         let rows_changed = self.feed.sync(&state, lobby_client::today(), cx);
         rows_changed || older_changed
     }
@@ -106,7 +107,7 @@ impl FeedView {
 impl Render for FeedView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
-        let Some(older) = self.session.read(cx).state().map(|s| s.older) else {
+        let Some(older) = self.session.read(cx).state().map(effective_older) else {
             return gpui_kit::Empty.into_any_element();
         };
         let lobby = self.lobby.clone();
@@ -150,5 +151,17 @@ impl Render for FeedView {
             window,
             cx,
         )
+    }
+}
+
+fn effective_older(state: &lobby_client::LobbyState) -> lobby_client::Older {
+    if state.search.query.is_empty() {
+        state.older
+    } else if state.search.loading_more {
+        lobby_client::Older::Loading
+    } else if state.search.has_more {
+        lobby_client::Older::Available
+    } else {
+        lobby_client::Older::Beginning
     }
 }

@@ -664,3 +664,72 @@ async fn read_page(
 fn const_format(head: &'static str, tail: &'static str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!("{head}{tail}"))
 }
+
+/// Quotes every whitespace-separated term as a prefix match (`"term"*`), so user punctuation and
+/// FTS5 keywords (`AND`, `OR`, `NOT`, `NEAR`, `*`, `^`) never cause a syntax error.
+fn build_fts_query(raw: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for term in raw.split_whitespace() {
+        let clean: String = term.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() {
+            continue;
+        }
+        // Only pass terms containing at least one alphanumeric char; pure-punctuation terms
+        // tokenize to nothing in unicode61 and would produce an empty phrase.
+        if !clean.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let escaped = clean.replace('"', "\"\"");
+        parts.push(format!("\"{escaped}\"*"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+/// Full-text search over active Messages, newest first, and whether older matches exist.
+pub async fn search(
+    db: &Db,
+    raw_query: &str,
+    author: Option<&UserId>,
+    before: Option<MessageId>,
+    limit: u8,
+) -> Result<(Vec<Message>, bool), DbError> {
+    let Some(fts_query) = build_fts_query(raw_query) else {
+        return Ok((Vec::new(), false));
+    };
+    let mut conn = db.readers().acquire().await?;
+    let take = i64::from(limit) + 1;
+    let mut q = QueryBuilder::<Sqlite>::new(
+        "SELECT m.seq, m.content, m.reply_to, m.nonce, m.created_at, m.edited_at, m.rev, \
+                u.id AS author_id, u.username, u.avatar_blob_id, \
+                (u.deactivated_at IS NOT NULL) AS deactivated \
+         FROM messages_fts \
+         JOIN messages m ON m.seq = messages_fts.rowid \
+         JOIN users u ON u.id = m.author_id \
+         WHERE messages_fts MATCH ",
+    );
+    q.push_bind(fts_query);
+    q.push(" AND m.deleted_at IS NULL");
+    if let Some(before) = before {
+        q.push(" AND m.seq < ");
+        q.push_bind(before.get());
+    }
+    if let Some(author) = author {
+        q.push(" AND m.author_id = ");
+        q.push_bind(author.as_str());
+    }
+    q.push(" ORDER BY m.seq DESC LIMIT ");
+    q.push_bind(take);
+    let rows: Vec<Row> = q.build_query_as().fetch_all(&mut *conn).await?;
+    let has_more = rows.len() > usize::from(limit);
+    let mut messages = rows
+        .into_iter()
+        .take(usize::from(limit))
+        .map(Message::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+    with_attachments(&mut conn, &mut messages).await?;
+    Ok((messages, has_more))
+}

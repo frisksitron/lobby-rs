@@ -11,9 +11,10 @@ use std::{error::Error as _, future::Future, io, pin::Pin, sync::Arc, time::Dura
 use lobby_protocol::{
     AccessRequestId, AccessToken, Attachment, ErrorCode, ErrorDetail, ErrorEnvelope, JoinOutcome,
     JoinRequest, JoinStatus, JoinStatusRequest, LobbyInfo, MagicCodeRequest, MagicCodeRequested,
-    MagicCodeVerify, MessageChanges, MessagePage, OwnerTransfer, PROTOCOL_VERSION, RefreshRequest,
-    SessionTokens, SignOutRequest, UnixMs, User, UserId, Username, UsernameChange, VerifyOutcome,
-    routes::{self, ChangesQuery, HistoryQuery, UploadQuery},
+    MagicCodeVerify, MessageChanges, MessageId, MessagePage, OwnerTransfer, PROTOCOL_VERSION,
+    RefreshRequest, SessionTokens, SignOutRequest, UnixMs, User, UserId, Username, UsernameChange,
+    VerifyOutcome,
+    routes::{self, ChangesQuery, HistoryQuery, SearchQuery, UploadQuery},
 };
 use reqwest::{
     Method, RequestBuilder, StatusCode,
@@ -568,6 +569,21 @@ impl ApiClient {
             .await
     }
 
+    pub async fn search_messages(
+        &self,
+        q: &str,
+        before: Option<MessageId>,
+        limit: u8,
+    ) -> Result<MessagePage, ApiError> {
+        let query = SearchQuery {
+            q: q.to_owned(),
+            limit: Some(limit),
+            before,
+            author: None,
+        };
+        self.get_json(routes::MESSAGE_SEARCH, &query).await
+    }
+
     /// The raw bytes as the body, streamed in [`UPLOAD_CHUNK`]s with `progress` told the
     /// cumulative count. On 401 the token is refreshed
     /// once and the body replayed from its source (a file is opened again).
@@ -711,8 +727,8 @@ async fn upload_body(
 /// The newest page comes in READY, which can miss what was committed while it was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
-    Before(lobby_protocol::MessageId),
-    After(lobby_protocol::MessageId),
+    Before(MessageId),
+    After(MessageId),
     /// The newest page, for a READY whose page was empty while Messages up to its
     /// `lastMessageSeq` exist: there is no Message to fetch after.
     Latest,

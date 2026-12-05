@@ -481,3 +481,113 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
     );
     assert!(env.shutdown().await.is_clean());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
+    let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
+    let alice_auth = sign_in(&env, "alice").await;
+    let bob_auth = sign_in(&env, "bob").await;
+    let alice_token = access(&alice_auth);
+    let (mut a, _) = identify(&env.ws_url(), &alice_token).await;
+    let (mut b, _) = identify(&env.ws_url(), &access(&bob_auth)).await;
+    let _ = next_of(&mut a, "MEMBER_UPSERT").await;
+
+    let m1 = send_and_confirm(&mut a, "Deploying the rocket engine tonight").await;
+    let m1_id = m1["id"].as_i64().unwrap();
+    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+
+    let m2 = send_and_confirm(&mut b, "Rocket fuel looks nominal").await;
+    let m2_id = m2["id"].as_i64().unwrap();
+    let _ = next_of(&mut a, "MESSAGE_CREATE").await;
+
+    let m3 = send_and_confirm(&mut a, "See foo-bar (alpha) OR NOT *").await;
+    let m3_id = m3["id"].as_i64().unwrap();
+    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+
+    // Prefix match returns newest first and paginates with before=.
+    let first = get_auth(
+        env.addr,
+        "/api/v1/messages/search?q=rock&limit=1",
+        &alice_token,
+    )
+    .await
+    .json();
+    assert_eq!(first["hasMore"], json!(true));
+    assert_eq!(first["messages"][0]["id"], m2_id);
+
+    let second = get_auth(
+        env.addr,
+        &format!("/api/v1/messages/search?q=rock&limit=1&before={m2_id}"),
+        &alice_token,
+    )
+    .await
+    .json();
+    assert_eq!(second["hasMore"], json!(false));
+    assert_eq!(second["messages"][0]["id"], m1_id);
+
+    // Editing updates the FTS5 index: old term disappears, new term matches.
+    send_text(
+        &mut a,
+        &json!({
+            "t": "MESSAGE_EDIT",
+            "rid": "edit-fts-1",
+            "d": { "messageId": m1_id, "content": "Deploying the turbine tonight" }
+        })
+        .to_string(),
+    )
+    .await;
+    let _ = next_of(&mut b, "MESSAGE_UPDATE").await;
+
+    let old_term = get_auth(env.addr, "/api/v1/messages/search?q=engine", &alice_token)
+        .await
+        .json();
+    assert_eq!(old_term["messages"], json!([]));
+
+    let new_term = get_auth(env.addr, "/api/v1/messages/search?q=turbine", &alice_token)
+        .await
+        .json();
+    assert_eq!(new_term["messages"][0]["id"], m1_id);
+
+    // Deleting removes the Message from FTS5 search results.
+    send_text(
+        &mut a,
+        &json!({
+            "t": "MESSAGE_DELETE",
+            "rid": "del-fts-1",
+            "d": { "messageId": m1_id }
+        })
+        .to_string(),
+    )
+    .await;
+    let _ = next_of(&mut b, "MESSAGE_REMOVED").await;
+
+    let after_del = get_auth(env.addr, "/api/v1/messages/search?q=turbine", &alice_token)
+        .await
+        .json();
+    assert_eq!(after_del["messages"], json!([]));
+
+    // Punctuation and FTS5 operators never cause a 500 or syntax error.
+    for encoded in [
+        "foo-bar",
+        "%28alpha%29",
+        "OR%20NOT%20%2A",
+        "---%20%3F%3F%3F%20%28%29",
+        "%22quoted%22",
+    ] {
+        let res = get_auth(
+            env.addr,
+            &format!("/api/v1/messages/search?q={encoded}"),
+            &alice_token,
+        )
+        .await;
+        assert_eq!(res.status, 200, "query {encoded:?} should succeed");
+    }
+    let punct = get_auth(env.addr, "/api/v1/messages/search?q=foo-bar", &alice_token)
+        .await
+        .json();
+    assert_eq!(punct["messages"][0]["id"], m3_id);
+
+    let empty = get_auth(env.addr, "/api/v1/messages/search?q=%20%20", &alice_token).await;
+    assert_envelope(&empty, 400, "INVALID_REQUEST");
+    assert!(env.shutdown().await.is_clean());
+}

@@ -340,6 +340,9 @@ impl Session {
             } => self.set_reaction(message_id, emoji, active, now),
             Intent::Typing => self.typing(now),
             Intent::LoadOlder => self.load_older(),
+            Intent::Search(query) => self.search(query),
+            Intent::SearchMore => self.search_more(),
+            Intent::ClearSearch => self.clear_search(),
             Intent::Attach(source) => self.attach(source),
             Intent::AttachFailed(e) => self.attach_refused(&e),
             Intent::RetryAttachment(id) => self.retry_attachment(id),
@@ -434,6 +437,11 @@ impl Session {
         match done {
             Done::Messages { page, result } => return self.on_history(page, result, now),
             Done::Changes { to, result } => self.on_changes(to, result),
+            Done::Searched {
+                query,
+                before,
+                result,
+            } => self.on_searched(query, before, result),
             Done::Decided { id, vouch, result } => return self.decided(&id, vouch, result),
             Done::OwnerActed {
                 user,

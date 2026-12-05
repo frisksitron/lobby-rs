@@ -7,7 +7,7 @@ use axum::{
 use lobby_protocol::{
     HeldHistory, MessageChanges, MessageDelete, MessageEdit, MessagePage, MessageSend, ReactionSet,
     ReadyHistory, Rid, UserId, content, limits,
-    routes::{ChangesQuery, HistoryQuery},
+    routes::{ChangesQuery, HistoryQuery, SearchQuery},
 };
 use tokio::time::Instant;
 use tracing::debug;
@@ -207,4 +207,43 @@ pub async fn changes(
         "message changes"
     );
     Ok(Json(changes))
+}
+
+pub async fn search(
+    State(app): State<App>,
+    AuthUser(who): AuthUser,
+    query: Result<Query<SearchQuery>, QueryRejection>,
+) -> Result<Json<MessagePage>, ApiError> {
+    let Query(query) = query.map_err(|e| ApiError::invalid_request(e.body_text()))?;
+    let trimmed = query.q.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::invalid_request(
+            "Query parameter 'q' must not be empty",
+        ));
+    }
+    if trimmed.chars().count() > limits::SEARCH_QUERY_MAX_CHARS {
+        return Err(ApiError::invalid_request(format!(
+            "Query parameter 'q' must be at most {} characters",
+            limits::SEARCH_QUERY_MAX_CHARS
+        )));
+    }
+    let limit = match query.limit {
+        None => limits::SEARCH_DEFAULT,
+        Some(l) if (1..=limits::SEARCH_MAX).contains(&l) => l,
+        Some(_) => {
+            return Err(ApiError::invalid_request(format!(
+                "Query parameter 'limit' must be between 1 and {}",
+                limits::SEARCH_MAX
+            )));
+        }
+    };
+    let (messages, has_more) =
+        messages::search(&app.db, trimmed, query.author.as_ref(), query.before, limit).await?;
+    debug!(
+        user = %who.user,
+        returned = messages.len(),
+        has_more,
+        "message search"
+    );
+    Ok(Json(MessagePage { messages, has_more }))
 }

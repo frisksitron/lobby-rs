@@ -173,6 +173,7 @@ mod tests {
             "icons/volume-2.svg",
             "icons/volume-x.svg",
             "icons/reply.svg",
+            "icons/search.svg",
         ] {
             let svg = LobbyAssets.load(path).unwrap().expect(path);
             // Some SVGs start with an XML prolog.

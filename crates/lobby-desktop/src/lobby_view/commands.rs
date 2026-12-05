@@ -192,6 +192,7 @@ impl LobbyView {
             }
             FeedOlder => self.load_older(cx),
             FeedLatest => self.feed.update(cx, |f, cx| f.jump(cx)),
+            FeedSearch => self.toggle_search(window, cx),
             NotificationsToggle => self.set_center_open(!self.center_open, window, cx),
             NotificationsClear => {
                 self.issues.update(cx, |c, cx| c.clear(cx));

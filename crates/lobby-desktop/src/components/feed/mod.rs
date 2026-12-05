@@ -8,6 +8,7 @@
 //! re-measures only what changed. The scroller's list is top-aligned, so a blank first row fills
 //! what a short chat leaves above it, keeping its Messages on the composer.
 
+mod highlight;
 mod rows;
 
 use std::{
@@ -314,6 +315,11 @@ impl Feed {
         if self.fast.as_ref().is_some_and(|prev| prev.same(&fast)) {
             return false;
         }
+        let was_searching = self
+            .print
+            .as_ref()
+            .is_some_and(|p| !p.search_query.is_empty());
+        let now_searching = !state.search.query.is_empty();
         let names = self.mention_names(state);
         let can_tail = !self.rows.is_empty()
             && self
@@ -357,6 +363,11 @@ impl Feed {
                     me: state.me.clone(),
                     names: names.clone(),
                     new_divider: self.new_divider,
+                    search_query: state.search.query.clone(),
+                    search_len: state.search.results.len(),
+                    search_first: state.search.results.first().map(|m| m.id),
+                    search_last: state.search.results.last().map(|m| m.id),
+                    search_has_more: state.search.has_more || state.search.loading_more,
                 }
             } else {
                 Fingerprint::of(state, today, self.new_divider, names.clone())
@@ -382,8 +393,9 @@ impl Feed {
         };
         let old = std::mem::replace(&mut self.rows, new.clone());
         self.refill = true;
-        if old.is_empty() || new.is_empty() {
+        if old.is_empty() || new.is_empty() || was_searching != now_searching {
             self.changes.push(Change::Reset(new.len() + 1));
+            self.changes.push(Change::ToEnd);
             self.unseen.set(0);
             self.first_unseen.set(None);
             return true;
@@ -1045,6 +1057,7 @@ fn message_row(
             .selectable(true)
             .selection_format(SelectionFormat::Plain)
             .plugin(MentionChip::new(m.mine, cards.on_mention.clone()))
+            .plugin(highlight::SearchHighlight::new(m.mine))
             .when(meta_ends_text, |text| text.plugin(MetaRoom::of(m)))
             .style(chat_text_style(cx, pad_x))
             .text_size(u(BODY_TEXT_SIZE))

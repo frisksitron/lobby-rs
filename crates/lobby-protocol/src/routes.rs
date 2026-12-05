@@ -25,6 +25,7 @@ pub const USERS_ME_AVATAR: &str = api!("/users/me/avatar");
 pub const LOBBY_ICON: &str = api!("/lobby/icon");
 pub const MESSAGES: &str = api!("/messages");
 pub const MESSAGE_CHANGES: &str = api!("/messages/changes");
+pub const MESSAGE_SEARCH: &str = api!("/messages/search");
 pub const VOUCH: &str = api!("/access-requests/{id}/vouch");
 pub const DECLINE: &str = api!("/access-requests/{id}/decline");
 pub const REMOVE_MEMBER: &str = api!("/members/{id}/remove");
@@ -78,4 +79,16 @@ pub struct ChangesQuery {
 pub struct UploadQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchQuery {
+    pub q: String,
+    /// 1 to `SEARCH_MAX`; absent means `SEARCH_DEFAULT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<UserId>,
 }

@@ -115,6 +115,12 @@ fn table() -> Vec<Route> {
             PerWindow(60),
             get(chat::changes),
         ),
+        route(
+            Json,
+            routes::MESSAGE_SEARCH,
+            PerWindow(60),
+            get(chat::search),
+        ),
         route(Json, routes::VOUCH, PerWindow(5), post(members::vouch)),
         route(Json, routes::DECLINE, PerWindow(5), post(members::decline)),
         route(

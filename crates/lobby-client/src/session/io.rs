@@ -9,7 +9,8 @@ use std::{
 };
 
 use lobby_protocol::{
-    AccessRequestId, Attachment, LobbyInfo, MessageChanges, MessagePage, User, UserId, Username,
+    AccessRequestId, Attachment, LobbyInfo, MessageChanges, MessageId, MessagePage, User, UserId,
+    Username,
 };
 use tokio::{runtime::Handle, sync::mpsc};
 use tokio_util::task::AbortOnDropHandle;
@@ -40,6 +41,11 @@ pub(super) enum Op {
     Changes {
         after: u64,
         to: u64,
+    },
+    Search {
+        query: String,
+        before: Option<MessageId>,
+        limit: u8,
     },
     Decide {
         id: AccessRequestId,
@@ -82,6 +88,11 @@ pub(super) enum Done {
     Changes {
         to: u64,
         result: Result<MessageChanges, ApiError>,
+    },
+    Searched {
+        query: String,
+        before: Option<MessageId>,
+        result: Result<MessagePage, ApiError>,
     },
     Decided {
         id: AccessRequestId,
@@ -141,6 +152,7 @@ impl IoRunner {
             } => "messages:older".to_owned(),
             Op::Messages { .. } => "messages".to_owned(),
             Op::Changes { .. } => "messages:changes".to_owned(),
+            Op::Search { .. } => "messages:search".to_owned(),
             Op::Decide { id, .. } => format!("decide:{}", id.as_str()),
             Op::Owner { user, .. } => format!("owner:{user}"),
             Op::Upload { key, .. } => upload_task_key(key.draft),
@@ -159,6 +171,10 @@ impl IoRunner {
 
     pub(super) fn cancel_upload(&mut self, draft: DraftId) {
         self.tasks.remove(&upload_task_key(draft));
+    }
+
+    pub(super) fn cancel_search(&mut self) {
+        self.tasks.remove("messages:search");
     }
 
     /// Starts the media of a new call, stopping any before it.
@@ -208,6 +224,18 @@ async fn perform(api: &ApiClient, op: Op, events: &mpsc::Sender<SessionEvent>) -
             to,
             result: api.message_changes(after).await,
         },
+        Op::Search {
+            query,
+            before,
+            limit,
+        } => {
+            let result = api.search_messages(&query, before, limit).await;
+            Done::Searched {
+                query,
+                before,
+                result,
+            }
+        }
         Op::Decide { id, vouch } => {
             let result = if vouch {
                 api.vouch(&id).await

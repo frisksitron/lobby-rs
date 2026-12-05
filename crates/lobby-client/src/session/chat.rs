@@ -666,4 +666,114 @@ impl Session {
         }
         fx
     }
+
+    pub(super) fn search(&mut self, raw_query: String) {
+        let query = raw_query.trim().to_owned();
+        if query.is_empty() {
+            self.clear_search();
+            return;
+        }
+        if query.chars().count() > limits::SEARCH_QUERY_MAX_CHARS {
+            self.io.cancel_search();
+            self.state.search.query = query;
+            self.state.search.results.clear();
+            self.state.search.has_more = false;
+            self.state.search.loading = false;
+            self.state.search.loading_more = false;
+            self.state.search.error = Some(format!(
+                "Search query is too long (at most {} characters).",
+                limits::SEARCH_QUERY_MAX_CHARS
+            ));
+            return;
+        }
+        self.state.search.query = query.clone();
+        self.state.search.loading = true;
+        self.state.search.loading_more = false;
+        self.state.search.error = None;
+        self.io.run(Op::Search {
+            query,
+            before: None,
+            limit: limits::SEARCH_DEFAULT,
+        });
+    }
+
+    pub(super) fn search_more(&mut self) {
+        if self.state.search.loading
+            || self.state.search.loading_more
+            || !self.state.search.has_more
+            || self.state.search.query.is_empty()
+        {
+            return;
+        }
+        let Some(before) = self.state.search.results.last().map(|m| m.id) else {
+            return;
+        };
+        let query = self.state.search.query.clone();
+        self.state.search.loading_more = true;
+        self.state.search.error = None;
+        self.io.run(Op::Search {
+            query,
+            before: Some(before),
+            limit: limits::SEARCH_DEFAULT,
+        });
+    }
+
+    pub(super) fn clear_search(&mut self) {
+        self.io.cancel_search();
+        self.state.search = crate::state::SearchState::default();
+    }
+
+    pub(super) fn on_searched(
+        &mut self,
+        query: String,
+        before: Option<MessageId>,
+        result: Result<MessagePage, ApiError>,
+    ) {
+        if self.state.search.query != query {
+            return;
+        }
+        self.state.search.loading = false;
+        self.state.search.loading_more = false;
+        match result {
+            Ok(page) => {
+                self.state.search.error = None;
+                self.state.search.has_more = page.has_more;
+                if before.is_none() {
+                    self.state.search.results =
+                        page.messages.into_iter().map(std::sync::Arc::new).collect();
+                } else {
+                    for msg in page.messages {
+                        if !self.state.search.results.iter().any(|m| m.id == msg.id) {
+                            self.state.search.results.push(std::sync::Arc::new(msg));
+                        }
+                    }
+                }
+            }
+            Err(e) if e.status == Some(404) => {
+                // Older servers without `/messages/search` fall back to filtering loaded history.
+                let terms: Vec<String> = query
+                    .split_whitespace()
+                    .map(str::to_lowercase)
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                self.state.search.error = None;
+                self.state.search.has_more = false;
+                self.state.search.results = self
+                    .state
+                    .chat
+                    .values()
+                    .rev()
+                    .filter(|m| {
+                        let lower = m.content.to_lowercase();
+                        terms.iter().all(|t| lower.contains(t.as_str()))
+                    })
+                    .cloned()
+                    .collect();
+            }
+            Err(e) => {
+                warn!(error = %e, "message search failed");
+                self.state.search.error = Some(e.message);
+            }
+        }
+    }
 }

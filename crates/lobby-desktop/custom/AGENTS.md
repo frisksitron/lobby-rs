@@ -48,9 +48,9 @@ reserved too. Ctrl+Shift+C and Ctrl+Shift+X keep the composer's formatting meani
 and may be rebound. AltGr character input always goes to the text field.
 Fn is accepted only on macOS, where GPUI reports it.
 
-Lobby's defaults are Ctrl+Q (Quit), Ctrl+, (Settings), Ctrl+=, Ctrl++, Ctrl+Shift+= (bigger),
-Ctrl+- (smaller), Ctrl+0 (100%), Ctrl+1 through Ctrl+9 (switch Lobby), and Ctrl+Alt+Left/Right
-(member list's edge). In the focused composer only: Ctrl+B (bold), Ctrl+I (italic),
+Lobby's defaults are Ctrl+Q (Quit), Ctrl+, (Settings), Ctrl+F (search Messages), Ctrl+=, Ctrl++,
+Ctrl+Shift+= (bigger), Ctrl+- (smaller), Ctrl+0 (100%), Ctrl+1 through Ctrl+9 (switch Lobby), and
+Ctrl+Alt+Left/Right (member list's edge). In the focused composer only: Ctrl+B (bold), Ctrl+I (italic),
 Ctrl+Shift+X (strikethrough), Ctrl+E (code), Ctrl+Shift+C (code block), Ctrl+Shift+8 (bullets),
 Ctrl+Shift+7 (numbers), Ctrl+Shift+9 (quote), Ctrl+K (link). A custom binding works anywhere in
 the window; commands that need the composer act on its current selection and focus it.
@@ -151,6 +151,7 @@ Message menu until a shipped surface lets a key name a Message.
 | `composer.link` | none | Insert a link at the composer's selection. | the window |
 | `feed.older` | none | Load older Messages. | the window |
 | `feed.latest` | none | Jump to the newest Messages. | the window |
+| `feed.search` | none | Search Messages in this Lobby. | the window |
 | `notifications.toggle` | none | Open or close the Notification Center. | the window |
 | `notifications.clear` | none | Clear the Notification Center's Issues. | the window |
 | `connection.retry` | none | Try connecting to the Lobby now. | me |

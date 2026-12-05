@@ -77,8 +77,8 @@ pub use settings::{
     step_ui_scale,
 };
 pub use state::{
-    AccountOp, Changes, History, LobbyState, Older, OwnerAction, PendingMessage, Shortfall,
-    StrainCause, StrainRole, StrainWarning, VoicePhase, WatchUi,
+    AccountOp, Changes, History, LobbyState, Older, OwnerAction, PendingMessage, SearchState,
+    Shortfall, StrainCause, StrainRole, StrainWarning, VoicePhase, WatchUi,
 };
 pub use task::{ClientTask, TaskGone};
 pub use time::{

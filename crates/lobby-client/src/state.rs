@@ -231,6 +231,16 @@ impl AccountUi {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchState {
+    pub query: String,
+    pub results: Vec<Arc<Message>>,
+    pub has_more: bool,
+    pub loading: bool,
+    pub loading_more: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LobbyState {
     pub phase: Phase,
@@ -263,6 +273,7 @@ pub struct LobbyState {
     /// The owner's actions sent and not yet answered, one per Member.
     pub owner_acting: BTreeMap<UserId, OwnerAction>,
     pub account: AccountUi,
+    pub search: SearchState,
 }
 
 impl Default for LobbyState {
@@ -288,6 +299,7 @@ impl Default for LobbyState {
             deciding: BTreeSet::new(),
             owner_acting: BTreeMap::new(),
             account: AccountUi::default(),
+            search: SearchState::default(),
         }
     }
 }

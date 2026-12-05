@@ -217,6 +217,7 @@ table! {
         Composer, ["ctrl-k"];
     FeedOlder, "feed.older", None, "Load older Messages.", Window, Window, [];
     FeedLatest, "feed.latest", None, "Jump to the newest Messages.", Window, Window, [];
+    FeedSearch, "feed.search", None, "Search Messages in this Lobby.", Window, Window, ["ctrl-f"];
     NotificationsToggle, "notifications.toggle", None, "Open or close the Notification Center.",
         Window, Window, [];
     NotificationsClear, "notifications.clear", None, "Clear the Notification Center's Issues.",

@@ -37,6 +37,12 @@ pub enum Intent {
     },
     Typing,
     LoadOlder,
+    /// Full-text search over Messages in this Lobby; empty query clears results.
+    Search(String),
+    /// Load the next page of matches for the current search query.
+    SearchMore,
+    /// Cancel any in-flight search and clear results.
+    ClearSearch,
     /// A picked, dropped or pasted file.
     Attach(DraftSource),
     /// A pick that gave nothing to attach (a folder, an unreadable file, a picture that did not

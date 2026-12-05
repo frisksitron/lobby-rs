@@ -12,6 +12,7 @@ mod notifications;
 mod overlay;
 mod own_card;
 pub mod place;
+mod search;
 mod share;
 mod toasts;
 mod voice;
@@ -129,6 +130,9 @@ pub struct LobbyView {
     /// The docked member sidebar and its drag handle, drawn cached.
     sidebar: Entity<body::Sidebar>,
     pub feed: Entity<FeedView>,
+    pub search: Entity<search::SearchBar>,
+    /// Target Message still being fetched via older pages after a reply-quote or search click.
+    pending_jump: Option<(MessageId, usize)>,
     /// The decoded attachment images: one owner, which frees their atlas tiles.
     pub images: Entity<MediaImages>,
     /// The saved Lobbies' icons, for the title bar's switcher.
@@ -247,6 +251,20 @@ impl LobbyView {
         let members = cx
             .new(|cx| MemberList::new(session.clone(), lobbies.clone(), images.clone(), voice, cx));
         let lobby = cx.weak_entity();
+        let search = cx.new(|cx| {
+            let close_lobby = lobby.clone();
+            search::SearchBar::new(
+                session.clone(),
+                Rc::new(move |window, cx| {
+                    let _ = close_lobby.update(cx, |v, cx| {
+                        v.focus_composer(window, cx);
+                        cx.notify();
+                    });
+                }),
+                window,
+                cx,
+            )
+        });
         let sidebar = cx.new(|_| {
             body::Sidebar::new(body::Hands {
                 lobby,
@@ -270,6 +288,7 @@ impl LobbyView {
             // The bell's "Send again" and the members button follow these two.
             cx.observe(&composer, |_, _, cx| cx.notify()),
             cx.observe(&members, |_, _, cx| cx.notify()),
+            cx.observe(&search, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &session,
                 window,
@@ -347,6 +366,8 @@ impl LobbyView {
             members,
             sidebar,
             feed,
+            search,
+            pending_jump: None,
             images,
             icons,
             attachment_dialog: None,
@@ -507,6 +528,7 @@ impl LobbyView {
             self.history_notified = false;
         }
         self.arm_waits(waits, cx);
+        self.advance_pending_jump(cx);
         cx.notify();
     }
 
@@ -727,9 +749,78 @@ impl LobbyView {
                 });
             }
             MessageChange::JumpTo(target) => {
-                self.feed
-                    .update(cx, |f, cx| f.scroll_to_message(target, cx));
+                self.jump_to_message(target, window, cx);
             }
+        }
+    }
+
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_some() {
+            cx.emit(LobbyViewEvent::LeaveSettings);
+        }
+        let open = self.search.read(cx).is_open();
+        if open {
+            self.search
+                .update(cx, |bar, cx| bar.close_from_parent(window, cx));
+            self.focus_composer(window, cx);
+        } else {
+            self.search.update(cx, |bar, cx| bar.open(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Scrolls the feed to `target`, loading older pages (up to 10) if `target` is not yet in
+    /// the local feed window.
+    pub fn jump_to_message(
+        &mut self,
+        target: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const MAX_JUMP_PAGES: usize = 10;
+        if self.search.read(cx).is_open() {
+            self.search
+                .update(cx, |bar, cx| bar.close_from_parent(window, cx));
+        }
+        let loaded = self
+            .session
+            .read(cx)
+            .state()
+            .is_some_and(|s| s.chat.contains_key(&target));
+        if loaded {
+            self.pending_jump = None;
+            self.feed
+                .update(cx, |f, cx| f.scroll_to_message(target, cx));
+            return;
+        }
+        let can_load_older = self
+            .session
+            .read(cx)
+            .state()
+            .is_some_and(|s| s.older != lobby_client::Older::Beginning);
+        if can_load_older {
+            self.pending_jump = Some((target, MAX_JUMP_PAGES));
+            self.load_older(cx);
+        }
+    }
+
+    fn advance_pending_jump(&mut self, cx: &mut Context<Self>) {
+        let Some((target, remaining)) = self.pending_jump else {
+            return;
+        };
+        let Some(state) = self.session.read(cx).state() else {
+            self.pending_jump = None;
+            return;
+        };
+        if state.chat.contains_key(&target) {
+            self.pending_jump = None;
+            self.feed
+                .update(cx, |f, cx| f.scroll_to_message(target, cx));
+        } else if remaining == 0 || state.older == lobby_client::Older::Beginning {
+            self.pending_jump = None;
+        } else if state.older == lobby_client::Older::Available {
+            self.pending_jump = Some((target, remaining - 1));
+            self.load_older(cx);
         }
     }
 
@@ -749,8 +840,17 @@ impl LobbyView {
     }
 
     pub fn load_older(&mut self, cx: &mut Context<Self>) {
-        self.session
-            .update(cx, |s, cx| s.dispatch(Intent::LoadOlder, cx));
+        let searching = self
+            .session
+            .read(cx)
+            .state()
+            .is_some_and(|s| !s.search.query.is_empty());
+        let intent = if searching {
+            Intent::SearchMore
+        } else {
+            Intent::LoadOlder
+        };
+        self.session.update(cx, |s, cx| s.dispatch(intent, cx));
         cx.notify();
     }
 
@@ -782,6 +882,30 @@ impl LobbyView {
     }
 
     fn placeholder(&self, state: &LobbyState, tall: bool, cx: &Context<Self>) -> AnyElement {
+        if !state.search.query.is_empty() {
+            let text = if state.search.loading {
+                "Searching...".to_owned()
+            } else if let Some(err) = state.search.error.as_ref() {
+                err.clone()
+            } else {
+                format!("No messages matching \"{}\"", state.search.query)
+            };
+            let color = if state.search.error.is_some() {
+                cx.theme().danger
+            } else {
+                cx.theme().muted_foreground
+            };
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(u(24.))
+                .text_sm()
+                .text_color(color)
+                .child(text)
+                .into_any_element();
+        }
         let alone = state.members.len() <= 1;
         let origin = self.session.read(cx).origin();
         let invite: Option<SharedString> = alone

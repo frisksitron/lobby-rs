@@ -219,6 +219,15 @@ impl LobbyView {
                 .cached(StyleRefinement::default().size_full())
                 .into_any_element()
         });
+        let search_open = self.search.read(cx).is_open();
+        let search_bar = search_open.then(|| {
+            div()
+                .flex_none()
+                .px(u(column.visible_inset()))
+                .pt(u(PAGE_TOP_INSET))
+                .pb(u(6.))
+                .child(self.search.clone())
+        });
         let feed_area = self
             .feed_area(feed, parts.typing.take(), column)
             .flex_1()
@@ -239,6 +248,7 @@ impl LobbyView {
             .pb(u(PAGE_INSET))
             .when(has_viewer, |p| p.pt(u(PAGE_TOP_INSET)))
             .children(viewer)
+            .children(search_bar)
             .child(feed_area)
             .child(composer)
             .test_support();
