@@ -218,10 +218,10 @@ impl Default for Config {
                 ping_interval: Duration::from_secs(10),
                 pong_timeout: Duration::from_secs(15),
                 write_timeout: Duration::from_secs(10),
-                outbound_queue: 256,
-                max_frame_bytes: 65_536,
+                outbound_queue: 1024,
+                max_frame_bytes: 262_144,
                 max_unidentified_per_ip: 20,
-                max_unidentified_global: 200,
+                max_unidentified_global: 500,
                 send_every: Duration::from_millis(200),
             },
             database: DatabaseConfig {

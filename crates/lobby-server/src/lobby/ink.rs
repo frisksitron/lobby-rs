@@ -16,20 +16,29 @@ use tokio::{sync::Notify, time::Instant};
 pub const INK_QUEUE_BATCHES: usize = 32;
 /// A batch older than this is not worth drawing: the board fades a stroke in 3 s.
 pub const INK_MAX_AGE: Duration = Duration::from_millis(750);
+/// Ephemeral hints (such as `TYPING_START`) drop oldest before they ever kick a connection.
+pub const EPHEMERAL_QUEUE_FRAMES: usize = 128;
+pub const EPHEMERAL_MAX_AGE: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct InkQueue(Arc<Shared>);
 
 struct Shared {
     capacity: usize,
+    max_age: Duration,
     frames: Mutex<VecDeque<(Instant, Utf8Bytes)>>,
     ready: Notify,
 }
 
 impl InkQueue {
     pub fn new(capacity: usize) -> Self {
+        Self::with_max_age(capacity, INK_MAX_AGE)
+    }
+
+    pub fn with_max_age(capacity: usize, max_age: Duration) -> Self {
         Self(Arc::new(Shared {
             capacity,
+            max_age,
             frames: Mutex::new(VecDeque::with_capacity(capacity)),
             ready: Notify::new(),
         }))
@@ -52,7 +61,7 @@ impl InkQueue {
         let now = Instant::now();
         let mut frames = self.0.frames.lock().unwrap_or_else(PoisonError::into_inner);
         while let Some((queued_at, frame)) = frames.pop_front() {
-            if now.saturating_duration_since(queued_at) <= INK_MAX_AGE {
+            if now.saturating_duration_since(queued_at) <= self.0.max_age {
                 return Some(frame);
             }
         }

@@ -24,10 +24,10 @@ identify_timeout = "10s"
 ping_interval = "10s"
 pong_timeout = "15s"
 write_timeout = "10s"
-outbound_queue = 256
-max_frame_bytes = 65536
+outbound_queue = 1024
+max_frame_bytes = 262144
 max_unidentified_per_ip = 20          # 0 = unlimited
-max_unidentified_global = 200         # 0 = unlimited
+max_unidentified_global = 500         # 0 = unlimited
 send_every = "200ms"                  # a Member's sends after a burst of five (http.rate_limits)
 
 [database]

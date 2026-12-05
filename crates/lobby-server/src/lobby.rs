@@ -7,7 +7,7 @@ mod ink;
 mod kick;
 
 pub use self::{
-    ink::{INK_QUEUE_BATCHES, InkQueue},
+    ink::{EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, INK_QUEUE_BATCHES, InkQueue},
     kick::{CloseReason, Kick},
 };
 
@@ -67,6 +67,8 @@ pub struct Conn {
     pub id: ConnId,
     pub session: SessionId,
     pub tx: mpsc::Sender<Utf8Bytes>,
+    /// Ephemeral hints (`TYPING_START`): drops oldest when full, never kicks the connection.
+    pub ephemeral: InkQueue,
     /// Ink only: it drops when full, so it never kicks the connection.
     pub ink: InkQueue,
     pub kick: Kick,
@@ -466,50 +468,64 @@ impl Lobby {
 
     /// Called while the DB writer is held, so commit order is broadcast order.
     pub fn broadcast_message(&self, message: &Message) {
-        let mut state = self.lock();
+        let frame = Utf8Bytes::from(
+            ServerMsg::MessageCreate {
+                message: message.clone(),
+            }
+            .encode(),
+        );
         let seq = message.id.get() as u64;
+        let mut state = self.lock();
         state.last_message_seq = state.last_message_seq.max(seq);
-        state.fan_out(&ServerMsg::MessageCreate {
-            message: message.clone(),
-        });
+        state.fan_out_frame(frame, None);
     }
 
     /// Called while the DB writer is held, as [`Self::broadcast_message`] is.
     pub fn message_updated(&self, message: &Message) {
+        let frame = Utf8Bytes::from(
+            ServerMsg::MessageUpdate {
+                message: message.clone(),
+            }
+            .encode(),
+        );
+        let rev = message.rev.unwrap_or(0);
         let mut state = self.lock();
-        state.last_change_rev = state.last_change_rev.max(message.rev.unwrap_or(0));
-        state.fan_out(&ServerMsg::MessageUpdate {
-            message: message.clone(),
-        });
+        state.last_change_rev = state.last_change_rev.max(rev);
+        state.fan_out_frame(frame, None);
     }
 
     /// Called while the DB writer is held, as [`Self::broadcast_message`] is.
     pub fn message_removed(&self, message_id: MessageId, rev: u64) {
+        let frame =
+            Utf8Bytes::from(ServerMsg::MessageRemoved(MessageRemoved { message_id, rev }).encode());
         let mut state = self.lock();
         state.last_change_rev = state.last_change_rev.max(rev);
-        state.fan_out(&ServerMsg::MessageRemoved(MessageRemoved {
-            message_id,
-            rev,
-        }));
+        state.fan_out_frame(frame, None);
     }
 
     pub fn typing(&self, user: &UserId, conn: ConnId) {
-        let mut state = self.lock();
+        let frame = Utf8Bytes::from(
+            ServerMsg::TypingStart(TypingStart {
+                user_id: user.clone(),
+            })
+            .encode(),
+        );
+        let state = self.lock();
         if state.conn(user, conn).is_none() {
             return;
         }
-        state.fan_out_except(
-            user,
-            &ServerMsg::TypingStart(TypingStart {
-                user_id: user.clone(),
-            }),
-        );
+        let now = Instant::now();
+        for (other, c) in state.conns.iter().filter(|(u, _)| *u != user) {
+            let _ = other;
+            c.ephemeral.push(frame.clone(), now);
+        }
     }
 
     /// The idempotent answer to an already stored nonce goes to the sender only.
     pub fn reply_to(&self, user: &UserId, conn: ConnId, msg: &ServerMsg) {
+        let frame = Utf8Bytes::from(msg.encode());
         let mut state = self.lock();
-        state.send_to(user, conn, Utf8Bytes::from(msg.encode()));
+        state.send_to(user, conn, frame);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -736,29 +752,51 @@ impl LobbyState {
     /// Serialized once, then `try_send` to every connection. A full queue means a consumer
     /// that stopped reading: it is kicked with 4008 and leaves like any other connection.
     fn fan_out(&mut self, msg: &ServerMsg) {
-        self.fan_out_to(msg, None);
+        self.fan_out_frame(Utf8Bytes::from(msg.encode()), None);
     }
 
-    fn fan_out_except(&mut self, except: &UserId, msg: &ServerMsg) {
-        self.fan_out_to(msg, Some(except));
-    }
-
-    fn fan_out_to(&mut self, msg: &ServerMsg, except: Option<&UserId>) {
-        let frame = Utf8Bytes::from(msg.encode());
-        let mut gone = Vec::new();
-        for (user, conn) in self.conns.iter().filter(|(u, _)| Some(*u) != except) {
-            match conn.tx.try_send(frame.clone()) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    warn!(%user, conn = conn.id.0, "slow consumer");
-                    conn.kick.kick(CloseReason::SlowConsumer);
-                    gone.push(user.clone());
+    /// Non-recursive fan-out: evicts every slow or closed connection from `conns` first so an
+    /// eviction wave cannot recurse back into doomed connections.
+    fn fan_out_frame(&mut self, frame: Utf8Bytes, except: Option<&UserId>) {
+        let mut pending: VecDeque<(Utf8Bytes, Option<UserId>)> = VecDeque::new();
+        pending.push_back((frame, except.cloned()));
+        while let Some((frame, except)) = pending.pop_front() {
+            let mut gone = Vec::new();
+            for (user, conn) in self
+                .conns
+                .iter()
+                .filter(|(u, _)| except.as_ref() != Some(*u))
+            {
+                match conn.tx.try_send(frame.clone()) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        warn!(%user, conn = conn.id.0, "slow consumer");
+                        conn.kick.kick(CloseReason::SlowConsumer);
+                        gone.push(user.clone());
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => gone.push(user.clone()),
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => gone.push(user.clone()),
             }
-        }
-        for user in gone {
-            self.drop_conn(&user, VoiceEndReason::ConnectionLost);
+            if gone.is_empty() {
+                continue;
+            }
+            let now = Instant::now();
+            for user in gone {
+                let Some(conn) = self.conns.remove(&user) else {
+                    continue;
+                };
+                self.conn_gone(&user, conn.id, VoiceEndReason::ConnectionLost, now);
+                if let Some(row) = self.members.get_mut(&user)
+                    && row.presence != Presence::Offline
+                {
+                    row.presence = Presence::Offline;
+                    if !self.draining {
+                        let member = row.profile.member(row.presence, self.voice.view(&user));
+                        let f = Utf8Bytes::from(ServerMsg::MemberUpsert { member }.encode());
+                        pending.push_back((f, None));
+                    }
+                }
+            }
         }
     }
 

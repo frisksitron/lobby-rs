@@ -18,7 +18,10 @@ use crate::{
     chat::{self, ChatError},
     domain::{Authenticated, WriteError},
     limits::{SlidingWindow, retry_error},
-    lobby::{CloseReason, Conn, HistoryRead, INK_QUEUE_BATCHES, InkQueue, Kick, RegisterError},
+    lobby::{
+        CloseReason, Conn, EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, HistoryRead,
+        INK_QUEUE_BATCHES, InkQueue, Kick, RegisterError,
+    },
     refusal,
     server::App,
     tiers::ConnId,
@@ -43,11 +46,13 @@ where
     let ws = &app.cfg.ws;
     let kick = Kick::child_of(&app.conns.tier.token);
     let (out_tx, out_rx) = mpsc::channel::<Utf8Bytes>(ws.outbound_queue);
+    let ephemeral = InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
     let ink = InkQueue::new(INK_QUEUE_BATCHES);
     let writer = app.conns.tier.tracker.spawn(
         writer::run(
             sink,
             out_rx,
+            ephemeral.clone(),
             ink.clone(),
             kick.clone(),
             ws.ping_interval,
@@ -63,6 +68,7 @@ where
     });
     let out = Out {
         tx: out_tx,
+        ephemeral,
         ink,
         kick: kick.clone(),
     };
@@ -129,6 +135,7 @@ where
 
 struct Out {
     tx: mpsc::Sender<Utf8Bytes>,
+    ephemeral: InkQueue,
     ink: InkQueue,
     kick: Kick,
 }
@@ -288,6 +295,7 @@ impl Connection<'_> {
             id: self.id,
             session: authed.session,
             tx: self.out.tx.clone(),
+            ephemeral: self.out.ephemeral.clone(),
             ink: self.out.ink.clone(),
             kick: self.out.kick.clone(),
             auth_epoch,

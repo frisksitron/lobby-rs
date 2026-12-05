@@ -55,6 +55,7 @@ fn connect_as(lobby: &Lobby, user: &UserId, id: u64, queue: usize, presence: Pre
     let (tx, rx) = mpsc::channel(queue);
     let kick = Kick::child_of(&CancellationToken::new());
     let ink = InkQueue::new(INK_TEST_QUEUE);
+    let ephemeral = InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
     lobby
         .register(
             user,
@@ -62,6 +63,7 @@ fn connect_as(lobby: &Lobby, user: &UserId, id: u64, queue: usize, presence: Pre
                 id: ConnId(id),
                 session: SessionId(id as i64),
                 tx,
+                ephemeral,
                 ink: ink.clone(),
                 kick: kick.clone(),
                 auth_epoch: lobby.auth_epoch(),
@@ -159,6 +161,7 @@ fn register_with(lobby: &Lobby, user: &UserId, id: u64, epoch: u64) -> Result<()
             id: ConnId(id),
             session: SessionId(id as i64),
             tx,
+            ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
             ink: InkQueue::new(INK_TEST_QUEUE),
             kick: Kick::child_of(&CancellationToken::new()),
             auth_epoch: epoch,

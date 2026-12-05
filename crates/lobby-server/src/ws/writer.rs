@@ -28,6 +28,7 @@ enum End {
 pub(crate) async fn run<W>(
     mut sink: W,
     mut queue: mpsc::Receiver<Utf8Bytes>,
+    ephemeral: InkQueue,
     ink: InkQueue,
     kick: Kick,
     ping_every: Duration,
@@ -46,13 +47,14 @@ pub(crate) async fn run<W>(
                 None => break End::Close { code: close::NORMAL, flush: false },
             },
             _ = ping.tick() => Message::Ping(Default::default()),
+            text = ephemeral.pop() => Message::Text(text),
             text = ink.pop() => Message::Text(text),
         };
         // The write is polled before the kick, so a frame dequeued just before a kick is at
         // least handed to the socket; a kick then ends a write the peer is not reading.
         let sent = tokio::select! {
             biased;
-            sent = timeout(write_timeout, write_batch(&mut sink, out, &mut queue)) => sent,
+            sent = timeout(write_timeout, write_batch(&mut sink, out, &mut queue, &ephemeral)) => sent,
             _ = kick.kicked() => break kicked(&kick),
         };
         match sent {
@@ -93,14 +95,20 @@ async fn write_batch<W>(
     sink: &mut W,
     first: Message,
     queue: &mut mpsc::Receiver<Utf8Bytes>,
+    ephemeral: &InkQueue,
 ) -> Result<(), W::Error>
 where
     W: Sink<Message> + Unpin,
 {
     sink.feed(first).await?;
     for _ in 1..WRITE_BATCH {
-        let Ok(text) = queue.try_recv() else { break };
-        sink.feed(Message::Text(text)).await?;
+        if let Ok(text) = queue.try_recv() {
+            sink.feed(Message::Text(text)).await?;
+        } else if let Some(text) = ephemeral.try_pop() {
+            sink.feed(Message::Text(text)).await?;
+        } else {
+            break;
+        }
     }
     sink.flush().await
 }
@@ -185,6 +193,7 @@ mod tests {
             sink.clone(),
             rx,
             InkQueue::new(4),
+            InkQueue::new(4),
             kick.clone(),
             Duration::from_secs(10),
             Duration::from_secs(10),
@@ -208,6 +217,7 @@ mod tests {
         let writer = tokio::spawn(run(
             tokio_util::sync::PollSender::new(wire),
             rx,
+            InkQueue::new(4),
             ink,
             kick.clone(),
             Duration::from_secs(10),
@@ -237,6 +247,7 @@ mod tests {
         let writer = tokio::spawn(run(
             tokio_util::sync::PollSender::new(wire),
             rx,
+            InkQueue::new(4),
             ink.clone(),
             kick.clone(),
             Duration::from_secs(10),
@@ -299,6 +310,7 @@ mod tests {
         let writer = tokio::spawn(run(
             Stalled,
             rx,
+            InkQueue::new(4),
             InkQueue::new(4),
             kick.clone(),
             Duration::from_secs(10),
