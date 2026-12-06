@@ -144,7 +144,13 @@ fn row_button(id: impl Into<ElementId>, radius: f32) -> ui::Button {
         .justify_start()
 }
 
-pub(crate) fn join_voice_row(join: Join, radius: f32, active: f32, cx: &App) -> ui::Button {
+pub(crate) fn join_voice_row(
+    join: Join,
+    radius: f32,
+    active: f32,
+    hover_alpha: f32,
+    cx: &App,
+) -> ui::Button {
     let avatar = AvatarSize::CompactRow.px();
     let ring_opacity = join_ring_opacity(active);
     let phone_opacity = (1. - active).clamp(0., 1.);
@@ -154,10 +160,15 @@ pub(crate) fn join_voice_row(join: Join, radius: f32, active: f32, cx: &App) -> 
     } else {
         ui::chrome_secondary()
     };
+    let hover_ink = cx.theme().secondary_foreground;
     row_button("voice-join", radius)
         .debug_selector(|| "voice-join".into())
         .accessibility_label("Join Voice")
         .disabled(join != Join::Ready)
+        .when(hover_alpha < 1., |b| {
+            b.hover_bg(hover_ink.opacity(0.06 * hover_alpha))
+                .active_bg(hover_ink.opacity(0.10 * hover_alpha))
+        })
         .when_some(join.tooltip(), ui::Button::tooltip)
         .child(
             div()

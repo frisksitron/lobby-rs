@@ -24,9 +24,8 @@ use crate::ui::{self, Spinner};
 
 const CONTROLS_GAP: f32 = 2.;
 const LEAVE_PILL_W: f32 = 78.;
-const LEAVE_ICON_PAD_X: f32 = (ui::BAR_CONTROL_H - ui::ICON_SM) / 2.;
-const LEAVE_LABEL_GAP: f32 = 6.;
-const LEAVE_LABEL_SLIDE: f32 = 8.;
+const LEAVE_LABEL_SLIDE: f32 = 28.;
+const JOIN_HOVER_FADE: Duration = Duration::from_millis(120);
 const NUDGE_RING_INSET: f32 = 2.;
 const NUDGE_DURATION: Duration = Duration::from_millis(2400);
 const NUDGE_BREATHS: f32 = 3.;
@@ -72,7 +71,8 @@ fn call_icon_crossfade(active: f32, show_phone: bool) -> impl IntoElement {
         })
 }
 
-/// Left-anchored interior of the Leave pill: `min_w_0` stops flex centering from shifting the icon.
+/// Left-anchored interior of the Leave pill: the icon stays in a fixed square slot and "Leave" is
+/// clipped at its right edge so the label slides out from behind the icon without overlapping it.
 fn leave_pill_content(active: f32, show_phone: bool) -> impl IntoElement {
     let label_t = leave_label_progress(active);
     div()
@@ -82,19 +82,26 @@ fn leave_pill_content(active: f32, show_phone: bool) -> impl IntoElement {
         .overflow_hidden()
         .flex()
         .items_center()
-        .pl(u(LEAVE_ICON_PAD_X))
-        .gap(u(LEAVE_LABEL_GAP))
-        .child(call_icon_crossfade(active, show_phone))
         .child(
             div()
+                .size(u(ui::BAR_CONTROL_H))
                 .flex_shrink_0()
-                .whitespace_nowrap()
-                .when(label_t < 1., |d| {
-                    d.relative()
-                        .left(u(-LEAVE_LABEL_SLIDE * (1. - label_t)))
-                        .opacity(label_t)
-                })
-                .child("Leave"),
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(call_icon_crossfade(active, show_phone)),
+        )
+        .child(
+            div().flex_1().min_w_0().overflow_hidden().child(
+                div()
+                    .whitespace_nowrap()
+                    .when(label_t < 1., |d| {
+                        d.relative()
+                            .left(u(-LEAVE_LABEL_SLIDE * (1. - label_t)))
+                            .opacity(label_t)
+                    })
+                    .child("Leave"),
+            ),
         )
 }
 
@@ -119,6 +126,21 @@ pub(crate) fn voice_list_row(
         cx,
     )
     .clamp(0., 1.);
+    // Hold back Join Voice's hover wash until the purple Voice box finishes shrinking back into
+    // the top row, so the box stays one solid colour while animating up.
+    let join_hover = transition(
+        (motion_key.clone(), "join-hover"),
+        if !in_voice && active <= 0.05 {
+            1_f32
+        } else {
+            0.
+        },
+        Transition::new(JOIN_HOVER_FADE),
+        window,
+        cx,
+    )
+    .clamp(0., 1.);
+    let join_hover = if active > 0.05 { 0. } else { join_hover };
     // Center Leave Voice on the same column as Join Voice's phone ring and mirror that inset on
     // the right for the Mute / Deafen / Share Screen pill.
     let ring_size = AvatarSize::CompactRow.px();
@@ -129,7 +151,7 @@ pub(crate) fn voice_list_row(
     let well_bg = well.alpha(well.a * (active * 1.5).clamp(0., 1.));
     let ([mute, deafen, share], nudges) = match face {
         VoiceFace::Join(join) => {
-            let row = join_voice_row(join, radius, active, cx)
+            let row = join_voice_row(join, radius, active, join_hover, cx)
                 .on_click(single_clicks_only(&actions.join));
             if active <= 0.01 {
                 return row.into_any_element();
