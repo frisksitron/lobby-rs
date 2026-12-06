@@ -112,16 +112,33 @@ Upgrading with every release avoids that.
 To go back, restore the backup and name the old release in `.env`, such as `LOBBY_VERSION=0.1.5`.
 The old server cannot open a database the new one has changed.
 
-## Bandwidth
+## Sizing and bandwidth
 
-Voice and screen share pass through the server, so its upload speed is the limit. Screen share
-needs about 6 Mbps per viewer at 1080p and 20 Mbps at 4K. Voice needs about 0.1 Mbps per talker
-per listener. On a slow uplink, share at 1080p, and lower `voice.max_participants` and
-`voice.max_sharers` in `lobby.toml`.
+A small **1 vCPU, 1 GB RAM** VPS (such as a Hetzner CPX02) is enough for most friend groups. The
+table below is based on benchmarks of `lobby-server` 0.2.2 on AMD EPYC, leaving headroom for Caddy
+TLS and mixed chat and media load:
+
+| Server | Comfortable capacity | Notes |
+| --- | --- | --- |
+| **1 vCPU, 1 GB RAM** | Up to ~100–250 online in chat, 25–50 in voice, 10–15 watching 1080p60 or 5–8 watching 4K60 | Enough for most groups. The default cap of 25 in voice uses ~15% CPU. Add 1–2 GB of swap. |
+| **2 vCPUs, 2–4 GB RAM** | 1,000+ online in chat, up to ~100 in voice (2 talkers) or ~40 with half talking at once, up to ~40 watching 1080p60 or ~20 watching 4K60 | Keeps the voice and screen share SFU on its own core, apart from chat, uploads and Caddy. Raise `mem_limit` in `compose.yml` past `512m` if you raise `voice.max_participants` above 50. |
+
+Adding **more than 2 vCPUs** does not increase voice or screen share capacity: the SFU forwards all
+media on a single thread, so extra cores only help very large chat fan-out past 1,000 concurrent
+members. Shared vCPUs perform the same as dedicated ones unless your provider has noisy-neighbor
+CPU steal.
+
+**Memory** grows roughly as `35 MiB + 0.35 MiB per online member + 2.5 MiB per voice participant + 3 MiB per screen share viewer` (plus ~50 MiB for Caddy).
+
+**Bandwidth** is often the limit on a home connection because voice and screen share pass through
+the server. Screen share needs about 6 Mbps per viewer at 1080p and 20 Mbps at 4K. Voice needs
+about 0.1 Mbps per talker per listener. On a slow uplink, share at 1080p, and lower
+`voice.max_participants` and `voice.max_sharers` in `lobby.toml`.
 
 ## Worth doing on a public machine
 
 - Allow SSH with keys only, and turn on automatic security updates.
+- Add 1–2 GB of swap on a 1 GB VPS so a traffic spike cannot trigger the OOM killer.
 - Cap Docker's logs (`max-size` and `max-file` in `/etc/docker/daemon.json`).
 - Mount a size-capped filesystem at `/opt/lobby/data/blobs`, owned by uid 10001, so uploads
   cannot fill the disk the database is on.

@@ -28,8 +28,9 @@ The app updates itself. To uninstall, use **Installed apps** on Windows, or run
 
 ## Host a server
 
-You need a Linux machine with Docker, a domain name and an SMTP account for the sign-in emails.
-The [deployment guide](deploy/README.md) has the steps.
+You need a Linux machine with Docker, a domain name and an SMTP account for the sign-in emails. A
+1 vCPU, 1 GB VPS is enough for most friend groups. The [deployment guide](deploy/README.md) has the
+steps and [sizing numbers](deploy/README.md#sizing-and-bandwidth).
 
 ## Privacy
 
