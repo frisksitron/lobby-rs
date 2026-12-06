@@ -66,7 +66,8 @@ use crate::{
     ui::{self, Icon, Spinner, Surface, motion},
 };
 
-/// Compact banner pill above the first Message of a run by another Member who has a banner.
+/// Author label above the first Message of a run by another Member; wears a banner pill when
+/// they have a banner, or stays plain text in the same slot so banners never shift layout.
 const AUTHOR_PILL_H: f32 = 24.;
 const AUTHOR_PILL_MIN_W: f32 = 124.;
 const AUTHOR_PILL_PAD_X: f32 = 9.;
@@ -1097,8 +1098,9 @@ fn message_row(
     let author_banner = (m.first && !m.mine)
         .then(|| (cards.avatars)(m.avatar.as_ref(), cx))
         .flatten();
-    let author_pill = author_banner.map(|banner| {
+    let author_row = (m.first && !m.mine).then(|| {
         let pill_radius = crate::scale::CONTROL_RADIUS;
+        let has_banner = author_banner.is_some();
         div()
             .id(SharedString::from(format!("message-author-{}", m.key)))
             .debug_selector({
@@ -1107,20 +1109,24 @@ fn message_row(
             })
             .relative()
             .h(u(AUTHOR_PILL_H))
-            .min_w(u(AUTHOR_PILL_MIN_W))
             .max_w(u(column.bubble_max_w()))
             .px(u(AUTHOR_PILL_PAD_X))
-            .rounded(u(pill_radius))
-            .overflow_hidden()
-            .bg(Surface::Message.ink(cx))
             .flex()
             .items_center()
-            .child(right_fade_banner(
-                banner,
-                Surface::Page.ink(cx),
-                pill_radius,
-                m.deactivated,
-            ))
+            .when(has_banner, |d| {
+                d.min_w(u(AUTHOR_PILL_MIN_W))
+                    .rounded(u(pill_radius))
+                    .overflow_hidden()
+                    .bg(Surface::Message.ink(cx))
+            })
+            .when_some(author_banner, |d, banner| {
+                d.child(right_fade_banner(
+                    banner,
+                    Surface::Page.ink(cx),
+                    pill_radius,
+                    m.deactivated,
+                ))
+            })
             .child(
                 div()
                     .relative()
@@ -1131,21 +1137,11 @@ fn message_row(
                     .text_color(if m.deactivated { muted } else { fg })
                     .child(m.author.clone()),
             )
-            .child(banner_rim(pill_radius, gpui_kit::white().opacity(0.10)))
+            .when(has_banner, |d| {
+                d.child(banner_rim(pill_radius, gpui_kit::white().opacity(0.10)))
+            })
     });
     let has_text = !m.markdown.trim().is_empty();
-    let header = (m.first && !m.mine && author_pill.is_none()).then(|| {
-        div()
-            .max_w_full()
-            .min_w_0()
-            .truncate()
-            .text_size(u(BODY_TEXT_SIZE))
-            .line_height(u(BODY_LINE_HEIGHT))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg)
-            .when(m.deactivated, |d| d.text_color(muted))
-            .child(m.author.clone())
-    });
     let inline_files = !m.attachments.is_empty();
     let meta_ends_text = m.inline_meta && !inline_files;
     let text = has_text.then(|| {
@@ -1182,7 +1178,7 @@ fn message_row(
                 }
             })
     });
-    let has_bubble = has_text || header.is_some() || inline_files || m.reply_to.is_some();
+    let has_bubble = has_text || inline_files || m.reply_to.is_some();
     let reply_quote = m.reply_to.as_ref().map(|reply| {
         let target_id = reply.id;
         let on_change = cards.on_change.clone();
@@ -1315,7 +1311,6 @@ fn message_row(
             d.flex_row().items_end().gap(u(8.))
         })
         .children(reply_quote)
-        .children(header)
         .child(body)
         .when(inline_files, |d| {
             let radius = ui::nested_radius(BUBBLE_RADIUS, BORDER + BUBBLE_MEDIA_PAD_X);
@@ -1542,7 +1537,7 @@ fn message_row(
                 .flex_1()
                 .min_w_0()
                 .gap(u(4.))
-                .children(author_pill)
+                .children(author_row)
                 .child(bubble_and_actions)
                 .children(reactions_row),
         )
