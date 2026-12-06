@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5 (2026-12-06)
+
+### Fixed
+
+- Smooth Voice join and leave animations in the member list
+- Place incoming Member names consistently above chat bubbles
+
 ## 0.2.4 (2026-12-06)
 
 ### New
