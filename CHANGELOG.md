@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3 (2026-12-06)
+
+### Fixed
+
+- Make Remove icon button in Lobby menu clickable
+- Smooth Voice leave animation and keep Leave text clear of icon
+
 ## 0.2.2 (2026-12-05)
 
 ### Fixed
