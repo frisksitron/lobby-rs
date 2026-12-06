@@ -6,11 +6,8 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, FontWeight, Hsla, ImageSource, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{ElementExt as _, Transition, transition},
-    div, point,
-    prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, assets::IconName,
+    base::ElementExt as _, div, point, prelude::FluentBuilder as _,
 };
 use lobby_protocol::{BlobId, Presence, UserId, VoiceState};
 
@@ -42,6 +39,11 @@ pub(crate) const COMPACT_ROW_GAP: f32 = 11.;
 const MARK_GAP: f32 = 4.;
 const DOT_SIZE: f32 = 8.;
 const BANNER_ROW_GAP: f32 = 8.;
+/// Uniform outward expansion of the purple Voice backdrop around full-width Member cards when
+/// anyone is in Voice, keeping banner artwork unscaled, corners concentric, and a 2 px gap above
+/// the next row without shifting members underneath.
+pub(crate) const VOICE_BOX_OUTSET: f32 = 2.;
+const STATUS_PILL_PAD: f32 = 6.;
 /// Tight ease-out for the Voice box resizing and swapping between Join Voice and controls.
 pub(crate) const VOICE_TRANSITION: Duration = Duration::from_millis(220);
 /// Subtle vertical travel as Join Voice clears out on join and rises back in on leave.
@@ -72,56 +74,30 @@ pub struct MemberRowModel {
     pub owner: bool,
 }
 
-/// The box around the Members who are In Voice, in `surface`. The painted fill and rim follow
-/// height changes on a short ease-out while the layout bounds stay exact.
-pub fn voice_box(
-    motion_key: impl Into<ElementId>,
-    rows: Vec<AnyElement>,
-    surface: Hsla,
-    radius: f32,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let radius = u(radius);
-    let target_h = if rows.is_empty() {
-        0.
-    } else {
-        rows.len() as f32 * COMPACT_ROW_HEIGHT + (rows.len() - 1) as f32 * MEMBER_ROW_GAP
-    };
-    let anim_h = transition(
-        (motion_key.into(), "height"),
-        target_h,
-        Transition::new(VOICE_TRANSITION),
-        window,
-        cx,
-    );
-    let backdrop = div()
+/// The purple Voice backdrop behind Slot 0 and the In-Voice rows. Its top stays anchored at Slot 0
+/// to align with the chat page; when occupied it blooms uniformly left, right and bottom around
+/// the full-width Member cards (`outset_t` in `0..=1`) so banner art never shrinks or shifts rows.
+pub fn voice_backdrop(height: f32, outset_t: f32, surface: Hsla, radius: f32) -> AnyElement {
+    let outset = VOICE_BOX_OUTSET * outset_t;
+    let box_radius = u(radius + outset);
+    div()
+        .id("voice-section")
+        .debug_selector(|| "voice-section".into())
         .absolute()
         .top_0()
-        .left_0()
-        .right_0()
-        .h(u(anim_h))
-        .rounded(radius)
+        .left(u(-outset))
+        .right(u(-outset))
+        .h(u(height + outset))
+        .rounded(box_radius)
         .bg(surface)
         .child(
             div()
                 .absolute()
                 .inset_0()
-                .rounded(radius)
+                .rounded(box_radius)
                 .border_1()
                 .border_color(gpui_kit::white().opacity(0.08)),
-        );
-    div()
-        .id("voice-section")
-        .debug_selector(|| "voice-section".into())
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap(u(MEMBER_ROW_GAP))
-        .relative()
-        .rounded(radius)
-        .child(backdrop)
-        .children(rows)
+        )
         .test_support()
         .into_any_element()
 }
@@ -232,6 +208,8 @@ pub struct MemberRow {
     model: MemberRowModel,
     known: bool,
     in_voice_group: bool,
+    voice_t: Option<f32>,
+    lifted: bool,
     radius: f32,
     beside_page: bool,
     surface: Option<Hsla>,
@@ -247,6 +225,8 @@ impl MemberRow {
             model,
             known,
             in_voice_group: false,
+            voice_t: None,
+            lifted: false,
             radius: ui::PAGE_RADIUS,
             beside_page: false,
             surface: None,
@@ -264,6 +244,19 @@ impl MemberRow {
 
     pub fn in_voice_group(mut self, in_voice_group: bool) -> Self {
         self.in_voice_group = in_voice_group;
+        self
+    }
+
+    /// Animated Voice-membership morph (`0` outside Voice, `1` inside Voice) for smooth card
+    /// inset, radius and trailing-mark transitions.
+    pub fn voice_progress(mut self, voice_t: f32) -> Self {
+        self.voice_t = Some(voice_t);
+        self
+    }
+
+    /// True while this row glides across passive neighbors on a short Voice transition.
+    pub fn lifted(mut self, lifted: bool) -> Self {
+        self.lifted = lifted;
         self
     }
 
@@ -292,8 +285,8 @@ impl MemberRow {
         self
     }
 
-    pub fn key(id: &UserId, in_voice_group: bool) -> SharedString {
-        format!("{id}{}", in_voice_group as u8).into()
+    pub fn key(id: &UserId) -> SharedString {
+        id.to_string().into()
     }
 }
 
@@ -304,7 +297,11 @@ impl RenderOnce for MemberRow {
         let theme = cx.theme();
         let (fg, muted, danger) = (theme.foreground, ui::chrome_secondary(), theme.danger);
         let surface = self.surface.unwrap_or_else(|| Surface::Sheet.ink(cx));
-        let key = Self::key(&row.id, in_voice_group);
+        let key = Self::key(&row.id);
+        let voice_t = self
+            .voice_t
+            .unwrap_or(if in_voice_group { 1. } else { 0. })
+            .clamp(0., 1.);
         let dimmed = row.presence == Presence::Offline;
         let voice_shown = in_voice_group || row.is_me;
         let voice = row.voice.filter(|_| voice_shown);
@@ -374,24 +371,52 @@ impl RenderOnce for MemberRow {
         });
         let name_id = SharedString::from(format!("name-{key}"));
         let has_tile = tile.is_some();
+        let card_radius = self.radius;
         let trailing_pad = if self.beside_page || has_tile {
             MEMBER_TRAILING_INSET - ui::SURFACE_PAD
         } else {
             COMPACT_ROW_PAD
         };
+        let pill_status = has_banner && has_status;
+        let status_count = usize::from(deafened.is_some()) + usize::from(mic.is_some());
+        let status_width = if status_count == 0 {
+            0.
+        } else if pill_status {
+            status_count as f32 * ICON_MD
+                + (status_count - 1) as f32 * MARK_GAP
+                + 2. * STATUS_PILL_PAD
+                + MARK_GAP
+        } else {
+            status_count as f32 * (ICON_MD + MARK_GAP)
+        };
         let tile_spacer = has_tile.then(|| div().w(u(ui::BAR_CONTROL_H)).flex_shrink_0());
-        let status_width = (usize::from(deafened.is_some()) + usize::from(mic.is_some())) as f32
-            * (ICON_MD + MARK_GAP);
+        let status_marks = has_status.then(|| {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(u(MARK_GAP))
+                .when(pill_status, |d| {
+                    d.h(u(ui::BAR_CONTROL_H))
+                        .px(u(STATUS_PILL_PAD))
+                        .rounded_full()
+                        .bg(ui::voice_control_well())
+                })
+                .children(deafened)
+                .children(mic)
+        });
         let content = div()
             .relative()
             .flex_1()
             .min_w_0()
             .flex()
             .items_center()
-            .px(u(COMPACT_ROW_PAD + 2.))
-            .when(self.beside_page || has_tile, |d| {
-                d.pr(u(MEMBER_TRAILING_INSET - ui::SURFACE_PAD))
-            })
+            .pl(u(COMPACT_ROW_PAD + 2.))
+            .pr(u(if self.beside_page || has_tile {
+                MEMBER_TRAILING_INSET - ui::SURFACE_PAD
+            } else {
+                COMPACT_ROW_PAD + 2.
+            }))
             .child(
                 div()
                     .flex_shrink_0()
@@ -429,9 +454,9 @@ impl RenderOnce for MemberRow {
                         .items_center()
                         .gap(u(MARK_GAP))
                         .ml(u(MARK_GAP))
+                        .when(in_voice_group && voice_t < 0.99, |d| d.opacity(voice_t))
                         .children(tile_spacer)
-                        .children(deafened)
-                        .children(mic),
+                        .children(status_marks),
                 )
             });
         // WatchTile sits as a sibling of the row button (never nested inside it) so ARIA roles
@@ -444,6 +469,7 @@ impl RenderOnce for MemberRow {
                 .right(u(trailing_pad + status_width))
                 .flex()
                 .items_center()
+                .when(voice_t < 0.99, |d| d.opacity(voice_t))
                 .child(tile)
         });
         let name = row.name.clone();
@@ -452,7 +478,7 @@ impl RenderOnce for MemberRow {
         let banner_surface = Surface::Sheet.ink(cx);
         let trigger = row_button(
             SharedString::from(format!("member-row-btn-{key}")),
-            self.radius,
+            card_radius,
         )
         .relative()
         .accessibility_label(if row.is_me {
@@ -461,6 +487,9 @@ impl RenderOnce for MemberRow {
             name.to_string()
         })
         .when(self.open, |b| b.bg(fg.opacity(0.09)))
+        .when(!self.open && !has_banner && self.lifted, |b| {
+            b.bg(surface.alpha(0.92))
+        })
         .selected(self.open)
         .when_some(self.actions.as_ref(), |b, actions| {
             let open = actions.open.clone();
@@ -480,18 +509,21 @@ impl RenderOnce for MemberRow {
             b.child(right_fade_banner(
                 img,
                 banner_surface,
-                self.radius,
+                card_radius,
                 dimmed || !self.known,
             ))
         })
         .child(content)
-        .when_some(rim, |b, color| b.child(banner_rim(self.radius, color)));
+        .when_some(rim, |b, color| b.child(banner_rim(card_radius, color)));
         let prepaint_bounds = drawn.clone();
         div()
             .id(SharedString::from(format!("member-{name}")))
             .debug_selector(move || format!("member-row-{name}"))
             .relative()
             .w_full()
+            .h(u(COMPACT_ROW_HEIGHT))
+            .flex()
+            .items_center()
             .flex_shrink_0()
             .on_prepaint(move |bounds, _, _| prepaint_bounds.set(bounds))
             .child(trigger)

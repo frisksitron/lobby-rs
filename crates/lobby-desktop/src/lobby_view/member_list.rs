@@ -1,11 +1,11 @@
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
 use gpui_kit::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, Context, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window,
+    Anchor, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     base::{FocusTrapElement as _, POPUP_PRIORITY, Positioner},
-    deferred, div, ease_out_quint,
+    deferred, div,
     prelude::FluentBuilder as _,
     relative,
 };
@@ -14,6 +14,7 @@ use lobby_protocol::{Presence, UserId, VoiceState};
 
 use super::{
     forward,
+    member_motion::RowPose,
     members::{MemberList, MembersEvent, MembersPlace},
     voice_active,
 };
@@ -21,7 +22,7 @@ use crate::components::{
     MEMBER_CARD_PAD, MemberPanel, MemberPanelModel, MemberRow, MemberRowActions, MemberRowModel,
     OwnerAction, PanelActions, PanelStep, Sharer, Tile, WatchLine,
     member_row::{COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD, MEMBER_ROW_GAP, MEMBER_ROW_STRIDE},
-    picture, voice_box,
+    picture, voice_backdrop,
     voice_controls::voice_list_row,
 };
 use crate::scale::{device, u};
@@ -224,8 +225,6 @@ pub struct OpenPanel {
 /// The card keeps this far from the window's edge.
 const CARD_MARGIN: f32 = 8.;
 
-const ROW_FADE: Duration = Duration::from_millis(220);
-
 fn member_skeleton() -> Vec<AnyElement> {
     [0.62_f32, 0.48, 0.7]
         .into_iter()
@@ -298,30 +297,6 @@ impl MemberList {
         state.is_owner() && state.me.as_ref() != Some(user) && state.members.contains_key(user)
     }
 
-    /// Records which rows appeared on a membership change, so scrolled-in rows never fade in.
-    pub(super) fn track_entered(&mut self, groups: &MemberGroups, cx: &App) {
-        let now = cx.background_executor().now();
-        let had = !self.rows_shown.is_empty();
-        self.rows_now.clear();
-        for (in_voice, row) in groups.in_voice.iter().map(|r| (true, r)).chain(
-            groups
-                .online
-                .iter()
-                .chain(&groups.offline)
-                .map(|r| (false, r)),
-        ) {
-            let key = MemberRow::key(&row.id, in_voice);
-            if had && !row.is_me && !self.rows_shown.contains(&key) {
-                self.rows_entered.insert(key.clone(), now);
-            }
-            self.rows_now.insert(key);
-        }
-        std::mem::swap(&mut self.rows_shown, &mut self.rows_now);
-        self.rows_now.clear();
-        self.rows_entered
-            .retain(|_, at| now.duration_since(*at) < ROW_FADE * 2);
-    }
-
     /// Before READY the list shows skeleton rows of the real size, like the feed's.
     pub(super) fn member_list(
         &mut self,
@@ -332,76 +307,101 @@ impl MemberList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let now = cx.background_executor().now();
+        let anyone = groups.rows().next().is_some();
+        if !anyone && before_ready {
+            self.motion.reset(now);
+            return member_skeleton();
+        }
+        let has_header = self.list_voice.is_some();
+        self.motion
+            .sync(groups, has_header, now, cx.reduce_motion());
+
+        let rest_total = groups.online.len() + groups.offline.len();
+        let total_slots = usize::from(has_header) + groups.in_voice.len() + rest_total;
+        if total_slots == 0 {
+            return Vec::new();
+        }
+
         let sidebar = self.list_surface(cx);
+        let in_box = sidebar.blend(voice_surface);
         let radius = self.row_radius();
         let known = groups.known;
         let actions = self.member_row_actions(cx);
-        let mut members: Vec<AnyElement> = Vec::new();
-        let anyone = groups.rows().next().is_some();
-        if !anyone && before_ready {
-            self.rows_shown.clear();
-            return member_skeleton();
-        }
-        if self.list_voice.is_some() || !groups.in_voice.is_empty() {
-            // What a row in the box cuts out of it: the box's colour as it reads over the sheet.
-            let in_box = sidebar.blend(voice_surface);
-            let mut rows = Vec::new();
-            if let Some(face) = self.list_voice.clone() {
-                rows.push(voice_list_row(
-                    "voice-list",
-                    face,
-                    &self.voice_actions,
-                    radius,
-                    window,
-                    cx,
-                ));
-            }
-            rows.extend(
-                groups
-                    .in_voice
-                    .iter()
-                    .map(|r| self.member_row(r, known, true, in_box, &actions, cx)),
-            );
-            members.push(voice_box(
-                "voice-section",
-                rows,
+
+        let stage_h =
+            total_slots as f32 * COMPACT_ROW_HEIGHT + (total_slots - 1) as f32 * MEMBER_ROW_GAP;
+        let mut stage = div().relative().w_full().h(u(stage_h)).flex_shrink_0();
+
+        if has_header || !groups.in_voice.is_empty() {
+            stage = stage.child(voice_backdrop(
+                self.motion.box_height(now),
+                self.motion.box_outset(now),
                 voice_surface,
                 radius,
-                window,
-                cx,
             ));
         }
-        let rest_total = groups.online.len() + groups.offline.len();
+        if let Some(face) = self.list_voice.clone() {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(u(COMPACT_ROW_HEIGHT))
+                    .child(voice_list_row(
+                        "voice-list",
+                        face,
+                        &self.voice_actions,
+                        radius,
+                        window,
+                        cx,
+                    )),
+            );
+        }
+
+        let slot_offset = usize::from(has_header);
         let start = rest_window.start.min(rest_total);
         let end = rest_window.end.min(rest_total);
-        if start > 0 {
-            members.push(
-                div()
-                    .h(u(start as f32 * MEMBER_ROW_STRIDE - MEMBER_ROW_GAP))
-                    .flex_shrink_0()
-                    .into_any_element(),
-            );
+        let mut passive = Vec::new();
+        let mut lifted = Vec::new();
+
+        for (idx, r) in groups.in_voice.iter().enumerate() {
+            let slot = slot_offset + idx;
+            let pose = self
+                .motion
+                .pose(&r.id, slot as f32 * MEMBER_ROW_STRIDE, true, now);
+            let surface = ui::motion::mix(sidebar, in_box, pose.voice_t);
+            let el = self.positioned_member_row(r, known, true, pose, surface, &actions, cx);
+            if pose.lifted {
+                lifted.push(el);
+            } else {
+                passive.push(el);
+            }
         }
-        for r in groups
-            .online
-            .iter()
-            .chain(&groups.offline)
-            .skip(start)
-            .take(end - start)
-        {
-            members.push(self.member_row(r, known, false, sidebar, &actions, cx));
+        for (rest_idx, r) in groups.online.iter().chain(&groups.offline).enumerate() {
+            let in_window = rest_idx >= start && rest_idx < end;
+            if !in_window && !self.motion.is_row_animating(&r.id, now) {
+                continue;
+            }
+            let slot = slot_offset + groups.in_voice.len() + rest_idx;
+            let pose = self
+                .motion
+                .pose(&r.id, slot as f32 * MEMBER_ROW_STRIDE, false, now);
+            let surface = ui::motion::mix(sidebar, in_box, pose.voice_t);
+            let el = self.positioned_member_row(r, known, false, pose, surface, &actions, cx);
+            if pose.lifted {
+                lifted.push(el);
+            } else {
+                passive.push(el);
+            }
         }
-        if end < rest_total {
-            members.push(
-                div()
-                    .h(u(
-                        (rest_total - end) as f32 * MEMBER_ROW_STRIDE - MEMBER_ROW_GAP
-                    ))
-                    .flex_shrink_0()
-                    .into_any_element(),
-            );
+        stage = stage.children(passive).children(lifted);
+
+        if self.motion.is_animating(now) {
+            window.request_animation_frame();
         }
-        members
+        vec![stage.into_any_element()]
     }
 
     fn member_row_actions(&self, cx: &mut Context<Self>) -> MemberRowActions {
@@ -419,43 +419,37 @@ impl MemberList {
         }
     }
 
-    fn member_row(
-        &mut self,
+    #[allow(clippy::too_many_arguments)]
+    fn positioned_member_row(
+        &self,
         row: &MemberRowModel,
         known: bool,
         in_voice_group: bool,
+        pose: RowPose,
         surface: Hsla,
         actions: &MemberRowActions,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let key = MemberRow::key(&row.id, in_voice_group);
         let image = picture(&self.images, row.avatar.as_ref(), cx);
         let element = MemberRow::new(row.clone(), known)
             .image(image)
             .in_voice_group(in_voice_group)
+            .voice_progress(pose.voice_t)
+            .lifted(pose.lifted)
             .radius(self.row_radius())
             .beside_page(self.place == MembersPlace::Sidebar)
             .surface(surface)
             .open(self.member_panel.as_ref().is_some_and(|p| p.user == row.id))
             .actions(actions.clone())
             .into_any_element();
-        let now = cx.background_executor().now();
-        let fading = self
-            .rows_entered
-            .get(&key)
-            .is_some_and(|at| now.duration_since(*at) < ROW_FADE * 2);
-        if !fading {
-            return element;
-        }
         div()
-            .id(SharedString::from(format!("row-in-{key}")))
-            .flex_shrink_0()
+            .absolute()
+            .top(u(pose.y))
+            .left_0()
+            .right_0()
+            .h(u(COMPACT_ROW_HEIGHT))
+            .when(pose.opacity < 0.999, |d| d.opacity(pose.opacity))
             .child(element)
-            .with_animation(
-                SharedString::from(format!("row-fade-{key}")),
-                Animation::new(ROW_FADE).with_easing(ease_out_quint()),
-                |d, delta| d.opacity(0.2 + 0.8 * delta),
-            )
             .into_any_element()
     }
 

@@ -561,6 +561,7 @@ fn bottom(b: Bounds<Pixels>) -> Pixels {
 
 #[gpui_kit::test]
 fn the_voice_box_grows_one_row_when_a_peer_joins(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
     let w = in_layout_lobby(cx);
     let rows = bounds(cx, &w.o, &ROWS);
     let gap = px(4.);
@@ -571,6 +572,11 @@ fn the_voice_box_grows_one_row_when_a_peer_joins(cx: &mut TestAppContext) {
     }
     let box_one = one(cx, &w.o, "voice-section");
     assert_eq!(box_one, one(cx, &w.o, "voice-join"));
+    assert_eq!(
+        box_one.top(),
+        one(cx, &w.o, "lobby-page").top(),
+        "Join Voice aligns with the top of the chat box"
+    );
     assert_eq!(bottom(box_one) + gap, rows[0].top());
 
     bob_is_in_voice(cx, &w);
@@ -579,12 +585,14 @@ fn the_voice_box_grows_one_row_when_a_peer_joins(cx: &mut TestAppContext) {
         bounds(cx, &w.o, &ROWS),
         [rows[1], rows[0], rows[2], rows[3]]
     );
+    let outset = px(2.);
+    assert_eq!(box_two.top(), box_one.top(), "top stays aligned");
     assert!(inside(box_one, box_two) && inside(rows[0], box_two));
-    assert_eq!(box_two.size.height - box_one.size.height, stride);
+    assert_eq!(box_two.size.height - box_one.size.height, stride + outset);
     assert_eq!(
-        bottom(box_two) + gap,
+        bottom(box_two) + (gap - outset),
         rows[1].top(),
-        "it stops at alice's row"
+        "it stops clear of alice's row"
     );
 }
 

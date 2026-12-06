@@ -24,7 +24,6 @@ use crate::ui::{self, Spinner};
 
 const CONTROLS_GAP: f32 = 2.;
 const LEAVE_PILL_W: f32 = 78.;
-const LEAVE_LABEL_SLIDE: f32 = 28.;
 const JOIN_HOVER_FADE: Duration = Duration::from_millis(120);
 const NUDGE_RING_INSET: f32 = 2.;
 const NUDGE_DURATION: Duration = Duration::from_millis(2400);
@@ -71,8 +70,8 @@ fn call_icon_crossfade(active: f32, show_phone: bool) -> impl IntoElement {
         })
 }
 
-/// Left-anchored interior of the Leave pill: the icon stays in a fixed square slot and "Leave" is
-/// clipped at its right edge so the label slides out from behind the icon without overlapping it.
+/// Left-anchored interior of the Leave pill: the icon stays in a fixed square slot and "Leave"
+/// stays anchored beside it so the pill reveals it left-to-right without clipping the "L".
 fn leave_pill_content(active: f32, show_phone: bool) -> impl IntoElement {
     let label_t = leave_label_progress(active);
     div()
@@ -95,11 +94,7 @@ fn leave_pill_content(active: f32, show_phone: bool) -> impl IntoElement {
             div().flex_1().min_w_0().overflow_hidden().child(
                 div()
                     .whitespace_nowrap()
-                    .when(label_t < 1., |d| {
-                        d.relative()
-                            .left(u(-LEAVE_LABEL_SLIDE * (1. - label_t)))
-                            .opacity(label_t)
-                    })
+                    .when(label_t < 1., |d| d.opacity(label_t))
                     .child("Leave"),
             ),
         )
@@ -157,7 +152,16 @@ pub(crate) fn voice_list_row(
                 return row.into_any_element();
             }
             // Mirror the Join animation in reverse: collapse the Leave pill into the stationary
-            // phone icon and fade the controls out in place while Join Voice rises back in.
+            // phone icon, dissolving any danger click tint back into the dark well while Join
+            // Voice rises back in.
+            let theme = cx.theme();
+            let danger_t = ((active - 0.35) / 0.65).clamp(0., 1.);
+            let ghost_bg = well_bg.blend(theme.button_danger.alpha(danger_t * 0.85));
+            let ghost_fg = if danger_t > 0.3 {
+                theme.button_danger_foreground
+            } else {
+                theme.secondary_foreground
+            };
             let ghost_leave = div()
                 .absolute()
                 .top_0()
@@ -170,12 +174,12 @@ pub(crate) fn voice_list_row(
                         .w(u(pill_w))
                         .h(u(ui::BAR_CONTROL_H))
                         .rounded_full()
-                        .bg(well_bg)
+                        .bg(ghost_bg)
                         .overflow_hidden()
                         .text_sm()
                         .line_height(relative(1.25))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().secondary_foreground)
+                        .text_color(ghost_fg)
                         .child(leave_pill_content(active, false)),
                 );
             let ghost_controls = div()

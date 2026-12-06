@@ -1,17 +1,16 @@
 use std::{
     cell::Cell,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     rc::Rc,
     sync::Weak,
-    time::Instant,
 };
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Corners, Div, Entity, EventEmitter,
     FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
+    Window,
     base::{
         FocusTrapElement as _, Scrollbar, ScrollbarMode,
         slider::{SliderEvent, SliderState},
@@ -24,6 +23,7 @@ use lobby_client::{Issue, LobbyState, Phase, UiEffect, VoicePhase, Volume};
 use lobby_protocol::{Member, UserId};
 
 use super::member_list::{MemberGroups, OpenPanel, member_groups};
+use super::member_motion::MemberMotion;
 use super::place::FOLDED_SHEET_W;
 use crate::appearance;
 use crate::components::VoiceBarActions;
@@ -197,10 +197,8 @@ pub struct MemberList {
     pub(super) card_return_focus: Option<FocusHandle>,
     /// The one slider of the open Member Card, pointed at that Member when it opens.
     pub(super) volume: Entity<SliderState>,
-    pub(super) rows_now: HashSet<SharedString>,
-    /// Member rows drawn last frame, by key; a row not among them arrived in its group.
-    pub(super) rows_shown: HashSet<SharedString>,
-    pub(super) rows_entered: HashMap<SharedString, Instant>,
+    /// Unified-slot motion state for the Voice backdrop and Member rows.
+    pub(super) motion: MemberMotion,
     /// The Lobby view shows this Member's own share, which the state does not know: their row
     /// says Watching.
     own_shown: bool,
@@ -306,9 +304,7 @@ impl MemberList {
             card_focus: cx.focus_handle(),
             card_return_focus: None,
             volume,
-            rows_now: HashSet::new(),
-            rows_shown: HashSet::new(),
-            rows_entered: HashMap::new(),
+            motion: MemberMotion::new(cx.background_executor().now()),
             own_shown: false,
             last_session,
             cached_groups: None,
@@ -340,7 +336,6 @@ impl MemberList {
             Some(cached) => cached.clone(),
             None => {
                 let built = member_groups(state).own_shown(self.own_shown);
-                self.track_entered(&built, cx);
                 self.cached_groups = Some(built.clone());
                 built
             }
@@ -436,6 +431,8 @@ impl MemberList {
             cx,
         );
         let edge = cx.theme().border;
+        let chrome_bg = self.list_surface(cx);
+        let cap_h = device_in(RING_PAD, cx);
         let edge_scroll = self.scroll.clone();
         let this_weak = cx.weak_entity();
         let notify_scheduled = Rc::new(Cell::new(false));
@@ -455,6 +452,7 @@ impl MemberList {
                     .debug_selector(|| "member-list".into())
                     .flex_1()
                     .min_h_0()
+                    .when(chrome, |d| d.mt(u(-RING_PAD)))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .on_hover(cx.listener(|this, hovered, _, cx| {
@@ -497,6 +495,12 @@ impl MemberList {
                     move |mut bounds: Bounds<Pixels>, (), window, cx| {
                         let offset_y = edge_scroll.offset().y;
                         if offset_y < Pixels::ZERO {
+                            if chrome {
+                                let mut cap = bounds;
+                                cap.origin.y -= cap_h;
+                                cap.size.height = cap_h;
+                                window.paint_quad(fill(cap, chrome_bg));
+                            }
                             bounds.size.height = px(ui::BORDER); // px: fixed hairline
                             window.paint_quad(fill(bounds, edge));
                         }

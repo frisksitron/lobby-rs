@@ -1,15 +1,15 @@
 //! Voice, Screen Share and Watch: the Session's side of one call.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use lobby_protocol::{
-    Ack, ClientFrame, ClientMsg, ErrorBody, ErrorCode, Quality, RtcAnswer, RtcOffer, RtcRestart,
-    ServerMsg, ShareSource, ShareStart, ShareWatch, SourceSize, UserId, VoiceEndReason, VoiceEnded,
-    VoiceFlags, VoiceSessionId, WatchDropped,
+    Ack, ClientFrame, ClientMsg, ErrorBody, ErrorCode, Member, Quality, RtcAnswer, RtcOffer,
+    RtcRestart, ServerMsg, ShareSource, ShareStart, ShareWatch, SourceSize, UserId, VoiceEndReason,
+    VoiceEnded, VoiceFlags, VoiceSessionId, WatchDropped,
 };
 use tracing::{debug, info, warn};
 
@@ -97,9 +97,10 @@ pub(super) struct VoiceCall {
     /// whose devices fail or take too long leaves again.
     devices_due: Option<Instant>,
     path: PathRecovery,
-    /// This Member's VAD verdict, and the other Members speaking in what plays.
+    /// This Member's VAD verdict, and the other Members speaking in what plays (`None` until the
+    /// first playback report arrives, so peers' speaking rings do not blink off on Join).
     speaking: bool,
-    heard: Vec<UserId>,
+    heard: Option<Vec<UserId>>,
     /// Whether the microphone was muted when Deafen went on: Undeafen goes back to that.
     muted_before_deafen: bool,
     share: Option<LocalShare>,
@@ -223,13 +224,34 @@ impl VoiceCall {
             .min()
     }
 
-    /// The call's speaking rings: this Member by its own VAD, the others by what plays.
-    fn show_speaking(&self, me: Option<&UserId>, shown: &mut BTreeSet<UserId>) {
-        let speakers = || self.heard.iter().chain(me.filter(|_| self.speaking));
-        let same = speakers().all(|u| shown.contains(u))
-            && shown.iter().all(|u| speakers().any(|s| s == u));
-        if !same {
-            *shown = speakers().cloned().collect();
+    /// The call's speaking rings: this Member by its own VAD, the others by what plays (falling
+    /// back to the roster until the first playback report arrives so peers do not blink off).
+    fn show_speaking(
+        &self,
+        me: Option<&UserId>,
+        members: &BTreeMap<UserId, Member>,
+        shown: &mut BTreeSet<UserId>,
+    ) {
+        let next: BTreeSet<UserId> = match &self.heard {
+            Some(heard) => heard
+                .iter()
+                .chain(me.filter(|_| self.speaking))
+                .cloned()
+                .collect(),
+            None => members
+                .values()
+                .filter(|m| {
+                    Some(&m.id) != me
+                        && m.voice
+                            .is_some_and(|v| v.speaking && !v.muted && !v.joining)
+                })
+                .map(|m| &m.id)
+                .chain(me.filter(|_| self.speaking))
+                .cloned()
+                .collect(),
+        };
+        if *shown != next {
+            *shown = next;
         }
     }
 }
@@ -278,7 +300,7 @@ impl Session {
             }
             VoiceEvent::Answer { .. } => debug!("answer for an older voice session"),
             VoiceEvent::Speaking(speaking) => current.speaking = speaking,
-            VoiceEvent::Speakers(heard) => current.heard = heard,
+            VoiceEvent::Speakers(heard) => current.heard = Some(heard),
             VoiceEvent::TalkingMuted => {
                 // The Member may have unmuted in the frames the event was in flight, and a
                 // deafened Member chose to be unreachable.
@@ -373,11 +395,15 @@ impl Session {
         let watch = self.watch_ui();
         let call = self.call.as_ref();
         let LobbyState {
-            me, voice, share, ..
+            me,
+            members,
+            voice,
+            share,
+            ..
         } = &mut self.state;
         voice.phase = call.map(VoiceCall::phase).unwrap_or_default();
         match call {
-            Some(call) => call.show_speaking(me.as_ref(), &mut voice.speaking),
+            Some(call) => call.show_speaking(me.as_ref(), members, &mut voice.speaking),
             None => voice.speaking.clear(),
         }
         let local = call.and_then(|c| c.share.as_ref());
@@ -544,7 +570,7 @@ impl Session {
             devices_due: Some(now + DEVICE_START_TIMEOUT),
             path,
             speaking: false,
-            heard: Vec::new(),
+            heard: None,
             muted_before_deafen: false,
             share: None,
             watch: None,

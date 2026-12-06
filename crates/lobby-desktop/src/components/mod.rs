@@ -100,7 +100,7 @@ pub use member_avatar::{AvatarState, MemberAvatar};
 pub use member_panel::{
     MEMBER_CARD_PAD, MemberPanel, MemberPanelModel, OwnerAction, PanelActions, PanelStep, WatchLine,
 };
-pub use member_row::{MemberRow, MemberRowActions, MemberRowModel, voice_box};
+pub use member_row::{MemberRow, MemberRowActions, MemberRowModel, voice_backdrop};
 pub use mention_menu::mention_menu;
 pub use mic_meter::{Meter, MicMeterBar, lit_segments, mic_hint};
 pub use notification_center::{

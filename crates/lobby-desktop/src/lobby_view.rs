@@ -7,6 +7,7 @@ mod feed_placeholder;
 mod feed_view;
 mod ink;
 mod member_list;
+mod member_motion;
 mod members;
 mod notifications;
 mod overlay;

@@ -160,10 +160,17 @@ impl RenderOnce for WatchTile {
                     on_press(press.clone(), window, cx);
                 })
             });
+        let well = ui::voice_control_well();
         div()
             .flex_shrink_0()
             .rounded_full()
-            .when(!faint && !on_screen, |d| d.bg(ui::voice_control_well()))
+            .when(!on_screen, |d| {
+                d.bg(if faint {
+                    well.alpha(well.a * 0.65)
+                } else {
+                    well
+                })
+            })
             .child(button)
     }
 }
