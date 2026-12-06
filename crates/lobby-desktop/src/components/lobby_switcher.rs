@@ -28,7 +28,7 @@ use lobby_protocol::BlobId;
 use crate::components::{
     AvatarSize, BAR_CONTROL_H, BarButton, Callback, ICON_SM, ICON_XS, MEMBER_CARD_PAD,
     banner::{banner_rim, right_fade_banner},
-    member_panel::{card_line, line_with_end, separator},
+    member_panel::{card_line, separator},
     member_row::{COMPACT_ROW_GAP, COMPACT_ROW_PAD},
     truncated_text,
 };
@@ -53,7 +53,7 @@ const TRIGGER_PAD_X: f32 = COMPACT_ROW_PAD + 2.;
 const ROW_MARK: AvatarSize = AvatarSize::Menu;
 const MENU_WIDTH: f32 = 288.;
 /// In a window too narrow for the menu and a Lobby's menu side by side at full width.
-const MENU_WIDTH_NARROW: f32 = 264.;
+const MENU_WIDTH_NARROW: f32 = 252.;
 /// What a row leaves of the menu's width: the kit menu's 4 px padding and each item's 8 px, on
 /// both sides. The kit's item does not constrain its content, so the row says its width itself.
 const ROW_INSET: f32 = 2. * 4. + 2. * 8.;
@@ -61,7 +61,7 @@ const ROW_INSET: f32 = 2. * 4. + 2. * 8.;
 /// Lobby's selection fill shares the exact bounds of the menu item's hover highlight.
 const CURRENT_ROW_REACH: f32 = 8.;
 const MORE_SIZE: f32 = 24.;
-const LOBBY_MENU_WIDTH: f32 = 184.;
+const LOBBY_MENU_WIDTH: f32 = 196.;
 /// From a row's right edge to its Lobby menu's left edge: the rest of the kit menu (its item
 /// padding, its own padding and border) and a gap.
 const LOBBY_MENU_OFFSET: f32 = 8. + 4. + 1. + 2.;
@@ -389,6 +389,19 @@ fn lobby_menu(
             b.on_click(act(LobbyAction::Leave))
         }
     });
+    // Siblings rather than an occluded overlay: occluding Remove would hide the press from the
+    // panel, letting the switcher's dismiss close the Lobby menu before MouseUp registers.
+    let icon_row = match remove {
+        Some(remove) => div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(icon.w_auto().flex_1().min_w_0().pr_1())
+            .child(remove)
+            .into_any_element(),
+        None => icon.into_any_element(),
+    };
     let (pressed, closed) = (state.clone(), state.clone());
     let panel = div()
         .id("lobby-menu")
@@ -403,7 +416,7 @@ fn lobby_menu(
                 .on_any_mouse_down(move |_, _, cx| pressed.update(cx, |m, _| m.pressed = true))
                 .on_mouse_down_out(move |_, _, cx| closed.update(cx, |m, cx| m.close(cx)))
         })
-        .child(line_with_end(icon, remove, cx))
+        .child(icon_row)
         .children(emotes)
         .child(separator(cx))
         .child(leave)

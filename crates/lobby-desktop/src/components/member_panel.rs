@@ -176,29 +176,6 @@ pub(crate) fn card_line(
         )
 }
 
-/// `line` with `end`, a small worded button, over its end. `end` blocks the mouse, so a press on
-/// it is not a press on the line.
-pub(crate) fn line_with_end(line: ui::Button, end: Option<ui::Button>, cx: &App) -> AnyElement {
-    div()
-        .relative()
-        .child(line)
-        .children(end.map(|end| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right(u(MEMBER_CARD_PAD))
-                .flex()
-                .items_center()
-                .child(
-                    end.size(ui::Size::Bar)
-                        .text_color(cx.theme().muted_foreground)
-                        .occlude(),
-                )
-        }))
-        .into_any_element()
-}
-
 fn text_line(text: String, cx: &App) -> impl IntoElement {
     div()
         .px_2()
