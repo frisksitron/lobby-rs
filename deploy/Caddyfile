@@ -2,6 +2,8 @@
 # `docker compose restart caddy`, since `caddy reload` goes through the admin API.
 {
 	admin off
+	# ECDSA P-384 leaf keys match Let's Encrypt's P-384 chain and CNSA 1.0 guidance.
+	key_type p384
 	servers {
 		# The app speaks HTTP/1.1 and 2 only; no HTTP/3 means no UDP on 443.
 		protocols h1 h2
