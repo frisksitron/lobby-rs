@@ -93,7 +93,9 @@ pub use time::{
     day_label, full_time, local_date, local_date_time, local_day, local_stamp, local_time,
     time_ago, today, until_tomorrow,
 };
-pub use tokens::{KeyringTokenStore, MemoryTokenStore, TokenStore, TokenStoreError};
+#[cfg(not(target_os = "android"))]
+pub use tokens::KeyringTokenStore;
+pub use tokens::{MemoryTokenStore, TokenStore, TokenStoreError};
 pub use volume::Volume;
 
 /// The Linux app id: the Wayland app id of the window, the name of the launcher entry and icon an

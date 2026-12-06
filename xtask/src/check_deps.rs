@@ -42,6 +42,10 @@ pub const RULES: &[Rule] = &[
         krate: "lobby-desktop",
         forbidden: &["sqlx*", "axum*"],
     },
+    Rule {
+        krate: "lobby-ffi",
+        forbidden: &["gpui*", "sqlx*", "axum*"],
+    },
 ];
 
 /// ring is the single rustls provider.

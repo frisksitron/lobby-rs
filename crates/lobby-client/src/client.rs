@@ -41,6 +41,22 @@ pub(crate) fn ensure_tls_provider() {
     let _ = provider.install_default();
 }
 
+/// Rustls client config with Mozilla's webpki roots for Android, where reqwest's default
+/// platform verifier requires a Java helper class and JNI setup.
+#[cfg(target_os = "android")]
+fn android_tls_config() -> tokio_rustls::rustls::ClientConfig {
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+
+    let roots = RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut cfg = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    cfg
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("could not initialize the HTTP client: {0}")]
 pub struct BuildError(#[source] reqwest::Error);
@@ -68,8 +84,12 @@ impl Client {
         policy: HttpPolicy,
     ) -> Result<Client, BuildError> {
         ensure_tls_provider();
-        let http = reqwest::Client::builder()
-            .tls_backend_rustls()
+        let builder = reqwest::Client::builder();
+        #[cfg(target_os = "android")]
+        let builder = builder.tls_backend_preconfigured(android_tls_config());
+        #[cfg(not(target_os = "android"))]
+        let builder = builder.tls_backend_rustls();
+        let http = builder
             .connect_timeout(CONNECT_TIMEOUT)
             .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .http2_keep_alive_interval(H2_PING_INTERVAL)

@@ -146,6 +146,14 @@ impl EmoteCache {
         }
     }
 
+    /// The emote's raw bytes on disk (2x/1x WebP or GIF). A disk hit makes no request; a miss
+    /// joins or starts the one fetch for `id`.
+    pub fn file(&self, id: &SevenTvId) -> ClientTask<FetchResult> {
+        let inner = self.inner.clone();
+        let id = id.clone();
+        ClientTask::spawn(&self.inner.rt, async move { inner.file(id).await })
+    }
+
     /// Fetches (if not cached on disk) and decodes a 7TV emote into BGRA8 frames.
     pub fn image(&self, id: &SevenTvId) -> ClientTask<Result<DecodedEmote, EmoteCacheError>> {
         let inner = self.inner.clone();

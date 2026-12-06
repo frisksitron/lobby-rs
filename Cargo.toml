@@ -60,6 +60,14 @@ lettre = { version = "=0.11.25", default-features = false, features = ["builder"
 # For reqwest/tungstenite's ring provider and the tests' STARTTLS SMTP sink.
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
 rustls-pki-types = "=1.16.0"
+# Android HTTPS uses webpki-roots (the version tokio-tungstenite already builds), avoiding JNI
+# verifier setup for reqwest.
+webpki-roots = "=1.0.12"
+# Matches Gobley 0.3.7's bindgen version for the mobile FFI crate.
+uniffi = "=0.29.4"
+# Android audio (cpal AAudio) reads the JVM and application Context from ndk-context.
+jni = "=0.22.4"
+ndk-context = "=0.1.1"
 # str0m uses its pure-Rust crypto on both ends; libopus is the one C codec.
 str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
 cpal = "=0.18.2"

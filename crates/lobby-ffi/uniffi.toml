@@ -1,0 +1,4 @@
+package_name = "uniffi.lobby_ffi"
+cdylib_name = "lobby_ffi"
+kotlin_multiplatform = true
+kotlin_targets = ["android"]

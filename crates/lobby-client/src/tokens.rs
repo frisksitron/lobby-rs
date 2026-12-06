@@ -1,11 +1,12 @@
 //! Per-Lobby tokens. The OS keychain in production; memory in tests and with
 //! `LOBBY_INSECURE_TOKENS=1`.
 
+#[cfg(not(target_os = "android"))]
+use std::path::Path;
 use std::{
     collections::HashMap,
     future::Future,
     panic::AssertUnwindSafe,
-    path::Path,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -15,6 +16,7 @@ use std::{
 };
 
 use lobby_protocol::SessionTokens;
+#[cfg(not(target_os = "android"))]
 use sha2::{Digest as _, Sha256};
 use tokio::sync::oneshot;
 
@@ -38,10 +40,12 @@ pub trait TokenStore: Send + Sync + 'static {
 
 /// Windows Credential Manager (and the platform equivalents): one entry per Lobby origin under
 /// the service `lobby-rs/{profile}`, so two dev instances never share or overwrite tokens.
+#[cfg(not(target_os = "android"))]
 pub struct KeyringTokenStore {
     service: String,
 }
 
+#[cfg(not(target_os = "android"))]
 impl KeyringTokenStore {
     pub fn new(profile: &str) -> Self {
         Self {
@@ -71,10 +75,12 @@ impl KeyringTokenStore {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn unavailable(e: keyring::Error) -> TokenStoreError {
     TokenStoreError::Unavailable(e.to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 impl TokenStore for KeyringTokenStore {
     fn load(&self, origin: &LobbyOrigin) -> Result<Option<SessionTokens>, TokenStoreError> {
         match self.entry(origin)?.get_password() {
