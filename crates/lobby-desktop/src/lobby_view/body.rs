@@ -17,7 +17,10 @@ use gpui_kit::{
 };
 
 use super::place::{COLLAPSE_SLACK, MembersAt, Placed, Room, SIDE_ID, SIDEBAR_MIN, place};
-use super::{LobbyView, MembersPlace, Viewing, members::MemberList};
+use super::{
+    LobbyView, MembersPlace, Viewing,
+    members::{MemberList, RING_PAD},
+};
 use crate::components::{BORDER, ContentColumn, SURFACE_PAD, SURFACE_RADIUS};
 use crate::kit::ActiveTheme as _;
 use crate::scale::{design_viewport, u, window_scale};
@@ -80,7 +83,12 @@ impl Render for Sidebar {
             .size_full()
             .flex()
             .flex_col()
-            .children(crate::ui::chrome_gutters(SURFACE_PAD, 0., SURFACE_PAD, 0.))
+            .children(crate::ui::chrome_gutters(
+                SURFACE_PAD,
+                0.,
+                SURFACE_PAD,
+                RING_PAD,
+            ))
             .child(members)
             .child(sidebar_edge(&self.hands))
             .test_support()

@@ -1,9 +1,6 @@
-use gpui_kit::{App, Div, IntoElement, RenderOnce, Window};
-
-#[cfg(not(target_os = "windows"))]
-use gpui_kit::{InteractiveElement as _, MouseButton};
-#[cfg(target_os = "windows")]
-use gpui_kit::{InteractiveElement as _, WindowControlArea};
+use gpui_kit::{
+    App, Div, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, RenderOnce, Window,
+};
 
 #[derive(IntoElement)]
 pub(crate) struct ChromeDrag {
@@ -18,28 +15,27 @@ impl ChromeDrag {
 }
 
 impl RenderOnce for ChromeDrag {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let area = self.area.id(self.id);
-        #[cfg(target_os = "windows")]
-        return area.window_control_area(WindowControlArea::Drag);
-
-        #[cfg(not(target_os = "windows"))]
-        {
-            let armed = _window.use_keyed_state(self.id, _cx, |_, _| false);
-            area.on_mouse_down_out(_window.listener_for(&armed, |armed, _, _, _| *armed = false))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    _window.listener_for(&armed, |armed, _, _, _| *armed = true),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    _window.listener_for(&armed, |armed, _, _, _| *armed = false),
-                )
-                .on_mouse_move(_window.listener_for(&armed, |armed, _, window, _| {
-                    if std::mem::take(armed) {
-                        window.start_window_move();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Mouse listeners survive `AnyView::cached` replays, whereas `WindowControlArea::Drag`
+        // hitboxes are dropped by GPUI's `reuse_paint` on Windows.
+        let armed = window.use_keyed_state(self.id, cx, |_, _| false);
+        self.area
+            .id(self.id)
+            .on_mouse_down_out(window.listener_for(&armed, |armed, _, _, _| *armed = false))
+            .on_mouse_down(
+                MouseButton::Left,
+                window.listener_for(&armed, |armed, _, _, _| *armed = true),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                window.listener_for(&armed, |armed, _, _, _| *armed = false),
+            )
+            .on_mouse_move(
+                window.listener_for(&armed, |armed, ev: &MouseMoveEvent, window, _| {
+                    if std::mem::take(armed) && ev.pressed_button == Some(MouseButton::Left) {
+                        crate::host::start_window_move(window);
                     }
-                }))
-        }
+                }),
+            )
     }
 }

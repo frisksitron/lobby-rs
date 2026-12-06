@@ -317,6 +317,16 @@ pub enum DriveWindow {
     Raise,
 }
 
+/// Hands an active drag on window chrome to the OS move loop.
+pub fn start_window_move(window: &gpui_kit::Window) {
+    #[cfg(windows)]
+    if let Some(native) = NativeWindow::of(window) {
+        win::start_window_move(native.0);
+    }
+    #[cfg(not(windows))]
+    window.start_window_move();
+}
+
 /// The OS window under a GPUI window. Its calls send window messages synchronously, so they are
 /// made from a task, never inside a GPUI update: the messages must reach GPUI while the app is not
 /// borrowed, or GPUI drops them with "RefCell already borrowed".

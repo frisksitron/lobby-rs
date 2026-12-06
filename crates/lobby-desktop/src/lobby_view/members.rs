@@ -46,7 +46,7 @@ const SCROLL_THUMB_W: f32 = 4.;
 const SCROLL_THUMB_INSET: f32 = (SURFACE_PAD - SCROLL_THUMB_W) / 2.;
 /// Vertical room inside the scrolling member list so the 3 px focus ring is never clipped at the
 /// top (Join Voice / Voice controls) or bottom (last Member row).
-const RING_PAD: f32 = 4.;
+pub(super) const RING_PAD: f32 = 4.;
 
 const MEMBER_WINDOW_THRESHOLD: usize = 32;
 const MEMBER_WINDOW_OVERSCAN: usize = 8;

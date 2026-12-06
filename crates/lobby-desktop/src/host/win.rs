@@ -3,7 +3,7 @@
 use std::{os::windows::io::RawHandle, time::Duration};
 
 use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0, WPARAM},
     System::{
         Pipes::GetNamedPipeServerProcessId,
         RemoteDesktop::ProcessIdToSessionId,
@@ -11,11 +11,11 @@ use windows::Win32::{
         Threading::{GetCurrentProcessId, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
     },
     UI::{
-        Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO, ReleaseCapture},
         WindowsAndMessaging::{
-            AllowSetForegroundWindow, GetClientRect, GetSystemMetrics, GetWindowRect, HWND_BOTTOM,
-            SM_XVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SWP_SHOWWINDOW, SetWindowPos,
+            AllowSetForegroundWindow, GetClientRect, GetCursorPos, GetSystemMetrics, GetWindowRect,
+            HTCAPTION, HWND_BOTTOM, PostMessageW, SM_XVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WM_NCLBUTTONDOWN,
         },
     },
 };
@@ -36,6 +36,26 @@ pub(super) fn idle_time() -> Option<Duration> {
     Some(Duration::from_millis(u64::from(
         now.wrapping_sub(info.dwTime),
     )))
+}
+
+/// Hands an active left-button drag to Windows' native move loop (Aero Snap and drag-to-restore
+/// from maximized). Posted asynchronously so `DefWindowProcW` runs after GPUI releases its borrow.
+pub(super) fn start_window_move(hwnd: isize) {
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    let mut pt = POINT::default();
+    // SAFETY: `pt` is a valid out-pointer and `hwnd` is the live window GPUI created on this
+    // thread. `ReleaseCapture` drops client capture before Windows enters the move loop.
+    unsafe {
+        let _ = ReleaseCapture();
+        let _ = GetCursorPos(&raw mut pt);
+        let packed = ((pt.y as i16 as u16 as usize) << 16) | (pt.x as i16 as u16 as usize);
+        let _ = PostMessageW(
+            Some(hwnd),
+            WM_NCLBUTTONDOWN,
+            WPARAM(HTCAPTION as usize),
+            LPARAM(packed as isize),
+        );
+    }
 }
 
 /// Shows the window just past the left edge of the virtual screen, at the bottom of the z-order and
