@@ -62,7 +62,7 @@ impl RenderOnce for UpdatePill {
                 let done = if total == 0 {
                     0.
                 } else {
-                    received as f32 / total as f32
+                    (received as f32 / total as f32).clamp(0., 1.)
                 };
                 let tip: SharedString =
                     copy::update_downloading(&version.to_string(), received, total).into();
@@ -88,15 +88,29 @@ impl RenderOnce for UpdatePill {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .tooltip(move |_, cx| ui::tooltip(tip.clone(), cx))
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .h_full()
-                            .w(relative(done.clamp(0., 1.)))
-                            .bg(theme.foreground.opacity(0.08)),
-                    )
+                    // Clip a full-pill rounded quad horizontally: GPUI's overflow_hidden clips to
+                    // a rectangle, so a plain partial-width quad pokes out of the pill's corners.
+                    .when(done > 0.001, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .h_full()
+                                .w(relative(done))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .w(relative(1. / done))
+                                        .h_full()
+                                        .rounded(u(crate::scale::CONTROL_RADIUS))
+                                        .bg(theme.foreground.opacity(0.08)),
+                                ),
+                        )
+                    })
                     .child(Icon::new(IconName::ArrowDown).size(u(ICON_SM)))
                     .when(self.wide && !self.icon_only, |el| {
                         el.child(copy::UPDATING_LABEL)
