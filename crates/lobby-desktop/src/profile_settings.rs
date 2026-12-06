@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use image::Frame;
 use lobby_client::{
-    AccountOp, Intent, MediaCache, Paths, UiEffect, Variant,
+    AccountOp, Intent, Paths, UiEffect, Variant,
     banner::{
         BANNER_HEIGHT, BANNER_MAX_ZOOM, BANNER_WIDTH, BannerFraming, BannerSource,
         clear_banner_source, load_banner_source, save_banner_source, stamp_banner_blob,
@@ -31,7 +31,11 @@ use lobby_client::{
 use lobby_protocol::{BlobId, Username};
 
 use crate::{
-    components::banner::{banner_rim, right_fade_banner},
+    components::{
+        MediaImages,
+        banner::{banner_rim, right_fade_banner},
+        picture,
+    },
     kit::ActiveTheme as _,
     scale::{design_viewport, u},
     session_entity::{SessionEntity, SessionUiEvent},
@@ -66,10 +70,13 @@ enum BannerSave {
 pub struct ProfileSettingsView {
     session: Entity<SessionEntity>,
     paths: Paths,
-    media: Option<MediaCache>,
+    images: Option<Entity<MediaImages>>,
     name: Entity<InputState>,
     taken: bool,
     last_avatar: Option<BlobId>,
+    /// Show the Lobby's already-decoded banner from `images` until our own editable source finishes
+    /// loading, unless the user just removed it.
+    show_cached_avatar: bool,
     source: Option<BannerSource>,
     preview: Option<Arc<RenderImage>>,
     framing: BannerFraming,
@@ -91,14 +98,14 @@ impl ProfileSettingsView {
     pub fn new(
         session: Entity<SessionEntity>,
         paths: Paths,
-        media: Option<MediaCache>,
+        images: Option<Entity<MediaImages>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let current = current_name(&session, cx);
         let last_avatar = current_avatar(&session, cx);
         let name = cx.new(|cx| InputState::new(window, cx).default_value(current));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(&name, window, |this, _, ev: &InputEvent, _, cx| match ev {
                 InputEvent::PressEnter { shift: false, .. } => this.save_name(cx),
                 InputEvent::Change => {
@@ -127,6 +134,9 @@ impl ProfileSettingsView {
                 },
             ),
         ];
+        if let Some(images) = &images {
+            subscriptions.push(cx.observe(images, |_, _, cx| cx.notify()));
+        }
         cx.on_release(|this: &mut ProfileSettingsView, cx| {
             if let Some(preview) = this.preview.take() {
                 cx.drop_image(preview, None);
@@ -136,10 +146,11 @@ impl ProfileSettingsView {
         let mut this = Self {
             session,
             paths,
-            media,
+            images,
             name,
             taken: false,
             last_avatar: last_avatar.clone(),
+            show_cached_avatar: true,
             source: None,
             preview: None,
             framing: BannerFraming::default(),
@@ -190,11 +201,14 @@ impl ProfileSettingsView {
                     }
                 }
                 Some(blob) if !self.source_changed => {
+                    self.show_cached_avatar = true;
                     self.load_existing(blob, cx);
                 }
                 None => {
                     self.save_state = BannerSave::Idle;
+                    self.show_cached_avatar = true;
                     if !self.source_changed {
+                        self.loading = None;
                         self.clear_preview(cx);
                         self.source = None;
                         self.saved_source = None;
@@ -219,12 +233,17 @@ impl ProfileSettingsView {
         let Some(dir) = self.banner_dir(cx) else {
             return;
         };
-        let media = self.media.clone();
+        let media = self.images.as_ref().map(|i| i.read(cx).media().clone());
         self.loading = Some(cx.spawn(async move |this, cx| {
             let local_blob = blob.clone();
             let local = cx
                 .background_executor()
-                .spawn(async move { load_banner_source(&dir, &local_blob) })
+                .spawn(async move {
+                    load_banner_source(&dir, &local_blob).map(|(src, framing)| {
+                        let preview = src.render_bgra(framing);
+                        (src, framing, preview)
+                    })
+                })
                 .await;
             let loaded = match local {
                 Some(found) => Some(found),
@@ -233,9 +252,11 @@ impl ProfileSettingsView {
                         Ok(Ok(path)) => {
                             cx.background_executor()
                                 .spawn(async move {
-                                    BannerSource::from_path(&path)
-                                        .ok()
-                                        .map(|src| (src, BannerFraming::default()))
+                                    BannerSource::from_path(&path).ok().map(|src| {
+                                        let framing = BannerFraming::default();
+                                        let preview = src.render_bgra(framing);
+                                        (src, framing, preview)
+                                    })
                                 })
                                 .await
                         }
@@ -246,15 +267,17 @@ impl ProfileSettingsView {
             };
             let _ = this.update(cx, |v, cx| {
                 v.loading = None;
-                if v.source_changed {
+                if v.source_changed || !v.show_cached_avatar {
                     return;
                 }
-                if let Some((source, framing)) = loaded {
+                if let Some((source, framing, preview)) = loaded {
                     v.saved_source = Some(source.clone());
                     v.saved_framing = framing;
                     v.source = Some(source);
                     v.framing = framing;
-                    v.rebuild_preview(cx);
+                    v.set_preview(Arc::new(RenderImage::new([Frame::new(preview)])), cx);
+                } else {
+                    cx.notify();
                 }
             });
         }));
@@ -266,6 +289,14 @@ impl ProfileSettingsView {
         }
     }
 
+    fn set_preview(&mut self, next: Arc<RenderImage>, cx: &mut Context<Self>) {
+        let old = self.preview.replace(next);
+        if let Some(old) = old {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
+    }
+
     fn rebuild_preview(&mut self, cx: &mut Context<Self>) {
         let Some(source) = &self.source else {
             self.clear_preview(cx);
@@ -275,11 +306,7 @@ impl ProfileSettingsView {
         let next = Arc::new(RenderImage::new([Frame::new(
             source.render_bgra(self.framing),
         )]));
-        let old = self.preview.replace(next);
-        if let Some(old) = old {
-            cx.drop_image(old, None);
-        }
-        cx.notify();
+        self.set_preview(next, cx);
     }
 
     fn running(&self, op: AccountOp, cx: &App) -> bool {
@@ -391,6 +418,7 @@ impl ProfileSettingsView {
     }
 
     fn apply_new_source(&mut self, source: BannerSource, cx: &mut Context<Self>) {
+        self.loading = None;
         self.source = Some(source);
         self.framing = BannerFraming::default();
         self.source_changed = true;
@@ -449,9 +477,16 @@ impl ProfileSettingsView {
         self.source = self.saved_source.clone();
         self.framing = self.saved_framing;
         self.source_changed = false;
+        self.show_cached_avatar = true;
         self.drag = None;
         self.zoom_armed = false;
         self.error = None;
+        if self.source.is_none()
+            && self.loading.is_none()
+            && let Some(blob) = self.last_avatar.clone()
+        {
+            self.load_existing(blob, cx);
+        }
         self.rebuild_preview(cx);
     }
 
@@ -460,6 +495,8 @@ impl ProfileSettingsView {
             return;
         }
         let has_server = self.has_server_picture(cx);
+        self.loading = None;
+        self.show_cached_avatar = false;
         self.source = None;
         self.saved_source = None;
         self.framing = BannerFraming::default();
@@ -556,6 +593,9 @@ impl Render for ProfileSettingsView {
         let fg = theme.foreground;
         let muted = theme.muted_foreground;
         let danger = theme.danger;
+        let primary = theme.primary;
+        let border = theme.border;
+        let success = theme.success;
         let surface = Surface::Sheet.ink(cx);
 
         // Name group.
@@ -615,18 +655,32 @@ impl Render for ProfileSettingsView {
         let stage_w = STAGE_W.min((design_viewport(window).0 - 48.).max(260.));
         let stage_h = stage_w * (STAGE_H / STAGE_W);
         let scale_ratio = stage_w / STAGE_W;
-        let has_preview = self.preview.is_some();
+        let cached_preview =
+            if self.preview.is_none() && self.show_cached_avatar && !self.source_changed {
+                self.images
+                    .as_ref()
+                    .and_then(|images| picture(images, self.last_avatar.as_ref(), cx))
+            } else {
+                None
+            };
+        let display_preview = self
+            .preview
+            .clone()
+            .map(ImageSource::Render)
+            .or(cached_preview);
+        let has_banner = display_preview.is_some() || self.loading.is_some();
+        let can_adjust = self.source.is_some();
         let is_dragging = self.drag.is_some();
-        let zoom_armed = has_preview && self.zoom_armed;
+        let zoom_armed = can_adjust && self.zoom_armed;
         let rim_color = if is_dragging || zoom_armed {
-            theme.primary
-        } else if has_preview {
+            primary
+        } else if has_banner {
             gpui_kit::white().opacity(0.14)
         } else {
-            theme.border
+            border
         };
         let weak = cx.weak_entity();
-        let drag_listener = has_preview.then(|| {
+        let drag_listener = can_adjust.then(|| {
             canvas(
                 move |bounds, _, _| bounds,
                 move |bounds, _, window, _| {
@@ -706,7 +760,7 @@ impl Render for ProfileSettingsView {
                             .size(u(16. * scale_ratio))
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(theme.success),
+                            .bg(success),
                     )
                     .child(
                         div()
@@ -718,7 +772,7 @@ impl Render for ProfileSettingsView {
                             .child(preview_name),
                     ),
             )
-            .when(!has_preview, |d| {
+            .when(!has_banner, |d| {
                 d.child(
                     div()
                         .flex_shrink_0()
@@ -739,7 +793,7 @@ impl Render for ProfileSettingsView {
             .map(|d| {
                 if is_dragging {
                     d.cursor_grabbing()
-                } else if has_preview {
+                } else if has_banner {
                     d.cursor_grab()
                 } else {
                     d
@@ -750,13 +804,13 @@ impl Render for ProfileSettingsView {
                     this.load_dropped(first.clone(), cx);
                 }
             }))
-            .when(!has_preview, |d| {
+            .when(!has_banner, |d| {
                 d.on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| this.choose_picture(window, cx)),
                 )
             })
-            .when(has_preview, |d| {
+            .when(can_adjust, |d| {
                 d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     if !*hovered && this.drag.is_none() {
                         this.disarm_zoom(cx);
@@ -776,13 +830,8 @@ impl Render for ProfileSettingsView {
                     this.adjust_zoom(delta, cx);
                 }))
             })
-            .when_some(self.preview.clone(), |d, preview| {
-                d.child(right_fade_banner(
-                    ImageSource::Render(preview),
-                    surface,
-                    STAGE_RADIUS,
-                    false,
-                ))
+            .when_some(display_preview, |d, preview| {
+                d.child(right_fade_banner(preview, surface, STAGE_RADIUS, false))
             })
             .child(stage_overlay)
             .child(banner_rim(STAGE_RADIUS, rim_color))
@@ -803,7 +852,7 @@ impl Render for ProfileSettingsView {
                 Some((err, danger))
             } else if zoom_armed {
                 Some(("Drag to position · Scroll to zoom".into(), muted))
-            } else if has_preview {
+            } else if has_banner {
                 Some((
                     "Drag to position · Click, then scroll to zoom".into(),
                     muted,

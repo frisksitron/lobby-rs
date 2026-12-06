@@ -38,12 +38,12 @@ impl Shell {
         let lobbies = self.lobbies.clone();
         let tray = self.tray_hides();
         let (devices, paths, session) = (self.devices, self.paths.clone(), self.session().cloned());
-        let media = match &self.route {
-            Route::Lobby(lobby) => Some(lobby.view.read(cx).images.read(cx).media().clone()),
+        let images = match &self.route {
+            Route::Lobby(lobby) => Some(lobby.view.read(cx).images.clone()),
             _ => None,
         };
         let page =
-            cx.new(|cx| SettingsView::new(lobbies, tray, devices, paths, session, media, cx));
+            cx.new(|cx| SettingsView::new(lobbies, tray, devices, paths, session, images, cx));
         self.settings_events = Some(cx.subscribe_in(
             &page,
             window,
@@ -71,11 +71,11 @@ impl Shell {
             return;
         };
         let session = self.session().cloned();
-        let media = match &self.route {
-            Route::Lobby(lobby) => Some(lobby.view.read(cx).images.read(cx).media().clone()),
+        let images = match &self.route {
+            Route::Lobby(lobby) => Some(lobby.view.read(cx).images.clone()),
             _ => None,
         };
-        page.update(cx, |p, cx| p.set_session(session, media, cx));
+        page.update(cx, |p, cx| p.set_session(session, images, cx));
     }
 
     /// The Lobby let the Member leave: the Session is shut down and its tokens forgotten before

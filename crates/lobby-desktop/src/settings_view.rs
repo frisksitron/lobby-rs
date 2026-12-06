@@ -19,14 +19,15 @@ use gpui_kit::{
     px,
 };
 use lobby_client::{
-    MediaCache, Paths, UI_SCALE_MAX, UI_SCALE_MIN, copy,
+    Paths, UI_SCALE_MAX, UI_SCALE_MIN, copy,
     update::{Check, UpdateStatus},
 };
 
 use crate::scale::{design_viewport, device_in, u};
 use crate::{
     components::{
-        BODY_LINE_HEIGHT, BODY_TEXT_SIZE, PAGE_CONTROL_H, PERCENT_W, READOUT_GAP, section_label,
+        BODY_LINE_HEIGHT, BODY_TEXT_SIZE, MediaImages, PAGE_CONTROL_H, PERCENT_W, READOUT_GAP,
+        section_label,
     },
     host::HotkeyAction,
     kit::ActiveTheme as _,
@@ -141,7 +142,7 @@ pub struct SettingsView {
     devices: VoiceDevices,
     paths: Paths,
     session: Option<Entity<SessionEntity>>,
-    media: Option<MediaCache>,
+    images: Option<Entity<MediaImages>>,
     /// Made on the first draw when signed into a Lobby: owns the name field and banner adjuster.
     profile: Option<Entity<ProfileSettingsView>>,
     /// Made on the first draw and dropped with the page: it listens to the microphone and watches
@@ -173,7 +174,7 @@ impl SettingsView {
         devices: VoiceDevices,
         paths: Paths,
         session: Option<Entity<SessionEntity>>,
-        media: Option<MediaCache>,
+        images: Option<Entity<MediaImages>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let updates = AppUpdates::entity(cx);
@@ -191,7 +192,7 @@ impl SettingsView {
             devices,
             paths,
             session,
-            media,
+            images,
             profile: None,
             voice: None,
             updates,
@@ -210,12 +211,12 @@ impl SettingsView {
     pub fn set_session(
         &mut self,
         session: Option<Entity<SessionEntity>>,
-        media: Option<MediaCache>,
+        images: Option<Entity<MediaImages>>,
         cx: &mut Context<Self>,
     ) {
-        if self.session != session {
+        if self.session != session || self.images != images {
             self.session = session;
-            self.media = media;
+            self.images = images;
             self.profile = None;
             self.voice = None;
             if self.session.is_none() && self.active == SettingsSection::Profile {
@@ -239,8 +240,8 @@ impl SettingsView {
         }
         let session = self.session.clone()?;
         let paths = self.paths.clone();
-        let media = self.media.clone();
-        let profile = cx.new(|cx| ProfileSettingsView::new(session, paths, media, window, cx));
+        let images = self.images.clone();
+        let profile = cx.new(|cx| ProfileSettingsView::new(session, paths, images, window, cx));
         self.profile = Some(profile.clone());
         Some(profile)
     }
