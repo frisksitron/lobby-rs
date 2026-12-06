@@ -1,7 +1,8 @@
 //! `cargo xtask check-deps`: checks the crate boundaries on the resolved `cargo metadata` graph.
 //! Per-crate rules count normal dependencies only, followed transitively; dev-dependencies are
-//! allowed and build-dependencies never reach the binary. aws-lc is refused over every kind of
-//! edge: a second rustls provider in a test or build script is still a second provider.
+//! allowed and build-dependencies never reach the binary. Alternative rustls providers (ring and
+//! aws-lc) are refused over every kind of edge: a second provider in a test or build script is
+//! still a second provider.
 //!
 //! `lobby-desktop`'s `automation` feature is for dev builds only. The crate refuses to compile it
 //! without debug assertions; this check refuses what would ship it anyway: the feature in the
@@ -48,8 +49,16 @@ pub const RULES: &[Rule] = &[
     },
 ];
 
-/// ring is the single rustls provider.
+/// rustls-graviola is the single rustls provider. aws-lc is refused on every edge; `ring` is
+/// checked per shipped target via `cargo tree` because `cargo metadata` unifies `gpui-kit-assets`'s
+/// `cfg(target_family = "wasm")` reqwest edge onto `rustls/ring`.
 pub const AWS_LC: &[Pattern] = &["aws-lc-rs", "aws-lc-sys"];
+
+const SHIPPED_TARGETS: &[&str] = &[
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-linux-android",
+];
 
 #[derive(Debug, Default, Clone)]
 pub struct Options {
@@ -77,7 +86,7 @@ impl fmt::Display for Violation {
 
 pub fn check(opts: &Options) -> Result<Vec<Violation>, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut cmd = Command::new(cargo);
+    let mut cmd = Command::new(&cargo);
     cmd.args(["metadata", "--format-version", "1"]);
     if let Some(path) = &opts.manifest_path {
         cmd.arg("--manifest-path").arg(path);
@@ -100,6 +109,45 @@ pub fn check(opts: &Options) -> Result<Vec<Violation>, String> {
     let manifest = std::fs::read_to_string(PathBuf::from(root).join("Cargo.toml"))
         .map_err(|e| format!("cannot read the workspace manifest: {e}"))?;
     found.extend(release_profile_violations(&manifest));
+    found.extend(ring_violations(&cargo, opts)?);
+    Ok(found)
+}
+
+fn ring_violations(cargo: &std::ffi::OsStr, opts: &Options) -> Result<Vec<Violation>, String> {
+    let mut found = Vec::new();
+    for target in SHIPPED_TARGETS {
+        let mut cmd = Command::new(cargo);
+        cmd.args([
+            "tree",
+            "--workspace",
+            "--target",
+            target,
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ]);
+        if let Some(path) = &opts.manifest_path {
+            cmd.arg("--manifest-path").arg(path);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("cannot run cargo tree: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "cargo tree ({target}) failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if stdout.lines().any(|line| line.starts_with("ring ")) {
+            found.push(Violation {
+                krate: "workspace".to_owned(),
+                forbidden: format!("ring on {target} (rustls-graviola is the single provider)"),
+                path: vec![(*target).to_owned(), "ring".to_owned()],
+            });
+        }
+    }
     Ok(found)
 }
 

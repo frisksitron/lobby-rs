@@ -1796,6 +1796,7 @@ async fn main() {
             std::process::exit(2);
         }
     };
+    let _ = rustls_graviola::default_provider().install_default();
     let _ = epoch();
     let res = match cmd {
         Command::Chat(a) => run_chat(a).await,

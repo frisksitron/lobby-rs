@@ -20,9 +20,8 @@ use std::{
 };
 
 /// A cargo that builds the workspace, as if run from a plain shell. `cargo xtask` sets xtask's
-/// `CARGO_MANIFEST_DIR` and `CARGO_PKG_*` in its process. ring's build script tracks them, so a
-/// cargo that inherits them rebuilds ring, rustls and everything above them (lobby-client
-/// included) every time it differs from the last build.
+/// `CARGO_MANIFEST_DIR` and `CARGO_PKG_*` in its process. Build scripts that track them would
+/// otherwise rebuild their crates and everything above them every time xtask runs.
 pub fn workspace_cargo(cargo: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(cargo);
     for (name, _) in std::env::vars_os() {

@@ -135,6 +135,8 @@ impl Mailer {
         if let Some(pem) = extra_root {
             tls = tls.add_root_certificate(Certificate::from_pem(pem).map_err(transport_err)?);
         }
+        // rustls-graviola is the repo's one rustls provider (lettre uses rustls-no-provider).
+        let _ = rustls_graviola::default_provider().install_default();
         let tls = tls.build_rustls().map_err(transport_err)?;
         builder = builder.tls(match tls_policy(&cfg.host, cfg.port) {
             TlsPolicy::Required => Tls::Required(tls),

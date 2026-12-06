@@ -4020,6 +4020,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "graviola"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6544c0fd153728df3d9b4e9ff0137db211bd2922dc42fa818b86b19960ef12f"
+dependencies = [
+ "cfg-if",
+ "getrandom 0.4.3",
+]
+
+[[package]]
 name = "group"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5151,6 +5161,7 @@ dependencies = [
  "realfft",
  "reqwest",
  "rtrb",
+ "rustls-graviola",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5253,6 +5264,7 @@ dependencies = [
  "lobby-server",
  "proptest",
  "rand 0.10.4",
+ "rustls-graviola",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -7816,6 +7828,16 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "rustls-graviola"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79daba81c4eb8e5ff0cd7288a6b04ea571a5a8ecbc04e2f5d3361955b0293893"
+dependencies = [
+ "graviola",
+ "rustls",
 ]
 
 [[package]]

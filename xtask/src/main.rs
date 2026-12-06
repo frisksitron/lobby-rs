@@ -25,7 +25,7 @@ commands:
       that cites the old design docs.
   check-deps [--manifest-path <Cargo.toml>]
       Fail if a crate's normal dependency closure contains a forbidden package
-      (see the rules in check_deps.rs), or if aws-lc-rs/aws-lc-sys appear anywhere (dev and build too).
+      (see the rules in check_deps.rs), or if ring/aws-lc-rs/aws-lc-sys appear anywhere.
   check-px
       Fail on a `px(..)` call in the desktop's view files without a `// px: <why>` comment: layout
       sizes are `u(..)` so they follow the UI scale.

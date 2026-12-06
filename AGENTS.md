@@ -31,7 +31,7 @@ is no separate spec, and the Rust types in `lobby-protocol` are the wire contrac
 
 - gpui appears only in `lobby-desktop`. sqlx and axum appear only in `lobby-server`.
 - `lobby-protocol` has no tokio, no reqwest and no IO. The server never depends on reqwest or cpal.
-- ring is the only rustls provider: `aws-lc-rs` and `aws-lc-sys` must not appear.
+- rustls-graviola is the only rustls provider: `ring`, `aws-lc-rs` and `aws-lc-sys` must not appear.
 - Exact versions are pinned in the root `Cargo.toml`. Change a pin only on purpose.
 - A binary's `main` builds its Tokio runtime. Elsewhere only the two media threads build one: the
   client's RTC thread and the server's SFU thread each run a current-thread runtime of their own.

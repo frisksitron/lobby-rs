@@ -32,7 +32,7 @@ sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-toki
 tungstenite = { version = "=0.29.0", default-features = false }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 # `http2`: a Lobby behind Caddy serves every request over one warm connection, kept alive by pings.
-# `rustls-no-provider`: keep `ring` as the one rustls provider (no aws-lc).
+# `rustls-no-provider`: keep `rustls-graviola` as the one rustls provider (no ring or aws-lc).
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "json", "query", "stream"] }
 figment = { version = "=0.10.19", features = ["toml", "env"] }
 ipnet = { version = "=2.12.3", features = ["serde"] }
@@ -55,10 +55,12 @@ sha2 = "=0.11.3"
 base64 = "=0.23.1"
 keyring = "=4.2.0"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
-# STARTTLS over rustls with ring, the one rustls provider (no aws-lc).
-lettre = { version = "=0.11.25", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls-tls"] }
-# For reqwest/tungstenite's ring provider and the tests' STARTTLS SMTP sink.
-tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
+# STARTTLS over rustls with rustls-graviola, the one rustls provider (no ring or aws-lc).
+lettre = { version = "=0.11.25", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls", "rustls-no-provider", "webpki-roots"] }
+# The one rustls crypto provider: post-quantum X25519MLKEM768 with no C toolchain.
+rustls-graviola = "=0.4.6"
+# For reqwest/tungstenite's rustls config and the tests' STARTTLS SMTP sink.
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["logging", "tls12"] }
 rustls-pki-types = "=1.16.0"
 # Android HTTPS uses webpki-roots (the version tokio-tungstenite already builds), avoiding JNI
 # verifier setup for reqwest.

@@ -34,9 +34,8 @@ fn acceptor() -> TlsAcceptor {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     let key = PrivateKeyDer::from_pem_slice(KEY).unwrap();
-    // ring is the repo's one rustls provider (aws-lc is forbidden by check-deps).
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
+    // rustls-graviola is the repo's one rustls provider (ring and aws-lc are forbidden).
+    let provider = rustls_graviola::default_provider();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
