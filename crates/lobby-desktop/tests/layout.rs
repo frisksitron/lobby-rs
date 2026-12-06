@@ -464,7 +464,7 @@ fn join_voice_stays_inside_the_member_list_across_sidebar_and_sheet(cx: &mut Tes
     assert_page_insets(cx, &w.o, "680x480");
     let page = one(cx, &w.o, "lobby-page");
     let sidebar = element(cx, &w.o, "members").expect("docked");
-    assert_eq!(page.left(), px(200.));
+    assert_eq!(page.left(), px(lobby_view::SIDEBAR_SLIM_W));
     assert_eq!(page.top(), px(TITLE_BAR_HEIGHT));
     assert_eq!(page.right(), px(673.));
     assert_eq!(bottom(page), px(473.));
@@ -797,15 +797,16 @@ fn the_sidebar_is_dragged_within_the_window(cx: &mut TestAppContext) {
     );
     assert_eq!(saved_width(cx, o), None);
 
+    let after_drag = lobby_view::SIDEBAR_SLIM_W + 80.;
     drag_edge(cx, o, 80.);
-    assert_eq!(sidebar_w(cx, o), 280.);
+    assert_eq!(sidebar_w(cx, o), after_drag);
     let wider = one(cx, o, "feed");
     assert_eq!(
         wider.size.width,
         feed.size.width - px(80.),
         "the feed gives way"
     );
-    assert_eq!(saved_width(cx, o), Some(280.));
+    assert_eq!(saved_width(cx, o), Some(after_drag));
     let toasts = cx.read(|cx| Theme::global(cx).notification.margins.right);
     assert_eq!(toasts, px(8.), "toasts stay at the page's right edge");
 
@@ -897,16 +898,18 @@ fn a_bigger_scale_folds_the_sidebar_sooner(cx: &mut TestAppContext) {
     let w = in_layout_lobby(cx);
     let o = &w.o;
     // The rule is in design pixels: the window's width over the scale.
+    let slim = lobby_view::SIDEBAR_SLIM_W;
+    let wide = lobby_view::SIDEBAR_W;
     for (window_w, percent, sidebar) in [
-        (680., 100, Some(200.)),
+        (680., 100, Some(slim)),
         (680., 125, None),
-        (680., 80, Some(200. * 0.8)),
-        (900., 150, Some(200. * 1.5)),
+        (680., 80, Some(slim * 0.8)),
+        (900., 150, Some(slim * 1.5)),
         (899., 150, None),
-        (1100., 150, Some(200. * 1.5)),
-        (1400., 150, Some(264. * 1.5)),
-        (1400., 100, Some(264.)),
-        (480., 80, Some(200. * 0.8)),
+        (1100., 150, Some(slim * 1.5)),
+        (1400., 150, Some(wide * 1.5)),
+        (1400., 100, Some(wide)),
+        (480., 80, Some(slim * 0.8)),
         (480., 100, None),
     ] {
         set_scale(cx, o, percent);

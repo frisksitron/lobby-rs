@@ -14,11 +14,11 @@ pub const SIDE_ID: &str = "side";
 /// Below this width the sidebar folds into a sheet opened from the title bar.
 pub const NARROW_BELOW: f32 = 600.;
 pub const SIDEBAR_W: f32 = 264.;
-pub const SIDEBAR_SLIM_W: f32 = 200.;
+pub const SIDEBAR_SLIM_W: f32 = 220.;
 /// The sheet unfolded over a narrow window, which it does not share with a chat column.
 pub const FOLDED_SHEET_W: f32 = 232.;
 const SLIM_SIDEBAR_BELOW: f32 = 900.;
-pub const SIDEBAR_MIN: f32 = SIDEBAR_SLIM_W;
+pub const SIDEBAR_MIN: f32 = 200.;
 /// The most the member list is given: its rows use no more.
 pub const SIDEBAR_MAX: f32 = 420.;
 /// What the chat column is always left: the feed keeps its measure.

@@ -24,12 +24,12 @@
 {"press": "enter"}
 {"wait": {"path": "/lobby/drafts", "len": 0}}
 {"wait": {"path": "/lobby/chat/rows/2/attachments/0/shown", "eq": true}}
-{"expect": {"path": "/lobby/chat/rows/2/attachments/0", "contains": {"name": "photo-640x480.png", "kind": "picture", "preview": [480, 360], "box": [319.0, 239.0]}}}
+{"expect": {"path": "/lobby/chat/rows/2/attachments/0", "contains": {"name": "photo-640x480.png", "kind": "picture", "preview": [480, 360], "box": [304.0, 228.0]}}}
 {"shot": "sent", "id": "feed"}
 // bob: the same preview, the same box.
 {"on": "b", "wait": {"path": "/lobby/chat/rows/2/attachments/0/shown", "eq": true}}
 {"expect": {"path": "/lobby/chat/rows/2", "contains": {"author": "alice", "text": "the view from here", "pending": null}}}
-{"expect": {"path": "/lobby/chat/rows/2/attachments/0", "contains": {"kind": "picture", "preview": [480, 360], "box": [319.0, 239.0]}}}
+{"expect": {"path": "/lobby/chat/rows/2/attachments/0", "contains": {"kind": "picture", "preview": [480, 360], "box": [304.0, 228.0]}}}
 {"shot": "seen", "id": "feed"}
 {"click": "attachment-m1-0"}
 {"wait": {"path": "/lobby/attachment_dialog/open", "eq": true}}
