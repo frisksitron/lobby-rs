@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.6 (2026-12-06)
+
+### Fixed
+
+- Show the profile banner immediately when Settings opens
+
 ## 0.2.5 (2026-12-06)
 
 ### Fixed
