@@ -1,5 +1,6 @@
 //! Settings' Profile section: the Member's display name and an always-available interactive
-//! banner adjuster (drag anywhere to position, scroll wheel to zoom, drop a file to swap).
+//! banner adjuster (drag to position, click or drag before scrolling to zoom, drop a file to
+//! swap).
 //!
 //! The uncropped source image and framing are kept locally per Lobby so the person can return to
 //! Settings and adjust their banner's position without picking or re-uploading the file again.
@@ -10,7 +11,8 @@ use gpui_kit::{
     App, AppContext as _, Bounds, Context, DispatchPhase, Entity, ExternalPaths, FontWeight,
     ImageSource, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage, ScrollEvent,
-    SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window,
     assets::IconName,
     base::input::{InputEvent, InputState},
     canvas, div,
@@ -76,6 +78,9 @@ pub struct ProfileSettingsView {
     source_changed: bool,
     save_state: BannerSave,
     drag: Option<Drag>,
+    /// Wheel zoom stays off until the user clicks or drags the banner, so scrolling Settings does
+    /// not accidentally zoom it.
+    zoom_armed: bool,
     error: Option<SharedString>,
     picking: Option<Task<()>>,
     loading: Option<Task<()>>,
@@ -143,6 +148,7 @@ impl ProfileSettingsView {
             source_changed: false,
             save_state: BannerSave::Idle,
             drag: None,
+            zoom_armed: false,
             error: None,
             picking: None,
             loading: None,
@@ -194,6 +200,7 @@ impl ProfileSettingsView {
                         self.saved_source = None;
                         self.framing = BannerFraming::default();
                         self.saved_framing = BannerFraming::default();
+                        self.zoom_armed = false;
                     }
                 }
                 _ => {}
@@ -388,6 +395,7 @@ impl ProfileSettingsView {
         self.framing = BannerFraming::default();
         self.source_changed = true;
         self.drag = None;
+        self.zoom_armed = true;
         self.error = None;
         self.rebuild_preview(cx);
     }
@@ -402,6 +410,7 @@ impl ProfileSettingsView {
         let framing = self.framing;
         let dir = self.banner_dir(cx);
         self.save_state = BannerSave::Encoding;
+        self.zoom_armed = false;
         self.error = None;
         cx.spawn(async move |this, cx| {
             let saved_source = source.clone();
@@ -441,6 +450,7 @@ impl ProfileSettingsView {
         self.framing = self.saved_framing;
         self.source_changed = false;
         self.drag = None;
+        self.zoom_armed = false;
         self.error = None;
         self.rebuild_preview(cx);
     }
@@ -456,6 +466,7 @@ impl ProfileSettingsView {
         self.saved_framing = BannerFraming::default();
         self.source_changed = false;
         self.drag = None;
+        self.zoom_armed = false;
         self.error = None;
         self.clear_preview(cx);
         if let Some(dir) = self.banner_dir(cx) {
@@ -481,10 +492,18 @@ impl ProfileSettingsView {
         }
     }
 
+    fn disarm_zoom(&mut self, cx: &mut Context<Self>) {
+        if self.zoom_armed {
+            self.zoom_armed = false;
+            cx.notify();
+        }
+    }
+
     fn begin_drag(&mut self, pos: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         if self.source.is_none() {
             return;
         }
+        self.zoom_armed = true;
         self.drag = Some(Drag {
             start_pos: pos,
             start_pan_x: self.framing.pan_x,
@@ -598,7 +617,8 @@ impl Render for ProfileSettingsView {
         let scale_ratio = stage_w / STAGE_W;
         let has_preview = self.preview.is_some();
         let is_dragging = self.drag.is_some();
-        let rim_color = if is_dragging {
+        let zoom_armed = has_preview && self.zoom_armed;
+        let rim_color = if is_dragging || zoom_armed {
             theme.primary
         } else if has_preview {
             gpui_kit::white().opacity(0.14)
@@ -612,6 +632,14 @@ impl Render for ProfileSettingsView {
                 move |bounds, _, window, _| {
                     let down_ref = weak.clone();
                     window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx: &mut App| {
+                        if phase == DispatchPhase::Capture && !bounds.contains(&ev.position) {
+                            let _ = down_ref.update(cx, |v, cx| {
+                                if v.drag.is_none() {
+                                    v.disarm_zoom(cx);
+                                }
+                            });
+                            return;
+                        }
                         if phase == DispatchPhase::Bubble
                             && ev.button == MouseButton::Left
                             && bounds.contains(&ev.position)
@@ -641,6 +669,16 @@ impl Render for ProfileSettingsView {
                     window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx: &mut App| {
                         if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
                             let _ = up_ref.update(cx, |v, cx| v.end_drag(cx));
+                        }
+                    });
+                    let scroll_ref = weak.clone();
+                    window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx: &mut App| {
+                        if phase == DispatchPhase::Capture && !bounds.contains(&ev.position) {
+                            let _ = scroll_ref.update(cx, |v, cx| {
+                                if v.drag.is_none() {
+                                    v.disarm_zoom(cx);
+                                }
+                            });
                         }
                     });
                 },
@@ -719,6 +757,13 @@ impl Render for ProfileSettingsView {
                 )
             })
             .when(has_preview, |d| {
+                d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if !*hovered && this.drag.is_none() {
+                        this.disarm_zoom(cx);
+                    }
+                }))
+            })
+            .when(zoom_armed, |d| {
                 d.on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                     // Keep Settings from scrolling while the user zooms their banner.
                     cx.stop_propagation();
@@ -756,8 +801,13 @@ impl Render for ProfileSettingsView {
         let picture_hint: Option<(SharedString, gpui_kit::Hsla)> =
             if let Some(err) = self.error.clone() {
                 Some((err, danger))
-            } else if has_preview {
+            } else if zoom_armed {
                 Some(("Drag to position · Scroll to zoom".into(), muted))
+            } else if has_preview {
+                Some((
+                    "Drag to position · Click, then scroll to zoom".into(),
+                    muted,
+                ))
             } else {
                 None
             };
