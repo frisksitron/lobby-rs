@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.4 (2026-12-06)
+
+### New
+
+- Widen default member sidebar on medium windows
+
+### Fixed
+
+- Keep update download progress inside rounded corners
+- Require clicking or dragging the Settings banner before scroll-zooming
+- Make window dragging from empty sidebar space reliable
+
 ## 0.2.3 (2026-12-06)
 
 ### Fixed
