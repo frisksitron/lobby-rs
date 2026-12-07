@@ -3316,8 +3316,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-scheduler"
 version = "0.1.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db325163cc89101e3c0232e9f581690c7a4244ad2356fc3fb827d83d638dc881"
 dependencies = [
  "async-task",
  "backtrace",
@@ -3443,7 +3441,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43d918654cdd31b25a23a0a200239dafb8e5fbdb96da7299eecafc18ddbe5506"
 dependencies = [
  "anyhow",
- "gpui-pre",
+ "gpui-fast",
  "gpui-pre-reqwest",
  "log",
  "rust-embed",
@@ -3816,6 +3814,8 @@ dependencies = [
 [[package]]
 name = "gpui-pre-scheduler"
 version = "0.3.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f50865cd4dc73302b310e039cca71116bea76bfced0c812c6427c261ed649907"
 dependencies = [
  "async-task",
  "backtrace",
@@ -5132,8 +5132,8 @@ dependencies = [
  "chrono",
  "embed-resource",
  "futures-lite",
+ "gpui-fast-wgpu",
  "gpui-kit",
- "gpui-pre-wgpu",
  "image",
  "ksni",
  "lobby-client",

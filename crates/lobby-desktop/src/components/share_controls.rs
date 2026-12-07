@@ -20,14 +20,14 @@ pub enum Pointer {
 }
 
 /// What the controls look like at a moment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Look {
     /// Faded out for good: drawn clear, and covered so nothing under them takes a click.
     Hidden,
-    /// Fading in or out. `turn` names the fade, so each one starts its own animation.
+    /// Fading in or out, with `progress` in `0.0..=1.0` toward `shown`.
     Fading {
         shown: bool,
-        turn: u32,
+        progress: f32,
     },
     Shown,
 }
@@ -37,7 +37,6 @@ pub enum Look {
 struct Turn {
     shown: bool,
     at: Option<Instant>,
-    count: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -90,17 +89,25 @@ impl Controls {
             self.turn = Turn {
                 shown,
                 at: Some(now),
-                count: self.turn.count + 1,
             };
         }
         let fade = if shown { FADE_IN } else { FADE_OUT };
         match self.turn.at {
-            Some(at) if now.saturating_duration_since(at) < fade => Look::Fading {
-                shown,
-                turn: self.turn.count,
-            },
-            _ if shown => Look::Shown,
-            _ => Look::Hidden,
+            Some(at) => {
+                let elapsed = now.saturating_duration_since(at);
+                if elapsed < fade {
+                    Look::Fading {
+                        shown,
+                        progress: (elapsed.as_secs_f32() / fade.as_secs_f32()).clamp(0., 1.),
+                    }
+                } else if shown {
+                    Look::Shown
+                } else {
+                    Look::Hidden
+                }
+            }
+            None if shown => Look::Shown,
+            None => Look::Hidden,
         }
     }
 }

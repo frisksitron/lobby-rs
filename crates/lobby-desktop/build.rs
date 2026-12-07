@@ -7,11 +7,15 @@ fn main() {
     }
     #[cfg(windows)]
     if windows {
-        // GPUI loads icon resource 1 for the window class; the tray loads it too.
+        // GPUI loads icon resource 1 for the window class (the tray loads it too), and gpui-fast
+        // expects the host to embed the application manifest (PerMonitorV2, SegmentHeap,
+        // Common-Controls v6). Embedding into every target keeps examples, tests and benches
+        // DPI-aware just like `lobby`.
         let rc = "../../packaging/windows/lobby.rc";
         println!("cargo:rerun-if-changed={rc}");
         println!("cargo:rerun-if-changed=../../packaging/windows/lobby.ico");
-        embed_resource::compile_for(rc, ["lobby"], embed_resource::NONE)
+        println!("cargo:rerun-if-changed=../../packaging/windows/lobby.manifest");
+        embed_resource::compile_for_everything(rc, embed_resource::NONE)
             .manifest_required()
             .unwrap();
     }

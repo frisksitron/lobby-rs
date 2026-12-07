@@ -1,35 +1,40 @@
-# A patched copy of gpui-pre-scheduler 0.3.15 (Apache-2.0, Zed Industries), used through
-# `[patch.crates-io]` in the workspace manifest. This is the manifest crates.io published.
+# A patched copy of gpui-fast-scheduler 0.1.20 (Apache-2.0, Zed Industries / Longbridge), used
+# through `[patch.crates-io]` in the workspace manifest. This is the manifest crates.io published.
 #
 # The copy differs from upstream only in `TestScheduler::block_until` in
 # `src/test_scheduler.rs`. With a timeout, upstream locked `rng` and then waited for `state`.
 # Every schedule from another thread locks `state` and then `rng`. A headless app that closed
 # while a Session's driver or a share's encoder thread scheduled a task could deadlock for good.
-# That hung the real-media layout tests in about one run in ten. 0.3.11 through 0.3.15 have the
-# same code.
-# Drop this copy when the pinned gpui-pre takes `state` first there.
+# Drop this copy when the pinned gpui-fast takes `state` first there.
 
 [package]
 edition = "2024"
-name = "gpui-pre-scheduler"
-version = "0.3.15"
+name = "gpui-fast-scheduler"
+version = "0.1.20"
+authors = ["Longbridge"]
 build = false
-publish = true
+include = [
+    "/src/**",
+    "/resources/**",
+    "/build.rs",
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE",
+    "/NOTICE",
+]
+publish = ["crates-io"]
 autolib = false
 autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Zed's `scheduler` crate (gpui-pre snapshot of zed@a36d485)"
-readme = false
+description = "scheduler: GPUI with gpui-fast rendering and layout optimizations"
+homepage = "https://github.com/longbridge/gpui-fast"
+documentation = "https://docs.rs/gpui-fast-scheduler/0.1.20/scheduler/"
+readme = "README.md"
 license = "Apache-2.0"
-repository = "https://github.com/zed-industries/zed"
+repository = "https://github.com/longbridge/gpui-fast"
 resolver = "2"
-
-[package.metadata.gpui-pre]
-zed-crate = "scheduler"
-zed-version = "0.1.0"
-zed-rev = "a36d4850f3c087bfef8a3552e2e15d72d97efdf4"
 
 [features]
 test-support = []
@@ -48,16 +53,6 @@ version = "4.7"
 
 [dependencies.backtrace]
 version = "0.3"
-
-[dependencies.chrono]
-version = "0.4"
-features = [
-    "std",
-    "serde",
-    "now",
-    "wasmbind",
-]
-default-features = false
 
 [dependencies.flume]
 version = "0.12"
@@ -86,26 +81,6 @@ version = "1.1.0"
 version = "0.3"
 features = ["es_modules"]
 optional = true
-
-[lints.cargo]
-unused_dependencies = "allow"
-
-[lints.clippy]
-dbg_macro = "deny"
-declare_interior_mutable_const = "deny"
-disallowed_methods = "deny"
-large_enum_variant = "allow"
-let_underscore_future = "allow"
-nonminimal_bool = "allow"
-redundant_clone = "deny"
-single_range_in_vec_init = "allow"
-todo = "deny"
-too_many_arguments = "allow"
-type_complexity = "allow"
-
-[lints.clippy.style]
-level = "allow"
-priority = -1
 
 [lints.rust.unexpected_cfgs]
 level = "allow"

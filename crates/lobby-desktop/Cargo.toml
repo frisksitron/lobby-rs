@@ -40,7 +40,7 @@ serde_json.workspace = true
 serde.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# The OS idle time for idle presence and window placement; the version gpui-pre-windows already
+# The OS idle time for idle presence and window placement; the version gpui-fast-windows already
 # builds.
 # The install's shortcuts take the PROPVARIANT and property store features.
 windows = { workspace = true, features = ["Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Input", "Win32_UI_Shell_PropertiesSystem"] }
@@ -71,7 +71,7 @@ lobby-client = { workspace = true, features = ["test-support"] }
 # A real in-process server behind the two Shells.
 lobby-server = { workspace = true, features = ["test-support"] }
 # Real pixels without a window.
-gpui-pre-wgpu = { workspace = true, features = ["test-support"] }
+gpui-fast-wgpu = { workspace = true, features = ["test-support"] }
 image = { workspace = true, features = ["png", "jpeg"] }
 tempfile.workspace = true
 

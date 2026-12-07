@@ -110,9 +110,9 @@ impl TestScheduler {
         });
         let waker = unsafe { Waker::new(Box::into_raw(waker) as *const (), &WAKER_VTABLE) };
         let max_ticks = if timeout.is_some() {
-            // lobby-rs patch: `state` before `rng`, the order every schedule takes them in. Upstream
-            // held `rng` while it waited for `state`, which deadlocked against another thread
-            // scheduling a task.
+            // lobby-rs patch: `state` before `rng`, the order every schedule takes them in.
+            // Upstream held `rng` while it waited for `state`, which deadlocked against another
+            // thread scheduling a task.
             let timeout_ticks = self.state.lock().timeout_ticks.clone();
             self.rng.lock().random_range(timeout_ticks)
         } else {

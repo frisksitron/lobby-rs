@@ -22,11 +22,11 @@ use std::{
 };
 
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels,
-    Render, RenderImage, RenderOnce, SharedString, Size, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Task, TestSupportExt as _, Window, assets::IconName, div,
-    ease_out_quint, img, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Render, RenderImage,
+    RenderOnce, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Task, TestSupportExt as _, Window, assets::IconName, div, ease_out_quint,
+    img, prelude::FluentBuilder as _, px,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use lobby_client::{PaintSize, StrainWarning, VideoFeed, VideoFrame, copy};
@@ -34,7 +34,7 @@ use lobby_protocol::UserId;
 use tokio::sync::mpsc;
 
 use super::ink::{InkLayer, InkStroke, InkTags, ink_canvas};
-use super::share_controls::{Controls, FADE_IN, FADE_OUT, Look, Pointer};
+use super::share_controls::{Controls, Look, Pointer};
 use super::{BAR_CONTROL_H, BORDER, Callback, ICON_SM, MemberRowModel, SURFACE_RADIUS, live_red};
 use crate::kit::ActiveTheme as _;
 use crate::scale::{CONTROL_RADIUS, u, window_scale};
@@ -201,7 +201,16 @@ impl ShareView {
 
     fn controls_look(&mut self, window: &Window, cx: &App) -> Look {
         let held = self.controls_held(window, cx);
-        self.controls.look(cx.background_executor().now(), held)
+        let look = self.controls.look(cx.background_executor().now(), held);
+        if cx.reduce_motion() {
+            match look {
+                Look::Fading { shown: true, .. } => Look::Shown,
+                Look::Fading { shown: false, .. } => Look::Hidden,
+                other => other,
+            }
+        } else {
+            look
+        }
     }
 
     pub fn released(&self) -> usize {
@@ -760,17 +769,17 @@ impl RenderOnce for ShareToolbar {
                         .on_mouse_move(pointer_moves(view, Pointer::Controls)),
                 )
             });
+        // Keep #share-controls' element path stable across fades so its hover state survives when
+        // a fade starts or finishes (wrapping in with_animation unmounts the prior hitbox and
+        // fires on_hover(false) under gpui-fast).
         let pill = match look {
-            Look::Shown => pill.into_any_element(),
-            Look::Hidden => pill.opacity(0.).into_any_element(),
-            Look::Fading { shown, turn } => pill
-                .with_animation(
-                    SharedString::from(format!("share-controls-fade-{turn}")),
-                    Animation::new(if shown { FADE_IN } else { FADE_OUT })
-                        .with_easing(ease_out_quint()),
-                    move |d, delta| d.opacity(if shown { delta } else { 1. - delta }),
-                )
-                .into_any_element(),
+            Look::Shown => pill,
+            Look::Hidden => pill.opacity(0.),
+            Look::Fading { shown, progress } => {
+                window.request_animation_frame();
+                let delta = ease_out_quint()(progress);
+                pill.opacity(if shown { delta } else { 1. - delta })
+            }
         };
         div()
             .id("share-toolbar")
