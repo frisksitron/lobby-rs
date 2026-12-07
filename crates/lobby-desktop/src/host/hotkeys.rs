@@ -22,7 +22,7 @@ use windows::{
                     GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
                     VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
                 },
-                RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK,
+                RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIDEV_REMOVE,
                 RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
             },
             WindowsAndMessaging::{
@@ -44,6 +44,25 @@ const CLASS: PCWSTR = w!("LobbyHotkeyWindow");
 const HID_USAGE_PAGE_GENERIC: u16 = 0x01;
 const HID_USAGE_GENERIC_MOUSE: u16 = 0x02;
 const HID_USAGE_GENERIC_KEYBOARD: u16 = 0x06;
+const RELEVANT_MOUSE_BUTTONS: u32 = RI_MOUSE_BUTTON_4_DOWN
+    | RI_MOUSE_BUTTON_4_UP
+    | RI_MOUSE_BUTTON_5_DOWN
+    | RI_MOUSE_BUTTON_5_UP
+    | RI_MOUSE_MIDDLE_BUTTON_DOWN
+    | RI_MOUSE_MIDDLE_BUTTON_UP;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct RawDevices {
+    keyboard: bool,
+    mouse: bool,
+}
+
+impl RawDevices {
+    const NONE: Self = Self {
+        keyboard: false,
+        mouse: false,
+    };
+}
 
 #[derive(Debug, Default)]
 pub(super) struct HotkeyState {
@@ -52,9 +71,37 @@ pub(super) struct HotkeyState {
     held_mute: bool,
     held_deafen: bool,
     held_ptt: bool,
+    registered: RawDevices,
 }
 
 impl HotkeyState {
+    fn needed_devices(&self) -> RawDevices {
+        if self.recording.is_some() {
+            return RawDevices {
+                keyboard: true,
+                mouse: true,
+            };
+        }
+        let mut needed = RawDevices::NONE;
+        for binding in [self.bindings.mute, self.bindings.deafen, self.bindings.ptt]
+            .into_iter()
+            .flatten()
+        {
+            match binding.trigger {
+                HotkeyTrigger::Key(_) => needed.keyboard = true,
+                HotkeyTrigger::Mouse4 | HotkeyTrigger::Mouse5 | HotkeyTrigger::MouseMiddle => {
+                    needed.mouse = true;
+                }
+            }
+        }
+        needed
+    }
+
+    fn sync_devices(&mut self, hwnd: HWND) -> bool {
+        let want = self.needed_devices();
+        sync_raw_input(hwnd, &mut self.registered, want)
+    }
+
     pub(super) fn set_bindings(
         &mut self,
         bindings: GlobalHotkeys,
@@ -187,11 +234,68 @@ fn modifiers_now() -> (bool, bool, bool) {
 }
 
 struct WindowData {
+    hwnd: HWND,
     state: Arc<Mutex<HotkeyState>>,
     events: UnboundedSender<HostEvent>,
 }
 
-type AttachedHotkeys = (Arc<Mutex<HotkeyState>>, UnboundedSender<HostEvent>);
+struct AttachedHotkeys {
+    // Raw HWND as integer so `WinHotkeyControl` stays `Send + Sync`; mutations run on the UI
+    // thread that owns the window.
+    hwnd: isize,
+    state: Arc<Mutex<HotkeyState>>,
+    events: UnboundedSender<HostEvent>,
+}
+
+impl AttachedHotkeys {
+    fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as *mut core::ffi::c_void)
+    }
+}
+
+fn sync_raw_input(hwnd: HWND, registered: &mut RawDevices, want: RawDevices) -> bool {
+    let mut changes = Vec::with_capacity(2);
+    if registered.keyboard != want.keyboard {
+        changes.push(RAWINPUTDEVICE {
+            usUsagePage: HID_USAGE_PAGE_GENERIC,
+            usUsage: HID_USAGE_GENERIC_KEYBOARD,
+            dwFlags: if want.keyboard {
+                RIDEV_INPUTSINK
+            } else {
+                RIDEV_REMOVE
+            },
+            hwndTarget: if want.keyboard { hwnd } else { HWND::default() },
+        });
+    }
+    if registered.mouse != want.mouse {
+        changes.push(RAWINPUTDEVICE {
+            usUsagePage: HID_USAGE_PAGE_GENERIC,
+            usUsage: HID_USAGE_GENERIC_MOUSE,
+            dwFlags: if want.mouse {
+                RIDEV_INPUTSINK
+            } else {
+                RIDEV_REMOVE
+            },
+            hwndTarget: if want.mouse { hwnd } else { HWND::default() },
+        });
+    }
+    if changes.is_empty() {
+        return true;
+    }
+    // SAFETY: `changes` holds valid `RAWINPUTDEVICE` entries; `RIDEV_REMOVE` uses null hwndTarget.
+    if let Err(e) = unsafe { RegisterRawInputDevices(&changes, size_of::<RAWINPUTDEVICE>() as u32) }
+    {
+        warn!(error = %e, "could not update Windows global Voice hotkeys");
+        return false;
+    }
+    *registered = want;
+    debug!(
+        keyboard = want.keyboard,
+        mouse = want.mouse,
+        "Windows global Voice hotkeys updated"
+    );
+    true
+}
 
 /// Shared handle to update bindings or enter recording mode from the GPUI thread.
 #[derive(Clone, Default)]
@@ -200,9 +304,18 @@ pub(super) struct WinHotkeyControl {
 }
 
 impl WinHotkeyControl {
-    fn attach(&self, state: Arc<Mutex<HotkeyState>>, events: UnboundedSender<HostEvent>) {
+    fn attach(
+        &self,
+        hwnd: HWND,
+        state: Arc<Mutex<HotkeyState>>,
+        events: UnboundedSender<HostEvent>,
+    ) {
         if let Ok(mut g) = self.shared.lock() {
-            *g = Some((state, events));
+            *g = Some(AttachedHotkeys {
+                hwnd: hwnd.0 as isize,
+                state,
+                events,
+            });
         }
     }
 
@@ -214,28 +327,31 @@ impl WinHotkeyControl {
 
     pub(super) fn set_bindings(&self, bindings: GlobalHotkeys) {
         if let Ok(g) = self.shared.lock()
-            && let Some((state, events)) = g.as_ref()
-            && let Ok(mut s) = state.lock()
+            && let Some(attached) = g.as_ref()
+            && let Ok(mut s) = attached.state.lock()
         {
-            s.set_bindings(bindings, events);
+            s.set_bindings(bindings, &attached.events);
+            s.sync_devices(attached.hwnd());
         }
     }
 
     pub(super) fn start_recording(&self, action: HotkeyAction) {
         if let Ok(g) = self.shared.lock()
-            && let Some((state, events)) = g.as_ref()
-            && let Ok(mut s) = state.lock()
+            && let Some(attached) = g.as_ref()
+            && let Ok(mut s) = attached.state.lock()
         {
-            s.start_recording(action, events);
+            s.start_recording(action, &attached.events);
+            s.sync_devices(attached.hwnd());
         }
     }
 
     pub(super) fn cancel_recording(&self) {
         if let Ok(g) = self.shared.lock()
-            && let Some((state, _)) = g.as_ref()
-            && let Ok(mut s) = state.lock()
+            && let Some(attached) = g.as_ref()
+            && let Ok(mut s) = attached.state.lock()
         {
             s.cancel_recording();
+            s.sync_devices(attached.hwnd());
         }
     }
 }
@@ -243,6 +359,7 @@ impl WinHotkeyControl {
 /// Hidden message-only window receiving global Raw Input events. Dropping it destroys the window.
 pub(super) struct WinHotkeyListener {
     hwnd: HWND,
+    state: Arc<Mutex<HotkeyState>>,
     data: *mut WindowData,
     control: WinHotkeyControl,
 }
@@ -257,10 +374,6 @@ impl WinHotkeyListener {
         let state = Arc::new(Mutex::new(HotkeyState {
             bindings,
             ..HotkeyState::default()
-        }));
-        let data = Box::into_raw(Box::new(WindowData {
-            state: state.clone(),
-            events: events.clone(),
         }));
         // SAFETY: class is registered; `HWND_MESSAGE` makes a message-only window.
         let created = unsafe {
@@ -281,33 +394,22 @@ impl WinHotkeyListener {
         };
         let Ok(hwnd) = created else {
             warn!("cannot create the global hotkey window");
-            // SAFETY: `data` came from `Box::into_raw` above and nothing else holds it.
-            drop(unsafe { Box::from_raw(data) });
             return None;
         };
+        let data = Box::into_raw(Box::new(WindowData {
+            hwnd,
+            state: state.clone(),
+            events: events.clone(),
+        }));
         // SAFETY: window belongs to this thread; `data` outlives it until `Drop`.
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, data as isize);
         }
-        let devices = [
-            RAWINPUTDEVICE {
-                usUsagePage: HID_USAGE_PAGE_GENERIC,
-                usUsage: HID_USAGE_GENERIC_KEYBOARD,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: hwnd,
-            },
-            RAWINPUTDEVICE {
-                usUsagePage: HID_USAGE_PAGE_GENERIC,
-                usUsage: HID_USAGE_GENERIC_MOUSE,
-                dwFlags: RIDEV_INPUTSINK,
-                hwndTarget: hwnd,
-            },
-        ];
-        // SAFETY: `devices` is a valid slice of `RAWINPUTDEVICE` structs targeting `hwnd`.
-        if let Err(e) =
-            unsafe { RegisterRawInputDevices(&devices, size_of::<RAWINPUTDEVICE>() as u32) }
+        if let Ok(mut s) = state.lock()
+            && !s.sync_devices(hwnd)
         {
-            warn!(error = %e, "could not register global Voice hotkeys");
+            drop(s);
+            // SAFETY: clears GWLP_USERDATA before destroying the window and freeing `data`.
             unsafe {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let _ = DestroyWindow(hwnd);
@@ -315,10 +417,10 @@ impl WinHotkeyListener {
             }
             return None;
         }
-        control.attach(state, events);
-        debug!("Windows global Voice hotkeys registered");
+        control.attach(hwnd, state.clone(), events);
         Some(Self {
             hwnd,
+            state,
             data,
             control,
         })
@@ -328,6 +430,9 @@ impl WinHotkeyListener {
 impl Drop for WinHotkeyListener {
     fn drop(&mut self) {
         self.control.detach();
+        if let Ok(mut s) = self.state.lock() {
+            sync_raw_input(self.hwnd, &mut s.registered, RawDevices::NONE);
+        }
         // SAFETY: clears GWLP_USERDATA before destroying the window and freeing `self.data`.
         unsafe {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
@@ -392,10 +497,6 @@ fn handle_raw_input(handle: HRAWINPUT, data: &WindowData) {
     if read == u32::MAX {
         return;
     }
-    let (ctrl, alt, shift) = modifiers_now();
-    let Ok(mut state) = data.state.lock() else {
-        return;
-    };
     match raw.header.dwType {
         t if t == RIM_TYPEKEYBOARD.0 => {
             // SAFETY: `dwType == RIM_TYPEKEYBOARD` selects the `keyboard` union field.
@@ -404,12 +505,28 @@ fn handle_raw_input(handle: HRAWINPUT, data: &WindowData) {
             if is_modifier_vk(vk) {
                 return;
             }
+            let (ctrl, alt, shift) = modifiers_now();
+            let Ok(mut state) = data.state.lock() else {
+                return;
+            };
+            let was_recording = state.recording.is_some();
             let down = (u32::from(kb.Flags) & RI_KEY_BREAK) == 0;
             state.on_input(HotkeyTrigger::Key(vk), down, ctrl, alt, shift, &data.events);
+            if was_recording && state.recording.is_none() {
+                state.sync_devices(data.hwnd);
+            }
         }
         t if t == RIM_TYPEMOUSE.0 => {
             // SAFETY: `dwType == RIM_TYPEMOUSE` selects the `mouse` union field.
             let flags = u32::from(unsafe { raw.data.mouse.Anonymous.Anonymous.usButtonFlags });
+            if (flags & RELEVANT_MOUSE_BUTTONS) == 0 {
+                return;
+            }
+            let (ctrl, alt, shift) = modifiers_now();
+            let Ok(mut state) = data.state.lock() else {
+                return;
+            };
+            let was_recording = state.recording.is_some();
             if (flags & RI_MOUSE_BUTTON_4_DOWN) != 0 {
                 state.on_input(HotkeyTrigger::Mouse4, true, ctrl, alt, shift, &data.events);
             }
@@ -441,6 +558,9 @@ fn handle_raw_input(handle: HRAWINPUT, data: &WindowData) {
                     shift,
                     &data.events,
                 );
+            }
+            if was_recording && state.recording.is_none() {
+                state.sync_devices(data.hwnd);
             }
         }
         _ => {}
