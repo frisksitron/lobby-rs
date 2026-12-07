@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1 (2026-12-07)
+
+### Improved
+
+- Stop blinking the text cursor after 10 seconds idle
+- Listen for global Voice hotkeys only when bound or recording
+- Pause animated emotes while unfocused
+- Switch to demand-driven frame rendering to cut idle CPU
+- Isolate animated emotes from chat layout and pause them while idle
+
 ## 0.3.0 (2026-12-07)
 
 ### Breaking
