@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 (2026-12-07)
+
+### Breaking
+
+- Cache chat locally for instant startup and faster sync
+
+### New
+
+- Use post-quantum key exchange for app and server TLS
+
 ## 0.2.6 (2026-12-06)
 
 ### Fixed
