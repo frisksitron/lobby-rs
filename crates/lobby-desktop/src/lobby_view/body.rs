@@ -221,12 +221,31 @@ impl LobbyView {
                 .px(u(column.margin() + inset))
                 .children(panel)
         });
-        let feed = parts.placeholder.take().unwrap_or_else(|| {
-            self.feed.update(cx, |f, _| f.column = column);
-            AnyView::from(self.feed.clone())
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element()
-        });
+        let (feed, emote_layer, jump_pill) = match parts.placeholder.take() {
+            Some(placeholder) => (placeholder, None, None),
+            None => {
+                if self.feed.read(cx).column != column {
+                    self.feed.update(cx, |f, _| f.column = column);
+                }
+                let feed_ref = &self.feed.read(cx).feed;
+                let layer = feed_ref.emote_layer_element();
+                let pill_state = (!feed_ref.at_bottom(cx)).then(|| feed_ref.unseen());
+                self.last_jump_pill = pill_state;
+                let jump = pill_state.map(|unseen| {
+                    let lobby = cx.weak_entity();
+                    let on_jump: crate::components::FeedAction = Rc::new(move |window, cx| {
+                        let _ = lobby.update(cx, |v, cx| {
+                            v.command(crate::commands::Id::FeedLatest, window, cx)
+                        });
+                    });
+                    crate::components::Feed::jump_pill(unseen, on_jump, column, cx)
+                });
+                let feed = AnyView::from(self.feed.clone())
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element();
+                (feed, Some(layer), jump)
+            }
+        };
         let search_open = self.search.read(cx).is_open();
         let search_bar = search_open.then(|| {
             div()
@@ -237,7 +256,7 @@ impl LobbyView {
                 .child(self.search.clone())
         });
         let feed_area = self
-            .feed_area(feed, parts.typing.take(), column)
+            .feed_area(feed, emote_layer, jump_pill, parts.typing.take(), column)
             .flex_1()
             .min_w_0()
             .min_h_0();

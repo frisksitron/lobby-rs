@@ -1301,7 +1301,10 @@ impl Shell {
         }
         match &self.route {
             Route::Lobby(lobby) => input(div().id("shell").size_full(), cx)
-                .child(lobby.view.clone())
+                .child(
+                    gpui_kit::AnyView::from(lobby.view.clone())
+                        .cached(gpui_kit::StyleRefinement::default().size_full()),
+                )
                 .into_any_element(),
             Route::LobbyUrl(step) => {
                 let said = step.entry.as_ref().and_then(|(e, _)| e.read(cx).said());

@@ -123,12 +123,6 @@ impl Render for FeedView {
                 v.command(crate::commands::Id::FeedOlder, window, cx)
             });
         });
-        let lobby = self.lobby.clone();
-        let on_jump: FeedAction = Rc::new(move |window, cx| {
-            let _ = lobby.update(cx, |v, cx| {
-                v.command(crate::commands::Id::FeedLatest, window, cx)
-            });
-        });
         let on_link: fn(&str, &mut gpui_kit::App) = crate::links::open_external;
         let lobby = self.lobby.clone();
         let changing = self.lobby.clone();
@@ -149,16 +143,8 @@ impl Render for FeedView {
                 let _ = mentioning.update(cx, |v, cx| v.open_mention_card(name, at, window, cx));
             })),
         };
-        self.feed.render(
-            older,
-            on_load,
-            on_jump,
-            on_link,
-            cards,
-            self.column,
-            window,
-            cx,
-        )
+        self.feed
+            .render(older, on_load, on_link, cards, self.column, window, cx)
     }
 }
 

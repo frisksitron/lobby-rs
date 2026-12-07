@@ -184,6 +184,9 @@ pub struct LobbyView {
     ink_authors_cache: RefCell<Option<CachedInkAuthors>>,
     /// The OS window this view is in, which may be on the shared monitor.
     host_window: Option<crate::host::NativeWindow>,
+    /// Last rendered "Jump to latest" pill state (`None` when at bottom, `Some(unseen)` when
+    /// scrolled up), so scroll/feed updates only notify `LobbyView` when the pill changes.
+    last_jump_pill: Option<usize>,
     /// The ones that belong to the window the view is in ([`Self::bind_window`]).
     window_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -296,9 +299,14 @@ impl LobbyView {
             }),
             cx.observe(&issues, |_, _, cx| cx.notify()),
             // The feed's tail is in front of the Member when they scroll back to it, and when
-            // the window comes back.
+            // the window comes back. Also updates the floating "Jump to latest" pill when its
+            // visibility or unseen count changes.
             cx.observe_in(&scroller, window, |this, _, window, cx| {
                 this.remember_seen(window, cx);
+                this.sync_jump_pill(cx);
+            }),
+            cx.observe(&feed, |this, _, cx| {
+                this.sync_jump_pill(cx);
             }),
             // An image arrived: its card already has its size, so a frame is all it needs.
             cx.observe(&images, |_, _, cx| cx.notify()),
@@ -420,6 +428,7 @@ impl LobbyView {
             overlay: None,
             ink_authors_cache: RefCell::new(None),
             host_window: crate::host::NativeWindow::of(window),
+            last_jump_pill: None,
             window_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -1069,9 +1078,20 @@ impl LobbyView {
     }
 
     /// The feed's area: whatever the feed holds stays in it, never over what stands beside it.
+    fn sync_jump_pill(&mut self, cx: &mut Context<Self>) {
+        let feed = &self.feed.read(cx).feed;
+        let next = (!feed.at_bottom(cx)).then(|| feed.unseen());
+        if self.last_jump_pill != next {
+            self.last_jump_pill = next;
+            cx.notify();
+        }
+    }
+
     fn feed_area(
         &self,
         feed: AnyElement,
+        emote_layer: Option<AnyElement>,
+        jump_pill: Option<AnyElement>,
         typing: Option<SharedString>,
         column: ContentColumn,
     ) -> impl IntoElement + Styled + ParentElement + use<> {
@@ -1086,6 +1106,8 @@ impl LobbyView {
                     .overflow_hidden()
                     .child(div().size_full().child(feed)),
             )
+            .children(emote_layer)
+            .children(jump_pill)
             // Who is typing floats over the foot, of the rows or of an empty feed, so nothing
             // moves. Here, outside the cached feed, its dots render this view and not the rows.
             .child(TypingLine::new(typing, column))
@@ -1112,9 +1134,14 @@ impl LobbyView {
 
 impl Render for LobbyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // What left the decoded LRU is freed before any card asks for its image.
-        self.images.update(cx, |m, _| m.release(window));
-        self.emotes.update(cx, |m, _| m.release(window));
+        // What left the decoded LRU is freed before any card asks for its image. Guard with a read
+        // so idle frames do not bump entity write generations and defeat retained splicing.
+        if self.images.read(cx).has_evicted() {
+            self.images.update(cx, |m, _| m.release(window));
+        }
+        if self.emotes.read(cx).has_evicted() {
+            self.emotes.update(cx, |m, _| m.release(window));
+        }
         self.paint_overlay(cx);
         let (width, height) = design_viewport(window);
         let scale = window_scale(window);

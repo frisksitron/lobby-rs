@@ -217,6 +217,8 @@ impl Shell {
     pub fn on_input(&mut self, cx: &mut Context<Self>) {
         if self.session().is_some_and(|s| s.read(cx).idle()) {
             self.apply_idle(Duration::ZERO, cx);
+        } else {
+            crate::components::emote_images::set_os_idle(false, cx);
         }
     }
 
@@ -228,6 +230,7 @@ impl Shell {
 
     pub fn apply_idle(&mut self, idle_for: Duration, cx: &mut Context<Self>) {
         let idle = idle_for >= IDLE_AFTER;
+        crate::components::emote_images::set_os_idle(idle, cx);
         if let Some(session) = self.session().cloned() {
             session.update(cx, |s, cx| s.dispatch(Intent::SetIdle(idle), cx));
         }

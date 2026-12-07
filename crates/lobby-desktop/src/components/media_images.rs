@@ -113,6 +113,10 @@ impl MediaImages {
         self.released
     }
 
+    pub fn has_evicted(&self) -> bool {
+        !self.evicted.is_empty()
+    }
+
     pub fn release(&mut self, window: &mut Window) {
         for image in self.evicted.drain(..) {
             let _ = window.drop_image(image);

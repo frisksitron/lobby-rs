@@ -50,7 +50,8 @@ use super::{
     context_menu::{menu_frame, menu_item},
     emote_chip::EmoteChip,
     emote_images::{
-        EmoteSlot, REPLY_EMOTE_HEIGHT, emote_box, render_emote_snippet, synced_emote_img,
+        EmoteSlot, FeedEmoteLayer, REPLY_EMOTE_HEIGHT, emote_box, render_emote_snippet,
+        synced_emote_img,
     },
     mention_chip::MentionChip,
     meta_room::MetaRoom,
@@ -201,6 +202,7 @@ pub struct Feed {
     window_h: f32,
     rem: f32,
     cards_max_w: Cell<f32>,
+    emote_layer: FeedEmoteLayer,
 }
 
 impl Feed {
@@ -241,11 +243,16 @@ impl Feed {
             window_h: 0.,
             rem: 0.,
             cards_max_w: Cell::new(0.),
+            emote_layer: FeedEmoteLayer::new(cx),
         }
     }
 
     pub fn rows(&self) -> &[Rc<FeedRow>] {
         &self.rows
+    }
+
+    pub fn emote_layer_element(&self) -> AnyElement {
+        self.emote_layer.element()
     }
 
     pub fn scroller(&self) -> &Entity<MessageScrollerState> {
@@ -669,14 +676,54 @@ impl Feed {
         }
     }
 
-    /// The rows and the foot. The typing line floats over them from the view around the feed, so
-    /// its dots do not render the rows again.
+    /// The floating "Jump to latest" pill, rendered by `LobbyView` above the animated emote layer
+    /// so scrolled emotes never paint over it.
+    pub fn jump_pill(
+        unseen: usize,
+        on_jump: FeedAction,
+        column: ContentColumn,
+        cx: &App,
+    ) -> AnyElement {
+        let pill = ui::Button::new("feed-jump")
+            .debug_selector(|| "feed-jump".into())
+            .size(ui::Size::Bar)
+            .variant(ui::Variant::Other)
+            .icon(IconName::ArrowDown)
+            .label(if unseen > 0 {
+                copy::new_messages(unseen)
+            } else {
+                copy::JUMP_TO_LATEST.into()
+            })
+            .on_click(move |_, window, cx| on_jump(window, cx));
+        div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .h(u(column.foot_room() + PILL_BAND))
+            .pb(u(column.foot_room() + 4.))
+            .flex()
+            .items_end()
+            .justify_center()
+            // The pill takes its own clicks so an attachment under it does not open too.
+            .child(
+                div()
+                    .occlude()
+                    .rounded(u(crate::scale::CONTROL_RADIUS))
+                    .bg(cx.theme().background)
+                    .shadow_sm()
+                    .child(pill),
+            )
+            .into_any_element()
+    }
+
+    /// The rows. The typing line and jump pill float over them from the view around the feed, so
+    /// their updates do not render the rows again and animated emotes stay behind them.
     #[allow(clippy::too_many_arguments)]
     pub fn render<V: 'static>(
         &mut self,
         older: Older,
         on_load_older: FeedAction,
-        on_jump: FeedAction,
         on_link: fn(&str, &mut App),
         cards: Cards,
         column: ContentColumn,
@@ -684,12 +731,12 @@ impl Feed {
         cx: &mut Context<V>,
     ) -> AnyElement {
         self.settle(window, cx);
+        self.emote_layer.begin_render(cx);
+        let emote_layer = self.emote_layer.clone();
         self.cards_max_w.set(cards.max_w);
         let rows = self.rows.clone();
         let spacer = self.spacer.clone();
         let load = on_load_older;
-        let unseen = self.unseen.get();
-        let scrolled_up = !self.at_bottom(cx);
         let now = cx.background_executor().now();
         let rising: HashMap<SharedString, f32> = self
             .arrivals
@@ -727,6 +774,14 @@ impl Feed {
                         Some(&came) => motion::arriving(div().child(row), came).into_any_element(),
                         None => row,
                     };
+                    let row_scope = rows[ix].as_message().map(|m| {
+                        emote_layer.track_row((
+                            &m.key,
+                            &m.markdown,
+                            m.reactions.len(),
+                            m.reply_to.as_ref().map(|r| r.snippet.len()),
+                        ))
+                    });
                     let row = div()
                         .pl(u(column.visible_inset() - ROW_INSET))
                         .pr(u(scrollbar_lane(column)))
@@ -739,7 +794,9 @@ impl Feed {
                                     .bg(cx.theme().primary.opacity(0.14 * strength))
                             },
                         )
-                        .child(row);
+                        .when_some(row_scope.as_ref(), |d, scope| d.child(scope.enter()))
+                        .child(row)
+                        .when_some(row_scope.as_ref(), |d, scope| d.child(scope.leave()));
                     if ix + 1 == rows.len() {
                         row.pb(u(column.foot_room())).into_any_element()
                     } else {
@@ -755,40 +812,6 @@ impl Feed {
         .with_row_style(StyleRefinement::default().px_0().pb_0())
         .with_list_style(StyleRefinement::default().py_0())
         .jump_button(false);
-        let foot = scrolled_up.then(|| {
-            let jump = on_jump;
-            let pill = ui::Button::new("feed-jump")
-                .debug_selector(|| "feed-jump".into())
-                .size(ui::Size::Bar)
-                .variant(ui::Variant::Other)
-                .icon(IconName::ArrowDown)
-                .label(if unseen > 0 {
-                    copy::new_messages(unseen)
-                } else {
-                    copy::JUMP_TO_LATEST.into()
-                })
-                .on_click(move |_, window, cx| jump(window, cx));
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(u(column.foot_room() + PILL_BAND))
-                .pb(u(column.foot_room() + 4.))
-                .flex()
-                .items_end()
-                .justify_center()
-                // The pill takes its own clicks so an attachment under it does not open too.
-                .child(
-                    div()
-                        .occlude()
-                        .rounded(u(crate::scale::CONTROL_RADIUS))
-                        .bg(cx.theme().background)
-                        .shadow_sm()
-                        .child(pill),
-                )
-                .into_any_element()
-        });
         let scroller = div()
             .id("feed-scroll")
             .absolute()
@@ -804,7 +827,7 @@ impl Feed {
             .relative()
             .size_full()
             .child(scroller)
-            .children(foot)
+            .child(self.emote_layer.end_collect())
             .test_support()
             .into_any_element()
     }
@@ -1804,7 +1827,7 @@ mod tests {
             let on_load = on.clone();
             let feed = self
                 .feed
-                .render(older, on_load, on, |_, _| {}, cards, column, window, cx);
+                .render(older, on_load, |_, _| {}, cards, column, window, cx);
             div().size_full().child(feed)
         }
     }
