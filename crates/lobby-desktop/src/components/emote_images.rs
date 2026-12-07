@@ -216,19 +216,63 @@ fn animation_epoch() -> Instant {
     *EPOCH.get_or_init(Instant::now)
 }
 
+fn elapsed_ms() -> u64 {
+    animation_epoch().elapsed().as_millis() as u64
+}
+
 struct TickEntry {
     due: Instant,
     _task: Task<()>,
 }
 
 /// Coalesces emote animation wake-ups to at most one timer per view, firing at the earliest
-/// frame transition among all animated emotes painted in that view.
+/// frame transition among all animated emotes painted in that view. Pauses while Lobby's main
+/// window is inactive (only that window paints emotes), holding the frame from pause time so
+/// unrelated repaints do not step frozen emotes.
 #[derive(Default)]
 struct EmoteTickScheduler {
     pending: HashMap<EntityId, TickEntry>,
+    paused: HashSet<EntityId>,
+    paused_at_ms: Option<u64>,
 }
 
 impl Global for EmoteTickScheduler {}
+
+/// Pauses animated emote ticks while Lobby is not the active window, and wakes any paused views
+/// when focus returns.
+pub fn set_window_active(active: bool, cx: &mut App) {
+    if !cx.has_global::<EmoteTickScheduler>() {
+        if active {
+            return;
+        }
+        cx.set_global(EmoteTickScheduler::default());
+    }
+    let to_notify: Vec<EntityId> = {
+        let scheduler = cx.global_mut::<EmoteTickScheduler>();
+        if active {
+            scheduler.paused_at_ms = None;
+            scheduler.paused.drain().collect()
+        } else {
+            scheduler.paused_at_ms.get_or_insert_with(elapsed_ms);
+            let views: Vec<EntityId> = scheduler.pending.drain().map(|(view, _)| view).collect();
+            scheduler.paused.extend(views);
+            Vec::new()
+        }
+    };
+    for view in to_notify {
+        cx.notify(view);
+    }
+}
+
+fn pause_view_tick(view: EntityId, cx: &mut App) -> u64 {
+    if !cx.has_global::<EmoteTickScheduler>() {
+        cx.set_global(EmoteTickScheduler::default());
+    }
+    let scheduler = cx.global_mut::<EmoteTickScheduler>();
+    scheduler.pending.remove(&view);
+    scheduler.paused.insert(view);
+    *scheduler.paused_at_ms.get_or_insert_with(elapsed_ms)
+}
 
 fn schedule_view_tick(view: EntityId, wait_ms: u64, cx: &mut App) {
     let wait = Duration::from_millis(wait_ms.max(MIN_TICK_MS));
@@ -236,12 +280,10 @@ fn schedule_view_tick(view: EntityId, wait_ms: u64, cx: &mut App) {
     if !cx.has_global::<EmoteTickScheduler>() {
         cx.set_global(EmoteTickScheduler::default());
     }
-    if cx
-        .global_mut::<EmoteTickScheduler>()
-        .pending
-        .get(&view)
-        .is_some_and(|e| e.due <= due)
-    {
+    let scheduler = cx.global_mut::<EmoteTickScheduler>();
+    scheduler.paused_at_ms = None;
+    scheduler.paused.remove(&view);
+    if scheduler.pending.get(&view).is_some_and(|e| e.due <= due) {
         return;
     }
     let timer = cx.background_executor().timer(wait);
@@ -272,12 +314,16 @@ pub fn synced_emote_img(texture: EmoteTexture) -> impl IntoElement {
                 return;
             }
             let frame_index = if texture.is_animated() && !cx.reduce_motion() {
-                let elapsed = animation_epoch().elapsed().as_millis() as u64;
-                let (idx, remaining_ms) = texture.frame_at(elapsed);
-                if window.is_visible() {
-                    schedule_view_tick(window.current_view(), remaining_ms, cx);
+                if window.is_window_active() {
+                    let (idx, remaining_ms) = texture.frame_at(elapsed_ms());
+                    if window.is_visible() {
+                        schedule_view_tick(window.current_view(), remaining_ms, cx);
+                    }
+                    idx
+                } else {
+                    let frozen = pause_view_tick(window.current_view(), cx);
+                    texture.frame_at(frozen).0
                 }
-                idx
             } else {
                 0
             };

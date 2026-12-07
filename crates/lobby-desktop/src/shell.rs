@@ -402,12 +402,17 @@ impl Shell {
         }
     }
 
+    fn set_window_active(active: bool, cx: &mut App) {
+        appearance::set_window_active(active, cx);
+        crate::components::emote_images::set_window_active(active, cx);
+    }
+
     /// What belongs to one OS window, so it is made again for each window the Shell is shown in.
     /// Without the close hook GPUI destroys the window and, with QuitMode::Explicit, leaves a
     /// windowless process holding the session.
     fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = window.window_handle();
-        appearance::set_window_active(window.is_window_active(), cx);
+        Self::set_window_active(window.is_window_active(), cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = weak.update(cx, |shell, cx| {
@@ -429,8 +434,9 @@ impl Shell {
         self.window_subscriptions = vec![
             // Coming back to the window is input too: idle ends now, not at the next check.
             cx.observe_window_activation(window, |shell, window, cx| {
-                appearance::set_window_active(window.is_window_active(), cx);
-                if window.is_window_active() {
+                let active = window.is_window_active();
+                Self::set_window_active(active, cx);
+                if active {
                     #[cfg(target_os = "linux")]
                     {
                         shell.learn_desktop(window);
