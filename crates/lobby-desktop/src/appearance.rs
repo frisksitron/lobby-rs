@@ -16,13 +16,15 @@ use crate::ui;
 #[cfg(target_os = "linux")]
 const WINDOW_RADIUS: usize = 12;
 const DIALOG_FOR: Duration = Duration::from_millis(180);
+/// Stop blinking the caret after a quiet pause so an active, idle window redraws nothing.
+const CARET_BLINK_IDLE: Duration = Duration::from_secs(10);
 const LOOK: &str = include_str!("../themes/look.json");
 
 pub fn set_window_active(active: bool, cx: &mut App) {
     // The styled theme projects this to every base caret.
     Theme::update(cx, |theme| {
         theme.cursor_blink = if active {
-            CursorBlink::default()
+            CursorBlink::default().with_idle_timeout(CARET_BLINK_IDLE)
         } else {
             CursorBlink::steady()
         };
