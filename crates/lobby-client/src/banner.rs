@@ -11,7 +11,7 @@ use image::{
 use lobby_protocol::{BlobId, limits::IMAGE_MAX_EDGE};
 use serde::{Deserialize, Serialize};
 
-use crate::atomic;
+use crate::{ClientStore, LobbyOrigin, SavedBannerMeta, atomic};
 
 /// Output banner dimensions (2x DPI of a 204 x 42 Member row).
 pub const BANNER_WIDTH: u32 = 408;
@@ -22,7 +22,6 @@ const BANNER_JPEG_QUALITY: u8 = 88;
 const SOURCE_JPEG_QUALITY: u8 = 92;
 const DECODE_MAX_ALLOC: u64 = 256 * 1024 * 1024;
 const SOURCE_FILE: &str = "source.jpg";
-const META_FILE: &str = "meta.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BannerError {
@@ -241,72 +240,65 @@ impl BannerSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct SavedBannerMeta {
-    blob: Option<BlobId>,
-    framing: BannerFraming,
-}
-
-/// Saves the uncropped source image and framing under `dir` so Settings can reopen and re-frame it
-/// without re-uploading a fresh file. Pass `blob = None` while an upload is in flight, then stamp
-/// the returned [`BlobId`] with [`stamp_banner_blob`].
+/// Saves the uncropped source image under `dir` and its framing metadata in `store` so Settings
+/// can reopen and re-frame it without re-uploading a fresh file. Pass `blob = None` while an
+/// upload is in flight, then stamp the returned [`BlobId`] with [`stamp_banner_blob`].
 pub fn save_banner_source(
+    store: &ClientStore,
+    origin: &LobbyOrigin,
     dir: &Path,
     source: &BannerSource,
     framing: BannerFraming,
     blob: Option<&BlobId>,
 ) -> Result<(), BannerError> {
     let jpeg = source.encode_source_jpeg()?;
-    let meta = serde_json::to_vec(&SavedBannerMeta {
-        blob: blob.cloned(),
-        framing,
-    })
-    .map_err(|_| BannerError::Encode)?;
     atomic::replace_blocking(&dir.join(SOURCE_FILE), |tmp| std::fs::write(tmp, &jpeg))
         .map_err(|_| BannerError::Encode)?;
-    atomic::replace_blocking(&dir.join(META_FILE), |tmp| std::fs::write(tmp, &meta))
+    store
+        .set_banner_meta(
+            origin,
+            &SavedBannerMeta {
+                blob: blob.cloned(),
+                framing,
+            },
+        )
         .map_err(|_| BannerError::Encode)?;
     Ok(())
 }
 
 /// Stamps `blob` onto the saved banner metadata once the Lobby confirms the upload.
-pub fn stamp_banner_blob(dir: &Path, blob: &BlobId) {
-    let meta_path = dir.join(META_FILE);
-    let Ok(bytes) = std::fs::read(&meta_path) else {
-        return;
-    };
-    let Ok(mut meta) = serde_json::from_slice::<SavedBannerMeta>(&bytes) else {
+pub fn stamp_banner_blob(store: &ClientStore, origin: &LobbyOrigin, blob: &BlobId) {
+    let Some(mut meta) = store.banner_meta(origin) else {
         return;
     };
     if meta.blob.as_ref() == Some(blob) {
         return;
     }
     meta.blob = Some(blob.clone());
-    if let Ok(encoded) = serde_json::to_vec(&meta) {
-        let _ = atomic::replace_blocking(&meta_path, |tmp| std::fs::write(tmp, &encoded));
-    }
+    let _ = store.set_banner_meta(origin, &meta);
 }
 
 /// Loads the locally saved uncropped source and framing when they still correspond to
 /// `expected_blob` (or a just-finished upload whose blob id was not stamped yet).
 pub fn load_banner_source(
+    store: &ClientStore,
+    origin: &LobbyOrigin,
     dir: &Path,
     expected_blob: &BlobId,
 ) -> Option<(BannerSource, BannerFraming)> {
-    let bytes = std::fs::read(dir.join(META_FILE)).ok()?;
-    let meta: SavedBannerMeta = serde_json::from_slice(&bytes).ok()?;
+    let meta = store.banner_meta(origin)?;
     if meta.blob.as_ref().is_some_and(|b| b != expected_blob) {
         return None;
     }
     let source = BannerSource::from_path(&dir.join(SOURCE_FILE)).ok()?;
     if meta.blob.is_none() {
-        stamp_banner_blob(dir, expected_blob);
+        stamp_banner_blob(store, origin, expected_blob);
     }
     Some((source, meta.framing))
 }
 
 /// Removes the locally saved uncropped source and framing when the Member clears their picture.
-pub fn clear_banner_source(dir: &Path) {
+pub fn clear_banner_source(store: &ClientStore, origin: &LobbyOrigin, dir: &Path) {
     let _ = std::fs::remove_file(dir.join(SOURCE_FILE));
-    let _ = std::fs::remove_file(dir.join(META_FILE));
+    let _ = store.clear_banner_meta(origin);
 }

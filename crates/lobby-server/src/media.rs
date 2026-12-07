@@ -74,7 +74,11 @@ async fn serve(
     download: bool,
     mut req: Request,
 ) -> Result<Response, ApiError> {
-    let row = blobs::media(&app.db, id).await?;
+    let blob_id = id.clone();
+    let row = app
+        .db
+        .read_async(move |db| blobs::media(db, &blob_id))
+        .await?;
     let not_found = || {
         ApiError::not_found(match variant {
             Variant::Full => "Media not found",

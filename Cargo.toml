@@ -26,7 +26,8 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "jso
 tower-http = { version = "=0.7.1", features = ["trace", "timeout", "limit", "fs", "catch-panic"] }
 # The trait that `tower-http` services implement, needed to call `ServeFile`.
 tower-service = "0.3"
-sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+redb = "=5.0.1"
+ciborium = "=0.2.2"
 # The server names tungstenite's error type to tell a protocol violation from a lost peer; it is
 # the same 0.29 that axum's `ws` feature already builds.
 tungstenite = { version = "=0.29.0", default-features = false }

@@ -1,19 +1,19 @@
-//! `blobs` rows only: the files are `crate::blobs`. Id lists are bound as one JSON array and opened
-//! with `json_each`, so every statement is a fixed literal.
+//! `blobs` rows only: the files are `crate::blobs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use lobby_protocol::{Attachment, BlobId, Preview, UnixMs, UserId};
-use sqlx::{FromRow, SqliteConnection};
+use lobby_protocol::{Attachment, BlobId, MessageId, Preview, UnixMs, UserId};
+use redb::{ReadableTable as _, WriteTransaction};
 
-use super::{Db, DbError};
-use crate::blobs::{BlobFiles, StoragePath, StoredBlob, StoredPreview};
+use super::{
+    Db, DbError, codec,
+    schema::{BLOBS, BLOBS_BY_PATH, BlobRow, StoredPreviewRow},
+};
+use crate::blobs::{BlobFiles, BlobKind, StoragePath, StoredBlob, StoredPreview};
 
-pub const BATCH: i64 = 500;
-const PATH_CHUNK: usize = 500;
+pub const BATCH: usize = 500;
 
-/// A new blob row: unclaimed with an expiry for chat attachments, neither for avatars and icons
-/// (the table's CHECK enforces that).
+/// A new blob row: unclaimed with an expiry for chat attachments, neither for avatars and icons.
 pub struct NewBlob<'a> {
     pub stored: &'a StoredBlob,
     pub preview: Option<&'a StoredPreview>,
@@ -22,141 +22,109 @@ pub struct NewBlob<'a> {
     pub expires_at: Option<UnixMs>,
 }
 
-/// One short statement on the writer or in its transaction. Returns the wire `Attachment`, so the
-/// upload answer and history are built from the same fields.
-pub async fn insert(conn: &mut SqliteConnection, b: NewBlob<'_>) -> Result<Attachment, DbError> {
-    let size = i64::try_from(b.stored.size).map_err(|e| DbError::Corrupt(e.to_string()))?;
-    sqlx::query(
-        "INSERT INTO blobs (id, kind, storage_path, mime_type, size_bytes, original_name,
-                            uploaded_by, preview_path, preview_width, preview_height,
-                            expires_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-    )
-    .bind(b.stored.id.as_str())
-    .bind(b.stored.kind.as_str())
-    .bind(b.stored.path.as_str())
-    .bind(b.stored.mime.mime())
-    .bind(size)
-    .bind(&b.stored.name)
-    .bind(b.uploaded_by.as_str())
-    .bind(b.preview.map(|p| p.path.as_str()))
-    .bind(b.preview.map(|p| i64::from(p.size.width)))
-    .bind(b.preview.map(|p| i64::from(p.size.height)))
-    .bind(b.expires_at.map(|t| t.0))
-    .bind(b.now.0)
-    .execute(conn)
-    .await?;
-    Ok(Attachment {
+pub fn insert(tx: &WriteTransaction, b: NewBlob<'_>) -> Result<Attachment, DbError> {
+    let row = BlobRow {
         id: b.stored.id.clone(),
-        name: b.stored.name.clone(),
+        kind: b.stored.kind,
+        storage_path: b.stored.path.as_str().to_owned(),
         mime_type: b.stored.mime.mime().to_owned(),
-        size: b.stored.size,
-        preview: b.preview.map(|p| p.size),
-    })
+        size_bytes: b.stored.size,
+        original_name: b.stored.name.clone(),
+        uploaded_by: b.uploaded_by.clone(),
+        message_id: None,
+        preview: b.preview.map(|p| StoredPreviewRow {
+            path: p.path.as_str().to_owned(),
+            width: p.size.width,
+            height: p.size.height,
+        }),
+        expires_at: b.expires_at,
+        created_at: b.now,
+    };
+    {
+        let mut blobs = BLOBS.open_write(tx)?;
+        BLOBS.insert_in(&mut blobs, row.id.as_str(), &row)?;
+    }
+    {
+        let mut by_path = tx.open_table(BLOBS_BY_PATH)?;
+        by_path.insert(row.storage_path.as_str(), row.id.as_str())?;
+        if let Some(preview) = &row.preview {
+            by_path.insert(preview.path.as_str(), row.id.as_str())?;
+        }
+    }
+    Ok(row_to_attachment(&row))
 }
 
-/// A replaced avatar or icon: its row goes in the transaction that points elsewhere, and the
-/// caller deletes the returned files after the commit.
-pub async fn delete(
-    conn: &mut SqliteConnection,
-    id: &BlobId,
-) -> Result<Option<BlobFiles>, DbError> {
-    let row: Option<(String, Option<String>)> =
-        sqlx::query_as("DELETE FROM blobs WHERE id = ?1 RETURNING storage_path, preview_path")
-            .bind(id.as_str())
-            .fetch_optional(conn)
-            .await?;
-    row.map(|(blob, preview)| {
-        Ok(BlobFiles {
-            blob: stored_path(&blob)?,
-            preview: preview.as_deref().map(stored_path).transpose()?,
-        })
-    })
-    .transpose()
+pub fn row_to_attachment(r: &BlobRow) -> Attachment {
+    let preview = r.preview.as_ref().map(|p| Preview {
+        width: p.width,
+        height: p.height,
+    });
+    Attachment {
+        id: r.id.clone(),
+        name: r.original_name.clone(),
+        mime_type: r.mime_type.clone(),
+        size: r.size_bytes,
+        preview,
+    }
 }
 
-fn json_list<T: serde::Serialize>(items: &[T]) -> String {
-    serde_json::to_string(items).expect("a list of strings or integers serializes")
+/// Removes a blob row and its path index entries, returning the storage paths for the caller to
+/// delete after the commit succeeds.
+pub fn delete(tx: &WriteTransaction, id: &BlobId) -> Result<Option<BlobFiles>, DbError> {
+    let row = {
+        let mut blobs = BLOBS.open_write(tx)?;
+        BLOBS.remove_in(&mut blobs, id.as_str())?
+    };
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    {
+        let mut by_path = tx.open_table(BLOBS_BY_PATH)?;
+        by_path.remove(row.storage_path.as_str())?;
+        if let Some(preview) = &row.preview {
+            by_path.remove(preview.path.as_str())?;
+        }
+    }
+    Ok(Some(BlobFiles {
+        blob: stored_path(&row.storage_path)?,
+        preview: row
+            .preview
+            .as_ref()
+            .map(|p| stored_path(&p.path))
+            .transpose()?,
+    }))
 }
 
-/// Inside `messages::insert`'s transaction: claims every id for message `seq`. `Ok(true)` iff each
+/// Inside `messages::insert`'s transaction: claims every id for `message_id`. `Ok(true)` iff each
 /// one was claimable: this author's, unclaimed, not expired.
-pub async fn claim(
-    tx: &mut SqliteConnection,
-    seq: i64,
+pub fn claim(
+    tx: &WriteTransaction,
+    message_id: MessageId,
     ids: &[BlobId],
     author: &UserId,
     now: UnixMs,
 ) -> Result<bool, DbError> {
-    let claimed = sqlx::query(
-        "UPDATE blobs SET message_seq = ?1, expires_at = NULL
-         WHERE id IN (SELECT value FROM json_each(?2)) AND kind = 'chat_attachment'
-           AND uploaded_by = ?3 AND message_seq IS NULL
-           AND (expires_at IS NULL OR expires_at > ?4)",
-    )
-    .bind(seq)
-    .bind(json_list(ids))
-    .bind(author.as_str())
-    .bind(now.0)
-    .execute(tx)
-    .await?
-    .rows_affected();
-    Ok(claimed == ids.len() as u64)
-}
-
-#[derive(FromRow)]
-struct AttachmentRow {
-    id: String,
-    original_name: String,
-    mime_type: String,
-    size_bytes: i64,
-    preview_width: Option<i64>,
-    preview_height: Option<i64>,
-    message_seq: i64,
-}
-
-impl TryFrom<AttachmentRow> for Attachment {
-    type Error = DbError;
-    fn try_from(r: AttachmentRow) -> Result<Attachment, DbError> {
-        let corrupt = |e: &dyn ToString| DbError::Corrupt(e.to_string());
-        let side = |v: i64| u32::try_from(v).map_err(|e| corrupt(&e));
-        let preview = match (r.preview_width, r.preview_height) {
-            (Some(width), Some(height)) => Some(Preview {
-                width: side(width)?,
-                height: side(height)?,
-            }),
-            _ => None,
+    let mut blobs = BLOBS.open_write(tx)?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        let Some(row) = BLOBS.get_in(&blobs, id.as_str())? else {
+            return Ok(false);
         };
-        Ok(Attachment {
-            id: r.id.parse().map_err(|e| corrupt(&e))?,
-            name: r.original_name,
-            mime_type: r.mime_type,
-            size: u64::try_from(r.size_bytes).map_err(|e| corrupt(&e))?,
-            preview,
-        })
+        let valid = row.kind == BlobKind::ChatAttachment
+            && &row.uploaded_by == author
+            && row.message_id.is_none()
+            && row.expires_at.is_none_or(|exp| exp > now);
+        if !valid {
+            return Ok(false);
+        }
+        rows.push(row);
     }
-}
-
-/// The attachments of these Messages in one query, in upload order (`rowid`): the live
-/// `MESSAGE_CREATE` and every history page read them here, so they cannot disagree.
-pub async fn of_messages(
-    conn: &mut SqliteConnection,
-    seqs: &[i64],
-) -> Result<HashMap<i64, Vec<Attachment>>, DbError> {
-    let rows: Vec<AttachmentRow> = sqlx::query_as(
-        "SELECT id, original_name, mime_type, size_bytes, preview_width, preview_height,
-                message_seq
-         FROM blobs WHERE message_seq IN (SELECT value FROM json_each(?1)) ORDER BY rowid",
-    )
-    .bind(json_list(seqs))
-    .fetch_all(conn)
-    .await?;
-    let mut by_seq: HashMap<i64, Vec<Attachment>> = HashMap::new();
-    for row in rows {
-        let seq = row.message_seq;
-        by_seq.entry(seq).or_default().push(row.try_into()?);
+    for mut row in rows {
+        row.message_id = Some(message_id);
+        row.expires_at = None;
+        BLOBS.insert_in(&mut blobs, row.id.as_str(), &row)?;
     }
-    Ok(by_seq)
+    Ok(true)
 }
 
 /// What `/media` needs. Any existing row is served, claimed or not: the id is the capability.
@@ -168,95 +136,86 @@ pub struct MediaRow {
     pub name: String,
 }
 
-#[derive(FromRow)]
-struct MediaRaw {
-    storage_path: String,
-    preview_path: Option<String>,
-    mime_type: String,
-    original_name: String,
-}
-
 fn stored_path(s: &str) -> Result<StoragePath, DbError> {
     StoragePath::parse(s).map_err(|e| DbError::Corrupt(e.to_string()))
 }
 
-pub async fn media(db: &Db, id: &BlobId) -> Result<Option<MediaRow>, DbError> {
-    let raw: Option<MediaRaw> = sqlx::query_as(
-        "SELECT storage_path, preview_path, mime_type, original_name FROM blobs WHERE id = ?1",
-    )
-    .bind(id.as_str())
-    .fetch_optional(db.readers())
-    .await?;
-    raw.map(|r| {
-        Ok(MediaRow {
-            path: stored_path(&r.storage_path)?,
-            preview: r.preview_path.as_deref().map(stored_path).transpose()?,
-            mime: r.mime_type,
-            name: r.original_name,
-        })
-    })
-    .transpose()
+pub fn media(db: &Db, id: &BlobId) -> Result<Option<MediaRow>, DbError> {
+    let tx = db.read()?;
+    let Some(r) = BLOBS.get_read(&tx, id.as_str())? else {
+        return Ok(None);
+    };
+    Ok(Some(MediaRow {
+        path: stored_path(&r.storage_path)?,
+        preview: r
+            .preview
+            .as_ref()
+            .map(|p| stored_path(&p.path))
+            .transpose()?,
+        mime: r.mime_type,
+        name: r.original_name,
+    }))
 }
 
-/// One batch in one statement: deletes up to 500 expired unclaimed rows and returns their files,
-/// which the caller deletes after the writer is released.
-pub async fn take_expired(
-    conn: &mut SqliteConnection,
-    now: UnixMs,
-) -> Result<Vec<BlobFiles>, DbError> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "DELETE FROM blobs WHERE id IN (
-             SELECT id FROM blobs
-             WHERE message_seq IS NULL AND expires_at IS NOT NULL AND expires_at < ?1 LIMIT ?2)
-         RETURNING storage_path, preview_path",
-    )
-    .bind(now.0)
-    .bind(BATCH)
-    .fetch_all(conn)
-    .await?;
-    files_of(rows)
+/// One batch: deletes up to 500 expired unclaimed rows and returns their files, which the caller
+/// deletes after the commit.
+pub fn take_expired(tx: &WriteTransaction, now: UnixMs) -> Result<Vec<BlobFiles>, DbError> {
+    let expired: Vec<BlobId> = {
+        let blobs = BLOBS.open_write(tx)?;
+        let mut ids = Vec::new();
+        for entry in blobs.iter()? {
+            let (_, v) = entry?;
+            let row: BlobRow = codec::decode(v.value())?;
+            if row.message_id.is_none() && row.expires_at.is_some_and(|exp| exp < now) {
+                ids.push(row.id);
+                if ids.len() >= BATCH {
+                    break;
+                }
+            }
+        }
+        ids
+    };
+    let mut files = Vec::with_capacity(expired.len());
+    for id in &expired {
+        if let Some(f) = delete(tx, id)? {
+            files.push(f);
+        }
+    }
+    Ok(files)
 }
 
-/// Inside the transaction that deletes Message `seq`: its attachments' rows go first, for the
-/// foreign key, and the caller deletes the returned files after the commit.
-pub async fn take_of_message(
-    conn: &mut SqliteConnection,
-    seq: i64,
-) -> Result<Vec<BlobFiles>, DbError> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "DELETE FROM blobs WHERE message_seq = ?1 RETURNING storage_path, preview_path",
-    )
-    .bind(seq)
-    .fetch_all(conn)
-    .await?;
-    files_of(rows)
+/// Inside the transaction that deletes a Message: removes its attachment rows and returns their
+/// files for the caller to discard after commit.
+pub fn take_of_message(tx: &WriteTransaction, ids: &[BlobId]) -> Result<Vec<BlobFiles>, DbError> {
+    let mut files = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(f) = delete(tx, id)? {
+            files.push(f);
+        }
+    }
+    Ok(files)
 }
 
-fn files_of(rows: Vec<(String, Option<String>)>) -> Result<Vec<BlobFiles>, DbError> {
-    rows.into_iter()
-        .map(|(blob, preview)| {
-            Ok(BlobFiles {
-                blob: stored_path(&blob)?,
-                preview: preview.as_deref().map(stored_path).transpose()?,
-            })
-        })
-        .collect()
+#[cfg(feature = "test-support")]
+pub fn expire_for_test(tx: &WriteTransaction, id: &str) -> Result<(), DbError> {
+    let mut table = BLOBS.open_write(tx)?;
+    let mut row = BLOBS
+        .get_in(&table, id)?
+        .ok_or_else(|| DbError::Corrupt(format!("missing blob {id}")))?;
+    row.expires_at = Some(UnixMs(1));
+    BLOBS.insert_in(&mut table, id, &row)
 }
 
 /// The orphan sweep's question: which of these root-relative paths does a row name, as its file
 /// or its preview?
-pub async fn known_paths(db: &Db, rels: &[String]) -> Result<HashSet<String>, DbError> {
+pub fn known_paths(db: &Db, rels: &[String]) -> Result<HashSet<String>, DbError> {
+    let tx = db.read()?;
+    let by_path = tx.open_table(BLOBS_BY_PATH)?;
     let mut known = HashSet::new();
-    for chunk in rels.chunks(PATH_CHUNK) {
-        let found: Vec<String> = sqlx::query_scalar(
-            "SELECT storage_path FROM blobs WHERE storage_path IN (SELECT value FROM json_each(?1))
-             UNION
-             SELECT preview_path FROM blobs WHERE preview_path IN (SELECT value FROM json_each(?1))",
-        )
-        .bind(json_list(chunk))
-        .fetch_all(db.readers())
-        .await?;
-        known.extend(found);
+    for rel in rels {
+        if by_path.get(rel.as_str())?.is_some() {
+            known.insert(rel.clone());
+        }
     }
     Ok(known)
 }

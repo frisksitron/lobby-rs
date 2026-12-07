@@ -11,10 +11,10 @@ use std::{error::Error as _, future::Future, io, pin::Pin, sync::Arc, time::Dura
 use lobby_protocol::{
     AccessRequestId, AccessToken, Attachment, Emote, EmoteAdd, EmoteName, ErrorCode, ErrorDetail,
     ErrorEnvelope, JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, LobbyInfo,
-    MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, MessageChanges, MessageId, MessagePage,
-    OwnerTransfer, PROTOCOL_VERSION, RefreshRequest, SessionTokens, SignOutRequest, UnixMs, User,
-    UserId, Username, UsernameChange, VerifyOutcome,
-    routes::{self, ChangesQuery, HistoryQuery, SearchQuery, UploadQuery},
+    MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, MessageId, MessagePage, OwnerTransfer,
+    PROTOCOL_VERSION, RefreshRequest, SessionTokens, SignOutRequest, UnixMs, User, UserId,
+    Username, UsernameChange, VerifyOutcome,
+    routes::{self, HistoryQuery, SearchQuery, UploadQuery},
 };
 use reqwest::{
     Method, RequestBuilder, StatusCode,
@@ -551,22 +551,15 @@ impl ApiClient {
     }
 
     pub async fn messages(&self, page: Page, limit: u8) -> Result<MessagePage, ApiError> {
-        let (before, after) = match page {
-            Page::Before(id) => (Some(id), None),
-            Page::After(id) => (None, Some(id)),
-            Page::Latest => (None, None),
+        let before = match page {
+            Page::Before(id) => Some(id),
+            Page::Latest => None,
         };
         let query = HistoryQuery {
             limit: Some(limit),
             before,
-            after,
         };
         self.get_json(routes::MESSAGES, &query).await
-    }
-
-    pub async fn message_changes(&self, after: u64) -> Result<MessageChanges, ApiError> {
-        self.get_json(routes::MESSAGE_CHANGES, &ChangesQuery { after })
-            .await
     }
 
     pub async fn search_messages(
@@ -736,13 +729,10 @@ async fn upload_body(
     Ok((reqwest::Body::wrap_stream(stream), len))
 }
 
-/// The newest page comes in READY, which can miss what was committed while it was made.
+/// History page direction for `GET /api/v1/messages`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Before(MessageId),
-    After(MessageId),
-    /// The newest page, for a READY whose page was empty while Messages up to its
-    /// `lastMessageSeq` exist: there is no Message to fetch after.
     Latest,
 }
 

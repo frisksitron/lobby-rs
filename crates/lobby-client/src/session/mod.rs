@@ -8,6 +8,7 @@
 
 mod account;
 mod admission;
+mod cache_writer;
 mod chat;
 mod driver;
 mod ink;
@@ -21,20 +22,20 @@ mod voice;
 mod watch;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use lobby_protocol::{
-    AccessRequest, AccessRequestId, Ack, ClientFrame, ClientMsg, ErrorBody, ErrorCode, Message,
-    Presence, Rid, ServerMsg, UserId, Username, VoiceFlags,
+    AccessRequest, AccessRequestId, Ack, ChatEvent, ClientFrame, ClientMsg, ErrorBody, ErrorCode,
+    Message, Presence, Rid, SequencedEvent, ServerMsg, UserId, Username, VoiceFlags,
 };
 use tokio::{runtime::Handle, sync::mpsc};
 use tracing::{debug, info, warn};
 
 use crate::{
-    ClientTask, ConnError, Connection, LobbyOrigin, Phase,
+    ClientStore, ClientTask, ConnError, Connection, LobbyOrigin, Phase,
     api::ApiClient,
     connection::{ConnEvent, SignedOutWhy},
     copy,
@@ -48,7 +49,8 @@ use crate::{
 pub(crate) use self::driver::{RuntimeClock, drive};
 use self::{
     account::Leave,
-    chat::{FailedSends, Following},
+    cache_writer::{CacheOp, CacheWriter},
+    chat::FailedSends,
     io::{Done, IoRunner, Op},
     voice::{Ended, VoiceCall},
 };
@@ -219,6 +221,7 @@ impl PendingCommands {
 pub struct Session {
     origin: LobbyOrigin,
     pub state: LobbyState,
+    cache: CacheWriter,
     conn: Connection,
     io: IoRunner,
     pending: PendingCommands,
@@ -245,10 +248,13 @@ pub struct Session {
     queued: Vec<UiEffect>,
     /// The queued sends wait until then: the Lobby's throttle asked for it.
     queued_next_at: Option<Instant>,
-    /// The page after READY that the feed waits for. An answer to another one was asked under an
-    /// earlier READY, whose feed the newer one may have started over.
-    following: Option<Following>,
     typing_sent: Option<Instant>,
+    /// Active Load Older request sequence id, cleared on completion or `ReadySync::Snapshot`.
+    older_req: Option<u64>,
+    older_seq: u64,
+    /// Events buffered by cursor while a Load Older request is in flight so they replay in order
+    /// over that page if their cursor is newer than the page's MVCC snapshot.
+    older_buffer: BTreeMap<u64, ChatEvent>,
     /// How many pages of history came back, the dropped ones included.
     #[cfg(feature = "test-support")]
     history_pages: u64,
@@ -280,14 +286,17 @@ impl Session {
     pub(crate) fn new(
         origin: LobbyOrigin,
         state: LobbyState,
+        store: ClientStore,
         conn: Connection,
         rt: Handle,
         api: Arc<ApiClient>,
         events: mpsc::Sender<SessionEvent>,
     ) -> Self {
+        let cache = CacheWriter::start(&rt, store, origin.clone());
         Self {
             origin,
             state,
+            cache,
             conn,
             io: IoRunner::new(rt, api, events),
             pending: PendingCommands::default(),
@@ -307,8 +316,10 @@ impl Session {
             watch_feed: None,
             queued: Vec::new(),
             queued_next_at: None,
-            following: None,
             typing_sent: None,
+            older_req: None,
+            older_seq: 0,
+            older_buffer: BTreeMap::new(),
             #[cfg(feature = "test-support")]
             history_pages: 0,
             #[cfg(feature = "test-support")]
@@ -439,8 +450,7 @@ impl Session {
 
     fn completed(&mut self, done: Done, now: Instant) -> UiEffects {
         match done {
-            Done::Messages { page, result } => return self.on_history(page, result, now),
-            Done::Changes { to, result } => self.on_changes(to, result),
+            Done::Messages { page, seq, result } => return self.on_history(page, seq, result, now),
             Done::Searched {
                 query,
                 before,
@@ -506,6 +516,14 @@ impl Session {
     /// The connection gave up for good. The close of a Leave says nothing yet: the Leave's answer
     /// tells whether the Member left or was removed.
     fn on_signed_out(&mut self, why: SignedOutWhy, now: Instant) -> UiEffects {
+        match why {
+            SignedOutWhy::Revoked | SignedOutWhy::Removed => {
+                self.cache.send(CacheOp::ClearAccount);
+            }
+            SignedOutWhy::Expired => {
+                self.cache.send(CacheOp::ClearCache);
+            }
+        }
         let mut fx = self.on_phase(Phase::NeedsAuth, now);
         match (why, &self.leave) {
             (SignedOutWhy::Removed, Leave::Asked | Leave::Closed) => self.leave = Leave::Closed,
@@ -524,15 +542,33 @@ impl Session {
             info!("the Lobby was reset: local chat discarded");
             self.failed = FailedSends::default();
         }
+        let roster_changed = match msg {
+            ServerMsg::MemberUpsert { member } => {
+                self.state.members.get(&member.id).is_none_or(|old| {
+                    old.username != member.username || old.avatar != member.avatar
+                })
+            }
+            ServerMsg::MemberRemoved(removed) => self.state.members.contains_key(&removed.user_id),
+            _ => false,
+        };
         let news = self.news_of(msg);
-        let applied = self.state.apply(msg);
+        let (applied, chat_changes) = match msg {
+            ServerMsg::ChatEvent(ev) => {
+                if self.older_req.is_some() {
+                    self.older_buffer.insert(ev.cursor, ev.event.clone());
+                }
+                let (applied, changes) = self.state.apply_chat_event(ev);
+                (applied, Some(changes))
+            }
+            other => (self.state.apply(other), None),
+        };
         self.follow_roster(msg, was_active, now);
         self.follow_ink();
         match applied {
             Applied::Ready => {
                 if let ServerMsg::Ready(ready) = msg {
                     fx.0.push(UiEffect::PersistLobby(Box::new(ready.lobby.clone())));
-                    fx.extend(self.on_ready_history(ready, now));
+                    fx.extend(self.on_ready_sync(ready, now));
                 }
             }
             Applied::Confirmed { nonce } => {
@@ -544,10 +580,46 @@ impl Session {
         match msg {
             // The saved Lobby (and with it the switcher) follows a new name or icon at once.
             ServerMsg::LobbyUpdate { lobby } => {
+                self.cache
+                    .send(CacheOp::UpdateLobbyInfo(Box::new(lobby.clone())));
                 fx.0.push(UiEffect::PersistLobby(Box::new(lobby.clone())));
             }
-            ServerMsg::MessageCreate { message } => {
-                fx.extend(self.recovered(std::slice::from_ref(message), now));
+            ServerMsg::MemberUpsert { .. } | ServerMsg::MemberRemoved(_) if roster_changed => {
+                if let Some(info) = &self.state.lobby {
+                    let members: Vec<_> = self.state.members.values().cloned().collect();
+                    self.cache.send(CacheOp::UpdateMembers {
+                        instance_id: info.instance_id.clone(),
+                        members,
+                    });
+                }
+            }
+            ServerMsg::EmoteUpsert { .. } | ServerMsg::EmoteRemoved { .. } => {
+                if let Some(info) = &self.state.lobby {
+                    let emotes: Vec<_> = self.state.emotes.values().cloned().collect();
+                    self.cache.send(CacheOp::UpdateEmotes {
+                        instance_id: info.instance_id.clone(),
+                        emotes,
+                    });
+                }
+            }
+            ServerMsg::ChatEvent(ev) => {
+                if let (Some(info), Some(changes)) = (&self.state.lobby, chat_changes) {
+                    let upserted = changes
+                        .upserted
+                        .iter()
+                        .filter_map(|id| self.state.chat.get(id).cloned())
+                        .collect();
+                    let deleted = changes.deleted.into_iter().collect();
+                    self.cache.send(CacheOp::ChatChanges {
+                        instance_id: info.instance_id.clone(),
+                        cursor: self.state.cursor,
+                        upserted,
+                        deleted,
+                    });
+                }
+                if let ChatEvent::Created { message } = &ev.event {
+                    fx.extend(self.recovered(std::slice::from_ref(message), now));
+                }
             }
             ServerMsg::Ack(ack) => self.on_ack(ack, now),
             ServerMsg::Error(e) => fx.extend(self.on_error(e, now)),
@@ -570,8 +642,11 @@ impl Session {
     fn news_of(&self, msg: &ServerMsg) -> Vec<UiEffect> {
         let waiting = |id: &AccessRequestId| self.state.access_requests.iter().any(|r| &r.id == id);
         match msg {
-            ServerMsg::MessageCreate { message } if !self.state.chat.contains_key(&message.id) => {
-                vec![UiEffect::MessageArrived(message.clone())]
+            ServerMsg::ChatEvent(SequencedEvent {
+                cursor,
+                event: ChatEvent::Created { message },
+            }) if *cursor > self.state.cursor && !self.state.chat.contains_key(&message.id) => {
+                vec![UiEffect::MessageArrived((**message).clone())]
             }
             ServerMsg::AccessRequestUpsert { request } if !waiting(&request.id) => {
                 vec![UiEffect::AccessRequested(request.clone())]
@@ -758,8 +833,9 @@ impl Session {
     /// socket gone (so the server's 4005 never reaches a Session that is going anyway), the
     /// Lobby is told, at most 5 s, and a failure there changes nothing here.
     pub fn sign_out(self) -> ClientTask<()> {
+        self.cache.send(CacheOp::ClearAccount);
         let (rt, api) = (self.io.rt.clone(), self.io.api.clone());
-        let closing = self.shutdown();
+        let closing = self.shutdown_with_sync(false);
         ClientTask::spawn(&rt, async move {
             let token = api.forget().await;
             let _ = closing.await;
@@ -771,25 +847,33 @@ impl Session {
     /// tokens are forgotten, in memory and in the store. Nothing is told to the Lobby, which has
     /// ended every session already.
     pub fn leave_lobby(self) -> ClientTask<()> {
+        self.cache.send(CacheOp::ClearAccount);
         let (rt, api) = (self.io.rt.clone(), self.io.api.clone());
-        let closing = self.shutdown();
+        let closing = self.shutdown_with_sync(false);
         ClientTask::spawn(&rt, async move {
             let _ = closing.await;
             api.clear().await;
         })
     }
 
-    /// Stops Voice media, closes the WebSocket (1000) and aborts HTTP; resolves once the media
-    /// threads (bounded at 1.5 s) and the actor have exited. The server ends Voice when the
-    /// socket closes.
+    /// Stops Voice media, closes the WebSocket (1000), drains queued cache writes, and aborts
+    /// HTTP; resolves once the media threads (bounded at 1.5 s) and the actor have exited. The
+    /// server ends Voice when the socket closes.
     pub fn shutdown(self) -> ClientTask<()> {
-        let Session { conn, io, .. } = self;
+        self.shutdown_with_sync(true)
+    }
+
+    fn shutdown_with_sync(self, sync_durable: bool) -> ClientTask<()> {
+        let Session {
+            conn, io, cache, ..
+        } = self;
         let (rt, stopping) = io.shutdown();
         ClientTask::spawn(&rt, async move {
             for task in stopping {
                 let _ = task.await;
             }
             let _ = conn.shutdown().await;
+            cache.finish(sync_durable).await;
         })
     }
 }

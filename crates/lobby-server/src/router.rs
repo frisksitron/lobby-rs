@@ -109,13 +109,6 @@ fn table() -> Vec<Route> {
         ),
         // Scrolling back pages quickly, and friends share one NAT.
         route(Json, routes::MESSAGES, PerWindow(300), get(chat::history)),
-        // Once per reconnect of each device.
-        route(
-            Json,
-            routes::MESSAGE_CHANGES,
-            PerWindow(60),
-            get(chat::changes),
-        ),
         route(
             Json,
             routes::MESSAGE_SEARCH,
@@ -364,7 +357,7 @@ async fn health(State(app): State<App>) -> Response {
         )
     } else {
         let mut failing = Vec::new();
-        if !app.db.ping().await {
+        if !app.db.read_async(|db| Ok(db.ping())).await.unwrap_or(false) {
             failing.push("db");
         }
         if !app.sfu.is_alive(UnixMs::now()) {

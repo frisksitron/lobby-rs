@@ -28,12 +28,12 @@ pub const RULES: &[Rule] = &[
     Rule {
         krate: "lobby-protocol",
         forbidden: &[
-            "tokio*", "gpui*", "sqlx*", "axum*", "reqwest", "hyper*", "mio",
+            "tokio*", "gpui*", "sqlx*", "redb*", "axum*", "reqwest", "hyper*", "mio",
         ],
     },
     Rule {
         krate: "lobby-server",
-        forbidden: &["gpui*", "cpal", "reqwest"],
+        forbidden: &["gpui*", "cpal", "reqwest", "sqlx*"],
     },
     Rule {
         krate: "lobby-client",

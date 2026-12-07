@@ -9,8 +9,8 @@ use std::{
 };
 
 use lobby_protocol::{
-    AccessRequestId, Attachment, Emote, EmoteAdd, EmoteName, LobbyInfo, MessageChanges, MessageId,
-    MessagePage, User, UserId, Username,
+    AccessRequestId, Attachment, Emote, EmoteAdd, EmoteName, LobbyInfo, MessageId, MessagePage,
+    User, UserId, Username,
 };
 use tokio::{runtime::Handle, sync::mpsc};
 use tokio_util::task::AbortOnDropHandle;
@@ -36,11 +36,7 @@ pub(super) enum Op {
     Messages {
         page: Page,
         limit: u8,
-    },
-    /// The edits and deletions after change revision `after`, for a catch-up up to `to`.
-    Changes {
-        after: u64,
-        to: u64,
+        seq: u64,
     },
     Search {
         query: String,
@@ -93,11 +89,8 @@ pub struct Completion(pub(super) Done);
 pub(super) enum Done {
     Messages {
         page: Page,
+        seq: u64,
         result: Result<MessagePage, ApiError>,
-    },
-    Changes {
-        to: u64,
-        result: Result<MessageChanges, ApiError>,
     },
     Searched {
         query: String,
@@ -163,7 +156,6 @@ impl IoRunner {
                 ..
             } => "messages:older".to_owned(),
             Op::Messages { .. } => "messages".to_owned(),
-            Op::Changes { .. } => "messages:changes".to_owned(),
             Op::Search { .. } => "messages:search".to_owned(),
             Op::Decide { id, .. } => format!("decide:{}", id.as_str()),
             Op::Owner { user, .. } => format!("owner:{user}"),
@@ -234,13 +226,10 @@ impl IoRunner {
 
 async fn perform(api: &ApiClient, op: Op, events: &mpsc::Sender<SessionEvent>) -> Done {
     match op {
-        Op::Messages { page, limit } => Done::Messages {
+        Op::Messages { page, limit, seq } => Done::Messages {
             page,
+            seq,
             result: api.messages(page, limit).await,
-        },
-        Op::Changes { after, to } => Done::Changes {
-            to,
-            result: api.message_changes(after).await,
         },
         Op::Search {
             query,

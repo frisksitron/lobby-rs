@@ -19,8 +19,8 @@ use crate::{
     domain::{Authenticated, WriteError},
     limits::{SlidingWindow, retry_error},
     lobby::{
-        CloseReason, Conn, EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, HistoryRead,
-        INK_QUEUE_BATCHES, InkQueue, Kick, RegisterError,
+        CloseReason, Conn, EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, INK_QUEUE_BATCHES, InkQueue,
+        Kick, RegisterError, SyncRead,
     },
     refusal,
     server::App,
@@ -290,45 +290,59 @@ impl Connection<'_> {
         // Read before the lookup: a revocation committed after it refuses the registration.
         let auth_epoch = self.app.lobby.auth_epoch();
         let authed = self.authenticate(&identify, rid.clone()).await?;
-        let history = self.ready_history(&identify, rid.clone()).await?;
-        let conn = Conn {
-            id: self.id,
-            session: authed.session,
-            tx: self.out.tx.clone(),
-            ephemeral: self.out.ephemeral.clone(),
-            ink: self.out.ink.clone(),
-            kick: self.out.kick.clone(),
-            auth_epoch,
-        };
-        match self
-            .app
-            .lobby
-            .register(&authed.user, conn, presence, history)
-        {
-            Ok(()) => {}
-            Err(RegisterError::Revoked) => {
-                info!(
-                    session = authed.session.0,
-                    "IDENTIFY refused: session revoked meanwhile"
-                );
-                self.out.fail(
-                    ErrorCode::AuthFailed,
-                    "Session revoked",
-                    rid,
-                    CloseReason::SessionRevoked,
-                );
-                return None;
+        const IDENTIFY_SYNC_ATTEMPTS: usize = 3;
+        let mut registered = false;
+        for _ in 0..IDENTIFY_SYNC_ATTEMPTS {
+            let sync = self.ready_sync(&identify, rid.clone()).await?;
+            let conn = Conn {
+                id: self.id,
+                session: authed.session,
+                tx: self.out.tx.clone(),
+                ephemeral: self.out.ephemeral.clone(),
+                ink: self.out.ink.clone(),
+                kick: self.out.kick.clone(),
+                auth_epoch,
+            };
+            match self.app.lobby.register(&authed.user, conn, presence, sync) {
+                Ok(()) => {
+                    registered = true;
+                    break;
+                }
+                Err(RegisterError::SyncStale) => continue,
+                Err(RegisterError::Revoked) => {
+                    info!(
+                        session = authed.session.0,
+                        "IDENTIFY refused: session revoked meanwhile"
+                    );
+                    self.out.fail(
+                        ErrorCode::AuthFailed,
+                        "Session revoked",
+                        rid,
+                        CloseReason::SessionRevoked,
+                    );
+                    return None;
+                }
+                Err(e @ RegisterError::NotAMember) => {
+                    debug!(error = %e, "IDENTIFY refused");
+                    self.out.fail(
+                        ErrorCode::AuthFailed,
+                        "Invalid or expired access token",
+                        rid,
+                        CloseReason::AuthInvalid,
+                    );
+                    return None;
+                }
             }
-            Err(e @ RegisterError::NotAMember) => {
-                debug!(error = %e, "IDENTIFY refused");
-                self.out.fail(
-                    ErrorCode::AuthFailed,
-                    "Invalid or expired access token",
-                    rid,
-                    CloseReason::AuthInvalid,
-                );
-                return None;
-            }
+        }
+        if !registered {
+            error!("IDENTIFY sync fell behind recent_events repeatedly");
+            self.out.fail(
+                ErrorCode::InternalError,
+                "An internal error occurred",
+                rid,
+                CloseReason::InternalError,
+            );
+            return None;
         }
         Span::current().record("user", tracing::field::display(&authed.user));
         info!(session = authed.session.0, "identified");
@@ -367,16 +381,19 @@ impl Connection<'_> {
         None
     }
 
-    async fn ready_history(&self, identify: &Identify, rid: Option<Rid>) -> Option<HistoryRead> {
-        let read = timeout(
+    async fn ready_sync(&self, identify: &Identify, rid: Option<Rid>) -> Option<SyncRead> {
+        let client_sync = identify.sync.clone();
+        let loaded = timeout(
             IDENTIFY_DB_BUDGET,
-            chat::ready_history(self.app, identify.held.as_ref()),
+            self.app
+                .db
+                .read_async(move |db| crate::db::messages::ready_sync(db, client_sync.as_ref())),
         )
         .await;
-        match read {
-            Ok(Ok(history)) => return Some(history),
-            Ok(Err(e)) => error!(error = %e, "READY history failed"),
-            Err(_) => error!("READY history exceeded its DB budget"),
+        match loaded {
+            Ok(Ok(sync)) => return Some(sync),
+            Ok(Err(e)) => error!(error = %e, "READY sync failed"),
+            Err(_) => error!("READY sync exceeded its DB budget"),
         }
         self.out.fail(
             ErrorCode::InternalError,

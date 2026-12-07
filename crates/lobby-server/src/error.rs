@@ -117,10 +117,7 @@ impl ApiError {
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> ApiError {
         tracing::error!(error = %e, "database error");
-        match e {
-            DbError::Timeout | DbError::Busy => ApiError::unavailable("Server is busy. Try again."),
-            _ => ApiError::internal(),
-        }
+        ApiError::internal()
     }
 }
 

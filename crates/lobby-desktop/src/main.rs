@@ -12,8 +12,8 @@ use std::{
 
 use gpui_kit::{AnyWindowHandle, App, Entity, QuitMode};
 use lobby_client::{
-    Client, HttpPolicy, KeyringTokenStore, LobbyOrigin, MemoryTokenStore, Paths, Persisted,
-    StateFile, TokenStore, update::ReleaseFeed,
+    Client, ClientStore, HttpPolicy, KeyringTokenStore, LobbyOrigin, MemoryTokenStore, OpenedStore,
+    Paths, Persisted, TokenStore, update::ReleaseFeed,
 };
 use lobby_desktop::{
     HostEnv, Shell, ShellDeps, TokioRuntime,
@@ -105,11 +105,19 @@ fn main() -> anyhow::Result<()> {
     if env.allow_http {
         warn!("LOBBY_ALLOW_HTTP=1: plain http is accepted for any Lobby");
     }
+    // Open lobby.redb synchronously so the first frame is right: the Lobbies (a corrupt file
+    // becomes defaults plus an Issue), cached history, and whether the one to restore has tokens.
+    let OpenedStore {
+        store: client_store,
+        persisted,
+        problem,
+    } = ClientStore::open(&paths);
     let client = Client::new(
         rt.handle().clone(),
         store,
         HttpPolicy::from_allow_http(env.allow_http),
     )?
+    .with_store(client_store.clone())
     .with_network_watch();
     let devices = if env.fake_media {
         warn!("LOBBY_FAKE_MEDIA=1: Voice sends a 440 Hz tone and plays nothing");
@@ -117,20 +125,17 @@ fn main() -> anyhow::Result<()> {
     } else {
         VoiceDevices::System
     };
-    // Read synchronously so the first frame is right: the Lobbies (a corrupt file becomes defaults
-    // plus an Issue) and whether the one to restore has tokens.
-    let state_file = StateFile::new(&paths);
-    let loaded = state_file.load();
-    let signed_in = signed_in_lobbies(&rt, &client, &loaded.state);
+    let signed_in = signed_in_lobbies(&rt, &client, &persisted);
     // Its connect runs while GPUI and the window come up, which takes a few hundred ms.
-    let started = StartedSession::restore(&client, &loaded.state, &signed_in);
+    let started = StartedSession::restore(&client, &persisted, &signed_in);
     let share_probe = client.probe_share();
     let mut deps = ShellDeps {
         client,
         paths: paths.clone(),
         devices,
-        state_file,
-        loaded,
+        store: client_store,
+        persisted,
+        store_problem: problem,
         signed_in,
         window: WindowSetup::default(),
         window_host: host::os_window_host(),
@@ -161,7 +166,7 @@ fn main() -> anyhow::Result<()> {
             lobby_desktop::fonts::install(cx);
             clock.step("fonts");
             cx.set_app_identity(&env.aumid(), APP_NAME);
-            deps.window = window_setup(&env, &deps.loaded.state, cx);
+            deps.window = window_setup(&env, &deps.persisted, cx);
             let exit = Rc::new(|cx: &mut App| cx.quit());
             match Shell::open(deps, exit, cx) {
                 Ok((window, shell)) => {

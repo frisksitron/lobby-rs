@@ -53,38 +53,65 @@ pub struct Ready {
     /// Lobby-wide 7TV emotes, sorted by lowercase name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emotes: Vec<Emote>,
-    /// 0 if there are no Messages; every later `MESSAGE_CREATE` has a larger id.
-    pub last_message_seq: u64,
-    /// 0 if no Message was ever edited or deleted; every later `MESSAGE_UPDATE` and
-    /// `MESSAGE_REMOVED` has a larger `rev`. A client that heard up to an older one reads the
-    /// changes since from `GET /api/v1/messages/changes`.
-    pub last_change_rev: u64,
-    /// Read just before the snapshot, so a Message committed in between is above this page and
-    /// at most `last_message_seq`: the client fetches it.
-    pub history: ReadyHistory,
-    /// The change revision read in one database read with `history`: the page shows every edit
-    /// and deletion up to it. One committed after that read is above it and at most
-    /// `last_change_rev`, and the client reads it from `GET /api/v1/messages/changes`.
-    pub history_rev: u64,
+    /// The Lobby's current chat event cursor (0 if no chat event has ever occurred). Live
+    /// `CHAT_EVENT`s overlapping registration may carry a cursor `<=` this and are deduplicated.
+    pub cursor: u64,
+    /// Chat state chosen from what `IDENTIFY.sync` says the client holds.
+    pub sync: ReadySync,
 }
 
-/// The Messages READY carries, chosen by the Lobby from what IDENTIFY says the client holds.
+/// Chat catch-up payload carried inside `READY`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "page", rename_all = "camelCase")]
-pub enum ReadyHistory {
-    /// The newest page, and the feed starts over: the client holds nothing, holds Messages of
-    /// another instance of the Lobby, or missed more than the Lobby fills in.
-    Latest(MessagePage),
-    /// The Messages after the newest one the client holds, oldest first.
-    After(MessagePage),
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ReadySync {
+    /// The newest page; the client replaces its local tail with it. Used when the client holds no
+    /// cursor, holds a cursor from another Lobby instance, or fell behind the retained event log.
+    Snapshot { page: MessagePage },
+    /// Every chat event strictly after the client's cursor, oldest first.
+    Delta { events: Vec<SequencedEvent> },
 }
 
-/// The newest Message a client holds, and of which instance of the Lobby.
+/// The chat sync cursor a client persists for a Lobby instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HeldHistory {
+pub struct SyncCursor {
     pub instance_id: LobbyInstanceId,
-    pub newest: MessageId,
+    pub cursor: u64,
+}
+
+/// One ordered mutation in a Lobby's chat log. Both live `CHAT_EVENT` frames and `ReadySync::Delta`
+/// carry this exact type so live updates and reconnect catch-up share one fold path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SequencedEvent {
+    pub cursor: u64,
+    pub event: ChatEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ChatEvent {
+    /// To everyone, the sender included: the copy whose `nonce` matches the sender's rid resolves
+    /// their pending send.
+    Created { message: Box<Message> },
+    /// An author edited one of their Messages; attachments stay unchanged.
+    #[serde(rename_all = "camelCase")]
+    Edited {
+        message_id: MessageId,
+        content: String,
+        edited_at: UnixMs,
+    },
+    /// An author deleted one of their Messages and its attachments.
+    #[serde(rename_all = "camelCase")]
+    Deleted { message_id: MessageId },
+    /// A Member added (`active: true`) or removed (`active: false`) an emoji reaction.
+    #[serde(rename_all = "camelCase")]
+    ReactionSet {
+        message_id: MessageId,
+        user_id: UserId,
+        emoji: String,
+        active: bool,
+    },
 }
 
 /// A command's success outcome. The optional fields belong to specific commands.
@@ -130,14 +157,6 @@ pub struct MemberRemoved {
     pub user_id: UserId,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageRemoved {
-    pub message_id: MessageId,
-    /// The deletion's change revision, as [`crate::Message::rev`] is an edit's.
-    pub rev: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TypingStart {
@@ -156,17 +175,8 @@ pub enum ServerMsg {
     },
     /// To everyone but the removed Member, whose connection closes with 4006 instead.
     MemberRemoved(MemberRemoved),
-    /// To everyone, the sender included: the copy whose `nonce` is the sender's rid is the
-    /// sender's terminal outcome.
-    MessageCreate {
-        message: Message,
-    },
-    /// To everyone: an edited Message, whole, with its `editedAt`.
-    MessageUpdate {
-        message: Message,
-    },
-    /// To everyone: a Message its author deleted, and its attachments with it.
-    MessageRemoved(MessageRemoved),
+    /// To everyone: an ordered chat mutation (send, edit, delete, or reaction).
+    ChatEvent(SequencedEvent),
     /// To everyone; kept apart from `MEMBER_UPSERT` because it is the hottest event.
     VoiceSpeaking(VoiceSpeaking),
     RtcOffer(RtcOffer),
@@ -203,9 +213,7 @@ wire_kinds!(ServerMsg {
     Error => "ERROR",
     MemberUpsert => "MEMBER_UPSERT",
     MemberRemoved => "MEMBER_REMOVED",
-    MessageCreate => "MESSAGE_CREATE",
-    MessageUpdate => "MESSAGE_UPDATE",
-    MessageRemoved => "MESSAGE_REMOVED",
+    ChatEvent => "CHAT_EVENT",
     VoiceSpeaking => "VOICE_SPEAKING",
     RtcOffer => "RTC_OFFER",
     VoiceEnded => "VOICE_ENDED",
@@ -265,9 +273,9 @@ pub struct Identify {
     /// never `offline`. Only the first IDENTIFY of a socket uses it, so a reconnect shows no
     /// flash of the wrong presence.
     pub presence: Presence,
-    /// What READY's history follows on from; only the first IDENTIFY of a socket reads it.
+    /// The client's persisted chat sync cursor; only the first IDENTIFY of a socket reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held: Option<HeldHistory>,
+    pub sync: Option<SyncCursor>,
 }
 
 /// `MESSAGE_SEND`; the rid is required, 16–64 chars, and becomes `Message.nonce`. A rid stored
@@ -286,7 +294,7 @@ pub struct MessageSend {
 }
 
 /// `REACTION_SET`: idempotently add (`active: true`) or remove (`active: false`) this Member's
-/// emoji reaction on a Message. Answered with `ACK` after `MESSAGE_UPDATE`.
+/// emoji reaction on a Message. Answered with `ACK` after `CHAT_EVENT`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionSet {
@@ -296,7 +304,7 @@ pub struct ReactionSet {
 }
 
 /// `MESSAGE_EDIT`: new content for one of the sender's own Messages; its attachments stay.
-/// Answered with `ACK` after the `MESSAGE_UPDATE`.
+/// Answered with `ACK` after the `CHAT_EVENT`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageEdit {
@@ -305,8 +313,7 @@ pub struct MessageEdit {
     pub content: String,
 }
 
-/// `MESSAGE_DELETE`: one of the sender's own Messages. Answered with `ACK` after the
-/// `MESSAGE_REMOVED`.
+/// `MESSAGE_DELETE`: one of the sender's own Messages. Answered with `ACK` after the `CHAT_EVENT`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDelete {

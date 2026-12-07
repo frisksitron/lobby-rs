@@ -7,10 +7,7 @@ use lobby_protocol::{JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, Un
 
 use crate::{
     client_ip::ClientIp,
-    db::{
-        DbError,
-        admission::{self, WaitState},
-    },
+    db::admission::{self, WaitState},
     domain::{Join, WriteError},
     error::{ApiError, AppJson},
     server::App,
@@ -41,10 +38,13 @@ pub async fn status(
     let now = UnixMs::now();
     let hash = tokens::digest(req.wait_token.expose());
     // Most checks find the request still pending: answered from a reader.
-    let state = {
-        let mut conn = app.db.readers().acquire().await.map_err(DbError::from)?;
-        admission::wait_state(&mut conn, &hash, now).await?
-    };
+    let state = app
+        .db
+        .read_async(move |db| {
+            let tx = db.read()?;
+            admission::wait_state(&tx, &hash, now)
+        })
+        .await?;
     Ok(Json(match state.ok_or(WriteError::InvalidWait)? {
         WaitState::Pending => JoinStatus::PendingApproval,
         WaitState::Declined => JoinStatus::Declined,

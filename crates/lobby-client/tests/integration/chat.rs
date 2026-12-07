@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use lobby_client::{
-    IssueKind, MemoryTokenStore, Phase, copy,
+    ClientStore, Intent, IssueKind, MemoryTokenStore, Older, Paths, Phase, copy,
     message_text::MessageText,
     testing::{ManualClock, test_client},
 };
@@ -295,5 +295,163 @@ async fn an_expired_socket_refreshes_and_reconnects_by_itself() {
     a.wait_connected().await;
     a.send("still here").await;
     a.shutdown().await;
+    assert!(server.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cold_start_hydrates_from_redb_and_catches_up_via_delta() {
+    let server = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
+    let origin = origin(&server);
+    let (tokens_a, tokens_b) = (MemoryTokenStore::new(), MemoryTokenStore::new());
+    let dir_b = tempfile::tempdir().unwrap();
+    let paths_b = Paths::resolve(None, Some(dir_b.path())).unwrap();
+
+    let client_a = test_client(&tokens_a);
+    let mut a = Member::sign_in(&client_a, &origin, "alice", &server.mail)
+        .await
+        .unwrap();
+    let m1 = a.send("first message").await;
+    let m2 = a.send("typo message").await;
+    let m3 = a.send("delete me").await;
+
+    // Bob signs in with a file-backed ClientStore and syncs the initial snapshot.
+    let store_b = ClientStore::open(&paths_b).store;
+    let client_b = test_client(&tokens_b).with_store(store_b.clone());
+    let mut b = Member::sign_in(&client_b, &origin, "bob", &server.mail)
+        .await
+        .unwrap();
+    b.wait_until("bob has all three", |s| s.chat.len() == 3)
+        .await;
+    let cursor_before = b.state().cursor;
+    assert!(cursor_before >= 3);
+    b.shutdown().await;
+    drop(client_b);
+    drop(store_b);
+
+    // While Bob's process is completely closed, Alice edits m2, deletes m3, reacts to m1,
+    // and sends m4.
+    a.act(Intent::EditMessage {
+        id: m2.id,
+        content: "fixed message".into(),
+    })
+    .await
+    .unwrap();
+    a.act(Intent::DeleteMessage(m3.id)).await.unwrap();
+    a.act(Intent::SetReaction {
+        message_id: m1.id,
+        emoji: "🔥".into(),
+        active: true,
+    })
+    .await
+    .unwrap();
+    let m4 = a.send("arrived offline").await;
+    a.wait_until("alice sees all offline mutations", |s| {
+        s.chat.len() == 3
+            && s.chat
+                .get(&m2.id)
+                .is_some_and(|m| m.content == "fixed message")
+            && !s.chat.contains_key(&m3.id)
+            && s.chat.contains_key(&m4.id)
+    })
+    .await;
+
+    // Cold start: reopen lobby.redb from disk and connect.
+    let reopened = ClientStore::open(&paths_b);
+    assert!(reopened.problem.is_none());
+    let cached = reopened
+        .store
+        .load_lobby_cache(&origin)
+        .unwrap()
+        .expect("cached lobby on disk");
+    assert_eq!(cached.messages.len(), 3);
+    assert_eq!(cached.cursor, cursor_before);
+
+    let client_b2 = test_client(&tokens_b).with_store(reopened.store);
+    let (handle, updates) = client_b2.connect(&origin);
+    // Before READY even arrives, the initial snapshot already hydrated from lobby.redb!
+    let initial = updates.newest();
+    assert_eq!(initial.state.chat.len(), 3);
+    assert_eq!(initial.state.cursor, cursor_before);
+    drop(updates);
+    handle.shutdown().await.unwrap();
+
+    // Now reconnect and verify Delta catch-up converges 100% with Alice.
+    let mut b2 = Member::start(&client_b2, &origin);
+    b2.wait_connected().await;
+    b2.wait_until("delta caught up all offline mutations", |s| {
+        s.chat.len() == 3
+            && s.chat
+                .get(&m2.id)
+                .is_some_and(|m| m.content == "fixed message")
+            && !s.chat.contains_key(&m3.id)
+            && s.chat.contains_key(&m4.id)
+            && s.chat.get(&m1.id).is_some_and(|m| m.reactions.len() == 1)
+    })
+    .await;
+    assert_eq!(b2.state().chat, a.state().chat);
+
+    a.shutdown().await;
+    b2.shutdown().await;
+    assert!(server.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scroll_up_older_history_persists_across_restart() {
+    let server = TestServer::start_with_members(&["alice", "bob"], |c| {
+        c.http.rate_limits = false;
+    })
+    .await;
+    let origin = origin(&server);
+    let (tokens_a, tokens_b) = (MemoryTokenStore::new(), MemoryTokenStore::new());
+    let dir_b = tempfile::tempdir().unwrap();
+    let paths_b = Paths::resolve(None, Some(dir_b.path())).unwrap();
+
+    let client_a = test_client(&tokens_a);
+    let mut a = Member::sign_in(&client_a, &origin, "alice", &server.mail)
+        .await
+        .unwrap();
+    for i in 1..=55 {
+        a.send_raw(&format!("msg {i}")).await.unwrap();
+    }
+    a.wait_until("all 55 delivered", |s| {
+        s.pending.is_empty() && s.chat.len() == 55
+    })
+    .await;
+
+    let store_b = ClientStore::open(&paths_b).store;
+    let client_b = test_client(&tokens_b).with_store(store_b.clone());
+    let mut b = Member::sign_in(&client_b, &origin, "bob", &server.mail)
+        .await
+        .unwrap();
+    b.wait_until("initial page of 50 with more", |s| {
+        s.chat.len() == 50 && s.older == Older::Available
+    })
+    .await;
+    b.act(Intent::LoadOlder).await.unwrap();
+    b.wait_until("older page loaded", |s| {
+        s.chat.len() == 55 && s.older == Older::Beginning
+    })
+    .await;
+    b.shutdown().await;
+    drop(client_b);
+    drop(store_b);
+
+    // Reopen from disk: all 55 messages and has_older=false survive restart.
+    let reopened = ClientStore::open(&paths_b).store;
+    let cached = reopened
+        .load_lobby_cache(&origin)
+        .unwrap()
+        .expect("cached lobby on disk");
+    assert_eq!(cached.messages.len(), 55);
+    assert!(!cached.has_older);
+
+    let client_b2 = test_client(&tokens_b).with_store(reopened);
+    let mut b2 = Member::start(&client_b2, &origin);
+    b2.wait_connected().await;
+    assert_eq!(b2.state().chat.len(), 55);
+    assert_eq!(b2.state().older, Older::Beginning);
+
+    a.shutdown().await;
+    b2.shutdown().await;
     assert!(server.shutdown().await.is_clean());
 }

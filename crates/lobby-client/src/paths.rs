@@ -50,6 +50,10 @@ impl Paths {
         self.data_dir.join("state.json")
     }
 
+    pub fn store_file(&self) -> PathBuf {
+        self.data_dir.join("lobby.redb")
+    }
+
     /// One Lobby's blobs, content-addressed:
     /// `<data_dir>/cache/media/<origin-hash>/<blob_id>[.preview]`. The origin is hashed so a
     /// host name never has to be a directory name.

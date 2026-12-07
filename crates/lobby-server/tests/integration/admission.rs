@@ -299,10 +299,7 @@ async fn a_ticket_works_once_for_ten_minutes_and_survives_a_refused_name() {
     );
 
     let dave = ticket(&env, &email_of("dave"), "ask_to_join").await;
-    sqlx::query("UPDATE join_tickets SET expires_at = 1 WHERE used_at IS NULL")
-        .execute(&mut sqlite(&env).await)
-        .await
-        .unwrap();
+    env.expire_all_join_tickets().await;
     assert_message(
         &join(&env, &dave, "dave").await,
         401,

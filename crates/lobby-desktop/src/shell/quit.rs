@@ -54,9 +54,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// The synchronous part of both quit paths: write `state.json` now, stop new work, cancel what
-    /// runs and hand back the shutdowns to await (the current session's, those of sessions left
-    /// earlier that are still closing, then the keychain calls in line).
+    /// The synchronous part of both quit paths: flush pending device state to `lobby.redb`, stop
+    /// new work, cancel what runs and hand back the shutdowns to await (the current session's,
+    /// those of sessions left earlier that are still closing, then the keychain calls in line).
     fn begin_quit(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
         self.quit = QuitState::Quitting;
         self.instance = None;

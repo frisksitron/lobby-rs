@@ -91,14 +91,6 @@ impl SessionEntity {
         self.session.as_ref().map(|_| &self.snapshot.state)
     }
 
-    /// What the next Session of this Lobby may start from: the state shown, unless this one ended
-    /// signed out or before it reached the Lobby.
-    pub fn kept_state(&self) -> Option<Arc<LobbyState>> {
-        let state = &self.snapshot.state;
-        let signed_out = self.signing_out || state.phase == lobby_client::Phase::NeedsAuth;
-        (self.session.is_some() && !signed_out && state.me.is_some()).then(|| state.clone())
-    }
-
     /// The one way a view acts on the Lobby. A refusal comes back as an Issue among the news of
     /// an update; what changed is in its snapshot. Returns the Intent's number for
     /// [`SessionEntity::taken`].

@@ -1,12 +1,13 @@
 use std::sync::{Arc, Mutex};
 
 use lobby_client::{
-    Client, Closed, EntryHandle, EntryIntent, EntryStep, EntryView, Fill, NamePath, Resend, Said,
+    Client, ClientStore, Closed, EntryHandle, EntryIntent, EntryStep, EntryView, Fill, NamePath,
+    Resend, Said,
 };
 use tokio::runtime::Handle;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::{PersistedStore, lock};
+use crate::lock;
 
 #[uniffi::export(with_foreign)]
 pub trait EntryListener: Send + Sync {
@@ -83,7 +84,7 @@ pub struct MobileEntry {
 pub(crate) fn start(
     rt: &Handle,
     client: &Client,
-    persisted: Arc<PersistedStore>,
+    store: ClientStore,
     listener: Arc<dyn EntryListener>,
 ) -> Arc<MobileEntry> {
     let (handle, mut updates) = client.entry(None);
@@ -97,10 +98,7 @@ pub(crate) fn start(
             if matches!(raw.step, EntryStep::SignedIn)
                 && let (Some(origin), Some(info)) = (raw.origin.as_ref(), raw.info.as_ref())
             {
-                let _ = persisted.update(|state| {
-                    state.upsert(origin, info);
-                    state.last_active = Some(origin.clone());
-                });
+                let _ = store.upsert_and_activate_lobby(origin, info);
             }
             let view = project(&raw);
             *lock(&latest_bg) = view.clone();

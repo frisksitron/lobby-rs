@@ -222,7 +222,7 @@ async fn a_member_who_leaves_ends_every_session_is_gone_for_the_others_and_keeps
     let (mut bob_ws, _) = identify(&env.ws_url(), &bob).await;
     let (mut carol_ws, _) = identify(&env.ws_url(), &access(&sign_in(&env, "carol").await)).await;
     send_and_confirm(&mut bob_ws, "bob was here").await;
-    next_of(&mut carol_ws, "MESSAGE_CREATE").await;
+    next_chat_event(&mut carol_ws, "created").await;
 
     let res = leave(&env, &bob).await;
     assert_eq!(res.status, 204, "{}", res.body);

@@ -55,9 +55,9 @@ use gpui_kit::{
     div,
 };
 use lobby_client::{
-    Client, ClientTask, DeviceSetup, EntryIntent, EntryStep, EntryView, Intent, Issue, Loaded,
+    Client, ClientStore, ClientTask, DeviceSetup, EntryIntent, EntryStep, EntryView, Intent, Issue,
     LobbyOrigin, Paths, PersistError, Persisted, SessionHandle, SignedOutWhy, SoundPlayer,
-    StateFile, UI_SCALE_DEFAULT, UiEffect, Updates, copy, step_ui_scale,
+    UI_SCALE_DEFAULT, UiEffect, Updates, copy, step_ui_scale,
 };
 use lobby_protocol::LobbyInfo;
 use tracing::{info, warn};
@@ -169,8 +169,9 @@ pub struct ShellDeps {
     pub client: Client,
     pub paths: Paths,
     pub devices: VoiceDevices,
-    pub state_file: StateFile,
-    pub loaded: Loaded,
+    pub store: ClientStore,
+    pub persisted: Persisted,
+    pub store_problem: Option<PersistError>,
     pub signed_in: HashSet<LobbyOrigin>,
     pub window: WindowSetup,
     /// The OS window's hide and show: [`host::os_window_host`] in the app.
@@ -332,8 +333,8 @@ impl Shell {
         cx: &mut App,
     ) -> gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)> {
         gpui_kit::base::Root::register_plugin(cx, |_, cx| commands::CommandKeys::new(cx));
-        appearance::apply(&deps.loaded.state.settings, cx);
-        voice_shared::follow_settings(&deps.loaded.state.settings, cx);
+        appearance::apply(&deps.persisted.settings, cx);
+        voice_shared::follow_settings(&deps.persisted.settings, cx);
         let options = Self::window_options(&deps.window, None, cx);
         Self::open_window(options, cx, move |window, cx| {
             let shell = cx.new(|cx| Shell::new(deps, exit, window, cx));
@@ -459,8 +460,9 @@ impl Shell {
             client,
             paths,
             devices,
-            state_file,
-            loaded: Loaded { state, problem },
+            store,
+            persisted: state,
+            store_problem: problem,
             signed_in,
             window: setup,
             window_host,
@@ -493,7 +495,7 @@ impl Shell {
             _ => None,
         };
         let started = started.or_else(|| StartedSession::restore(&client, &state, &signed_in));
-        let lobbies = cx.new(|_| Lobbies::new(state_file, state).with_startup(signed_in, kept));
+        let lobbies = cx.new(|_| Lobbies::new(store, state).with_startup(signed_in, kept));
         let icons = cx.new(|_| LobbyIcons::new(client.clone(), paths.clone()));
         let subscriptions = vec![
             cx.observe(&icons, |_, _, cx| cx.notify()),
@@ -1088,8 +1090,13 @@ impl Shell {
                     };
                     let (origin, info) = (lobby.origin.clone(), lobby.info.clone());
                     info!(lobby = %origin, ?why, "session needs a new Sign In");
-                    self.lobbies
-                        .update(cx, |l, cx| l.set_signed_in(&origin, false, cx));
+                    self.lobbies.update(cx, |l, cx| {
+                        l.set_signed_in(&origin, false, cx);
+                        if matches!(why, SignedOutWhy::Revoked | SignedOutWhy::Removed) {
+                            l.set_unsent(&origin, "", cx);
+                            l.forget_seen(&origin, cx);
+                        }
+                    });
                     let notice = Feedback::Info(
                         match why {
                             SignedOutWhy::Revoked => copy::SIGNED_OUT_HERE,
@@ -1166,9 +1173,8 @@ impl Shell {
         self.issues
             .update(cx, |c, cx| c.clear_lobby(&left.origin, cx));
         let images = left.view.read(cx).images.clone();
-        let state = left.session.read(cx).kept_state();
         self.kept
-            .keep(left.origin.clone(), kept::KeptLobby { state, images });
+            .keep(left.origin.clone(), kept::KeptLobby { images });
         let shutdown = left.session.update(cx, |s, cx| {
             s.dispatch(Intent::LeaveVoice, cx);
             s.shutdown(cx)

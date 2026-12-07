@@ -74,12 +74,6 @@ pub enum WriteError {
     Db(#[from] DbError),
 }
 
-impl From<sqlx::Error> for WriteError {
-    fn from(e: sqlx::Error) -> Self {
-        Self::Db(e.into())
-    }
-}
-
 impl From<Taken> for WriteError {
     fn from(t: Taken) -> Self {
         match t {

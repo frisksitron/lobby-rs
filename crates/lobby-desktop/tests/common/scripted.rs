@@ -10,13 +10,13 @@ use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{AppContext as _, TestAppContext};
 use lobby_client::{
-    Client, HttpPolicy, MemoryTokenStore, Persisted, TokenStore as _,
+    Client, HttpPolicy, MemoryTokenStore, TokenStore as _,
     testing::{FakeBehavior, FakeLobby, fast_reconnects, tokens_for_tests},
 };
 use lobby_desktop::automation;
 use lobby_protocol::Presence;
 
-use super::{Opened, open_shell_with_client, state_file, tokio_rt};
+use super::{Opened, open_shell_with_client, open_store, tokio_rt};
 
 pub struct Scripted {
     pub o: Opened,
@@ -42,13 +42,16 @@ pub fn in_lobby_with(cx: &mut TestAppContext, behavior: FakeBehavior) -> Scripte
     let lobby = rt.block_on(FakeLobby::start(behavior));
     let origin = lobby.origin();
     let dir = Rc::new(tempfile::tempdir().unwrap());
-    let mut saved = Persisted::default();
-    saved.upsert(
-        &origin,
-        &FakeLobby::lobby_info(lobby_protocol::PROTOCOL_VERSION),
-    );
-    saved.last_active = Some(origin.clone());
-    state_file(dir.path()).write(1, &saved).unwrap();
+    {
+        let client_store = open_store(dir.path()).store;
+        client_store
+            .upsert_lobby(
+                &origin,
+                &FakeLobby::lobby_info(lobby_protocol::PROTOCOL_VERSION),
+            )
+            .unwrap();
+        client_store.set_last_active(Some(&origin)).unwrap();
+    }
     let store = MemoryTokenStore::new();
     store.save(&origin, &tokens_for_tests("alice")).unwrap();
     let client = Client::new(

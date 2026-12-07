@@ -1846,7 +1846,6 @@ mod tests {
             nonce: format!("n{}", id.get()),
             created_at,
             edited_at: None,
-            rev: None,
             reply_to: None,
             reactions: Vec::new(),
         };

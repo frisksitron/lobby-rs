@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use image::Frame;
 use lobby_client::{
-    AccountOp, Intent, Paths, UiEffect, Variant,
+    AccountOp, ClientStore, Intent, LobbyOrigin, Paths, UiEffect, Variant,
     banner::{
         BANNER_HEIGHT, BANNER_MAX_ZOOM, BANNER_WIDTH, BannerFraming, BannerSource,
         clear_banner_source, load_banner_source, save_banner_source, stamp_banner_blob,
@@ -69,6 +69,7 @@ enum BannerSave {
 
 pub struct ProfileSettingsView {
     session: Entity<SessionEntity>,
+    store: ClientStore,
     paths: Paths,
     images: Option<Entity<MediaImages>>,
     name: Entity<InputState>,
@@ -97,6 +98,7 @@ pub struct ProfileSettingsView {
 impl ProfileSettingsView {
     pub fn new(
         session: Entity<SessionEntity>,
+        store: ClientStore,
         paths: Paths,
         images: Option<Entity<MediaImages>>,
         window: &mut Window,
@@ -145,6 +147,7 @@ impl ProfileSettingsView {
         .detach();
         let mut this = Self {
             session,
+            store,
             paths,
             images,
             name,
@@ -176,9 +179,10 @@ impl ProfileSettingsView {
         cx.notify();
     }
 
-    fn banner_dir(&self, cx: &App) -> Option<PathBuf> {
-        let origin = self.session.read(cx).origin()?;
-        Some(self.paths.banner_dir(origin))
+    fn banner_target(&self, cx: &App) -> Option<(LobbyOrigin, PathBuf)> {
+        let origin = self.session.read(cx).origin()?.clone();
+        let dir = self.paths.banner_dir(&origin);
+        Some((origin, dir))
     }
 
     fn on_session_change(&mut self, cx: &mut Context<Self>) {
@@ -194,9 +198,10 @@ impl ProfileSettingsView {
                         self.saved_framing = framing;
                         self.source_changed = false;
                     }
-                    if let Some(dir) = self.banner_dir(cx) {
+                    if let Some((origin, _)) = self.banner_target(cx) {
+                        let store = self.store.clone();
                         cx.background_executor()
-                            .spawn(async move { stamp_banner_blob(&dir, &blob) })
+                            .spawn(async move { stamp_banner_blob(&store, &origin, &blob) })
                             .detach();
                     }
                 }
@@ -230,16 +235,17 @@ impl ProfileSettingsView {
     }
 
     fn load_existing(&mut self, blob: BlobId, cx: &mut Context<Self>) {
-        let Some(dir) = self.banner_dir(cx) else {
+        let Some((origin, dir)) = self.banner_target(cx) else {
             return;
         };
+        let store = self.store.clone();
         let media = self.images.as_ref().map(|i| i.read(cx).media().clone());
         self.loading = Some(cx.spawn(async move |this, cx| {
             let local_blob = blob.clone();
             let local = cx
                 .background_executor()
                 .spawn(async move {
-                    load_banner_source(&dir, &local_blob).map(|(src, framing)| {
+                    load_banner_source(&store, &origin, &dir, &local_blob).map(|(src, framing)| {
                         let preview = src.render_bgra(framing);
                         (src, framing, preview)
                     })
@@ -436,7 +442,8 @@ impl ProfileSettingsView {
             return;
         };
         let framing = self.framing;
-        let dir = self.banner_dir(cx);
+        let target = self.banner_target(cx);
+        let store = self.store.clone();
         self.save_state = BannerSave::Encoding;
         self.zoom_armed = false;
         self.error = None;
@@ -446,8 +453,8 @@ impl ProfileSettingsView {
                 .background_executor()
                 .spawn(async move {
                     let bytes = source.encode_jpeg(framing)?;
-                    if let Some(dir) = dir {
-                        let _ = save_banner_source(&dir, &source, framing, None);
+                    if let Some((origin, dir)) = target {
+                        let _ = save_banner_source(&store, &origin, &dir, &source, framing, None);
                     }
                     Ok::<_, lobby_client::banner::BannerError>(bytes)
                 })
@@ -506,9 +513,10 @@ impl ProfileSettingsView {
         self.zoom_armed = false;
         self.error = None;
         self.clear_preview(cx);
-        if let Some(dir) = self.banner_dir(cx) {
+        if let Some((origin, dir)) = self.banner_target(cx) {
+            let store = self.store.clone();
             cx.background_executor()
-                .spawn(async move { clear_banner_source(&dir) })
+                .spawn(async move { clear_banner_source(&store, &origin, &dir) })
                 .detach();
         }
         if has_server {

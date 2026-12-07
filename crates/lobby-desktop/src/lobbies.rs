@@ -1,7 +1,10 @@
-//! `Lobbies`: the Lobbies on this device as an entity. It holds what `state.json` says, bumps a
-//! generation on every real change and writes the file [`SAVE_DEBOUNCE`] after the last change of
-//! a burst, off the UI thread. The Quit flow writes whatever is still due ([`Lobbies::flush_now`]).
-//! A failed write is an Issue for the Shell to show.
+//! `Lobbies`: the Lobbies on this device as an entity backed by `lobby.redb`.
+//!
+//! Mutations update in-memory [`Persisted`] immediately and flush to [`ClientStore`] on the
+//! background executor with a monotonic generation guard so the UI thread never blocks on an fsync
+//! and an older background write can never overwrite a Quit flush or Sign Out clear. Rapid inputs
+//! (`seen`, `settings` sliders, `window`, `node_sizes`, `unsent`) coalesce over [`SAVE_DEBOUNCE`],
+//! and the Quit flow flushes synchronously ([`Lobbies::flush_now`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -11,7 +14,8 @@ use std::{
 
 use gpui_kit::{Context, EventEmitter, Hsla, SharedString, Task};
 use lobby_client::{
-    Issue, Lobby, LobbyOrigin, PersistError, Persisted, SavedWindow, Settings, StateFile, Upserted,
+    ClientStore, Issue, Lobby, LobbyOrigin, PersistError, Persisted, SavedWindow, Settings,
+    Upserted,
 };
 use lobby_protocol::{LobbyInfo, MessageId};
 use tracing::{info, warn};
@@ -20,7 +24,7 @@ use crate::components::{
     SwitcherCurrent, SwitcherEntry, mark_color, mark_slots, shown_address, slot_color,
 };
 
-pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LobbiesEvent {
@@ -29,9 +33,11 @@ pub enum LobbiesEvent {
 }
 
 pub struct Lobbies {
-    file: StateFile,
+    store: ClientStore,
     state: Persisted,
+    dirty: bool,
     generation: u64,
+    pending_cache_clears: BTreeSet<LobbyOrigin>,
     save_timer: Option<Task<()>>,
     saving: Option<Task<()>>,
     /// Never written: the token store is the truth; this only lets the switcher say which Lobbies
@@ -43,11 +49,13 @@ pub struct Lobbies {
 impl EventEmitter<LobbiesEvent> for Lobbies {}
 
 impl Lobbies {
-    pub fn new(file: StateFile, state: Persisted) -> Self {
+    pub fn new(store: ClientStore, state: Persisted) -> Self {
         Self {
-            file,
+            store,
             state,
+            dirty: false,
             generation: 0,
+            pending_cache_clears: BTreeSet::new(),
             save_timer: None,
             saving: None,
             signed_in: HashSet::new(),
@@ -59,6 +67,10 @@ impl Lobbies {
         self.signed_in = signed_in;
         self.kept_file = kept;
         self
+    }
+
+    pub fn store(&self) -> &ClientStore {
+        &self.store
     }
 
     pub fn kept_file(&self) -> Option<&PathBuf> {
@@ -148,6 +160,11 @@ impl Lobbies {
         self.state.lobby(origin)
     }
 
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.generation = self.store.next_device_gen();
+    }
+
     pub fn upsert(
         &mut self,
         origin: &LobbyOrigin,
@@ -159,29 +176,39 @@ impl Lobbies {
             Upserted::Same => {}
             Upserted::Reset => {
                 info!(lobby = %origin, instance = %info.instance_id.as_str(), "the Lobby was reset");
-                self.changed(cx);
+                self.pending_cache_clears.insert(origin.clone());
+                self.mark_dirty();
+                cx.notify();
+                self.save_now(cx);
             }
             Upserted::Added | Upserted::Updated => {
                 info!(lobby = %origin, name = %info.name, ?upserted, "lobby saved");
-                self.changed(cx);
+                self.mark_dirty();
+                cx.notify();
+                self.save_now(cx);
             }
         }
         upserted
     }
 
-    /// A Lobby the Member left: gone from the switcher and from `state.json`, never restored.
+    /// A Lobby the Member left: gone from the switcher and from `lobby.redb`, never restored.
     pub fn remove(&mut self, origin: &LobbyOrigin, cx: &mut Context<Self>) {
         self.signed_in.remove(origin);
         if self.state.remove(origin) {
             info!(lobby = %origin, "lobby removed");
-            self.changed(cx);
+            self.pending_cache_clears.insert(origin.clone());
+            self.mark_dirty();
+            cx.notify();
+            self.save_now(cx);
         }
     }
 
     pub fn set_last_active(&mut self, origin: &LobbyOrigin, cx: &mut Context<Self>) {
         if self.state.last_active.as_ref() != Some(origin) {
             self.state.last_active = Some(origin.clone());
-            self.changed(cx);
+            self.mark_dirty();
+            cx.notify();
+            self.save_now(cx);
         }
     }
 
@@ -202,6 +229,7 @@ impl Lobbies {
             true
         };
         if changed {
+            self.mark_dirty();
             // No view draws the unsent map: only the composer reads it on open.
             self.save_soon(cx);
         }
@@ -216,6 +244,7 @@ impl Lobbies {
     pub fn set_seen(&mut self, origin: &LobbyOrigin, newest: MessageId, cx: &mut Context<Self>) {
         if self.seen(origin).is_none_or(|seen| seen < newest) {
             self.state.seen.insert(origin.clone(), newest);
+            self.mark_dirty();
             // No view draws `seen`: only the feed reads it when opening a Lobby.
             self.save_soon(cx);
         }
@@ -224,6 +253,7 @@ impl Lobbies {
     /// What one Member saw is not what the next person to sign in on this device saw.
     pub fn forget_seen(&mut self, origin: &LobbyOrigin, cx: &mut Context<Self>) {
         if self.state.seen.remove(origin).is_some() {
+            self.mark_dirty();
             self.save_soon(cx);
         }
     }
@@ -248,7 +278,9 @@ impl Lobbies {
             Some(size) => self.state.node_sizes.insert(id.to_owned(), size),
             None => self.state.node_sizes.remove(id),
         };
-        self.changed(cx);
+        self.mark_dirty();
+        cx.notify();
+        self.save_soon(cx);
     }
 
     /// The layout nodes the person put away, by node id.
@@ -263,7 +295,9 @@ impl Lobbies {
             self.state.nodes_away.remove(id)
         };
         if changed {
-            self.changed(cx);
+            self.mark_dirty();
+            cx.notify();
+            self.save_now(cx);
         }
     }
 
@@ -271,36 +305,33 @@ impl Lobbies {
         &self.state.settings
     }
 
-    /// The one way a setting changes: what the Shell shows follows the event, the file follows
-    /// the debounce.
+    /// The one way a setting changes: what the Shell shows follows the event, and `lobby.redb`
+    /// commits on the background executor after [`SAVE_DEBOUNCE`] (coalescing slider drags).
     pub fn update_settings(&mut self, edit: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let mut settings = self.state.settings.clone();
         edit(&mut settings);
         settings.normalize();
         if settings != self.state.settings {
             self.state.settings = settings;
-            self.changed(cx);
+            self.mark_dirty();
+            cx.notify();
             cx.emit(LobbiesEvent::SettingsChanged);
+            self.save_soon(cx);
         }
     }
 
     pub fn set_window(&mut self, window: SavedWindow, cx: &mut Context<Self>) {
         if self.state.window.as_ref() != Some(&window) {
             self.state.window = Some(window);
+            self.mark_dirty();
             // No view shows where the window is, so a move redraws nothing.
             self.save_soon(cx);
         }
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        self.save_soon(cx);
-    }
-
-    /// The write waits for [`SAVE_DEBOUNCE`] without a change, so a window dragged across the
-    /// screen is written once, where it stops. A new timer drops the one before it.
+    /// Waits for [`SAVE_DEBOUNCE`] without another change, so a window/sidebar/slider drag or a
+    /// burst of arriving Messages writes once on the background executor.
     fn save_soon(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
         let timer = cx.background_executor().timer(SAVE_DEBOUNCE);
         self.save_timer = Some(cx.spawn(async move |this, cx| {
             timer.await;
@@ -308,27 +339,56 @@ impl Lobbies {
         }));
     }
 
-    /// Runs on the background executor (a file and an fsync). A newer write, or the Quit flow's,
-    /// supersedes it.
+    /// Durably persists the latest snapshot on the background executor. If another write is
+    /// already in flight, waits for it to finish and then writes the newer snapshot.
     fn save_now(&mut self, cx: &mut Context<Self>) {
         self.save_timer = None;
-        let (file, generation, state) = (self.file.clone(), self.generation, self.state.clone());
-        let write = cx
-            .background_executor()
-            .spawn(async move { file.write(generation, &state) });
+        if !self.dirty || self.saving.is_some() {
+            return;
+        }
+        let generation = self.generation;
+        let snapshot = self.state.clone();
+        let clears: Vec<LobbyOrigin> = std::mem::take(&mut self.pending_cache_clears)
+            .into_iter()
+            .collect();
+        self.dirty = false;
+        let store = self.store.clone();
+        let write = cx.background_executor().spawn(async move {
+            let res = store.save_persisted(generation, &snapshot, &clears);
+            (res, clears)
+        });
         self.saving = Some(cx.spawn(async move |this, cx| {
-            if let Err(e) = write.await {
-                warn!(error = %e, "cannot save the Lobbies");
-                let _ = this.update(cx, |_, cx| cx.emit(LobbiesEvent::SaveFailed(e.issue())));
-            }
+            let (res, clears) = write.await;
+            let _ = this.update(cx, |lobbies, cx| {
+                lobbies.saving = None;
+                if let Err(e) = res {
+                    warn!(error = %e, "cannot save the Lobbies");
+                    lobbies.dirty = true;
+                    lobbies.pending_cache_clears.extend(clears);
+                    cx.emit(LobbiesEvent::SaveFailed(e.issue()));
+                } else if lobbies.dirty && lobbies.save_timer.is_none() {
+                    lobbies.save_now(cx);
+                }
+            });
         }));
     }
 
+    /// Synchronous durable flush for the Quit flow. Stamps a fresh generation so any background
+    /// write still in flight is discarded by [`ClientStore::save_persisted`], and promotes any
+    /// non-durable cache writes via [`ClientStore::sync_durable`].
     pub fn flush_now(&mut self) -> Result<(), PersistError> {
         self.save_timer = None;
-        if self.generation == 0 {
-            return Ok(());
+        if self.dirty || self.saving.is_some() {
+            let generation = self.store.next_device_gen();
+            self.generation = generation;
+            let clears: Vec<LobbyOrigin> = self.pending_cache_clears.iter().cloned().collect();
+            self.store
+                .save_persisted(generation, &self.state, &clears)?;
+            self.dirty = false;
+            self.pending_cache_clears.clear();
+        } else {
+            self.store.sync_durable()?;
         }
-        self.file.write(self.generation, &self.state).map(|_| ())
+        Ok(())
     }
 }

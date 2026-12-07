@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && useradd --system --uid 10001 --gid lobby --home-dir /data --shell /usr/sbin/nologin lobby \
  && install -d -o lobby -g lobby /data /etc/lobby
 COPY --from=build /usr/local/bin/lobby-server /usr/local/bin/lobby-server
-ENV LOBBY_LOG_FORMAT=json LOBBY_DATABASE__PATH=/data/lobby.db LOBBY_STORAGE__BLOB_ROOT=/data/blobs
+ENV LOBBY_LOG_FORMAT=json LOBBY_DATABASE__PATH=/data/lobby.redb LOBBY_STORAGE__BLOB_ROOT=/data/blobs
 WORKDIR /etc/lobby
 USER lobby
 VOLUME /data

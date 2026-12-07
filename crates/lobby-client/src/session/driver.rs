@@ -396,7 +396,7 @@ impl Driver {
     fn publish(&mut self, fx: &mut UiEffects) {
         if *self.published != self.session.state {
             self.published = Arc::new(self.session.state.clone());
-            self.session.hold_history();
+            self.session.hold_sync();
         }
         let snapshot = Arc::new(self.session.snapshot(self.published.clone(), self.taken));
         // A Watch that ended in this round took its feed with it, so a feed goes out only

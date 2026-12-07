@@ -11,7 +11,7 @@ use std::{
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use lobby_protocol::{
-    ClientFrame, ErrorBody, ErrorCode, Hello, LobbyInfo, LobbyInstanceId, Message, MessageChanges,
+    ClientFrame, ErrorBody, ErrorCode, Hello, LobbyInfo, LobbyInstanceId, Message,
     PROTOCOL_VERSION, Presence, RawClientFrame, ServerMsg,
 };
 use tokio::{
@@ -76,12 +76,6 @@ pub struct FakeBehavior {
     pub history: Vec<Message>,
     /// When set, each history answer waits for a `notify_one` on it.
     pub history_gate: Option<Arc<tokio::sync::Notify>>,
-    /// What `GET /api/v1/messages/changes` answers, whatever its `after`.
-    pub changes: MessageChanges,
-    /// The first this many changes requests fail with a 500.
-    pub changes_failures: u64,
-    /// When set, each changes answer waits for a `notify_one` on it.
-    pub changes_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Default for FakeBehavior {
@@ -102,9 +96,6 @@ impl Default for FakeBehavior {
             me: "fake".into(),
             history: Vec::new(),
             history_gate: None,
-            changes: MessageChanges::default(),
-            changes_failures: 0,
-            changes_gate: None,
         }
     }
 }
@@ -151,7 +142,6 @@ struct Shared {
     tx: mpsc::UnboundedSender<Observed>,
     issued: AtomicU64,
     refusing: AtomicBool,
-    changes_asked: AtomicU64,
     live: Mutex<Vec<mpsc::UnboundedSender<Push>>>,
 }
 
@@ -170,7 +160,6 @@ impl FakeLobby {
             tx,
             issued: AtomicU64::new(0),
             refusing: AtomicBool::new(false),
-            changes_asked: AtomicU64::new(0),
             live: Mutex::new(Vec::new()),
         });
         let serving = shared.clone();
@@ -310,8 +299,6 @@ async fn serve(stream: TcpStream, shared: Arc<Shared>) {
         let _ = serve_lobby_info(stream, &shared).await;
     } else if line.starts_with("POST /api/v1/auth/refresh ") {
         let _ = serve_refresh(stream, &shared).await;
-    } else if line.starts_with("GET /api/v1/messages/changes") {
-        let _ = serve_changes(stream, &shared).await;
     } else if line.starts_with("GET /api/v1/messages") {
         let _ = serve_messages(stream, &shared).await;
     } else if line.starts_with("POST /api/v1/uploads") {
@@ -370,11 +357,15 @@ async fn serve_ws(stream: TcpStream, shared: &Shared) {
             .collect();
         let mut ready = frames::ready(&behavior.me, &others);
         if let ServerMsg::Ready(r) = &mut ready {
-            r.last_message_seq = behavior.history.last().map_or(0, |m| m.id.get() as u64);
-            r.history = lobby_protocol::ReadyHistory::Latest(lobby_protocol::MessagePage {
-                messages: behavior.history.clone(),
-                has_more: false,
-            });
+            let cursor = behavior.history.last().map_or(0, |m| m.id.get() as u64);
+            r.cursor = cursor;
+            r.sync = lobby_protocol::ReadySync::Snapshot {
+                page: lobby_protocol::MessagePage {
+                    messages: behavior.history.clone(),
+                    has_more: false,
+                    cursor,
+                },
+            };
         }
         if ws.send(WsMessage::text(ready.encode())).await.is_err() {
             return;
@@ -488,24 +479,15 @@ async fn serve_messages(mut stream: TcpStream, shared: &Shared) -> io::Result<()
         gate.notified().await;
     }
     let page = lobby_protocol::MessagePage {
+        cursor: shared
+            .behavior
+            .history
+            .last()
+            .map_or(0, |m| m.id.get() as u64),
         messages: shared.behavior.history.clone(),
         has_more: false,
     };
     let body = serde_json::to_vec(&page).expect("a page serializes");
-    respond(stream, 200, &body).await
-}
-
-async fn serve_changes(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
-    read_request(&mut stream).await?;
-    if let Some(gate) = &shared.behavior.changes_gate {
-        gate.notified().await;
-    }
-    let asked = shared.changes_asked.fetch_add(1, Ordering::SeqCst);
-    if asked < shared.behavior.changes_failures {
-        let body = envelope(ErrorCode::InternalError, "scripted changes failure");
-        return respond(stream, 500, &body).await;
-    }
-    let body = serde_json::to_vec(&shared.behavior.changes).expect("changes serialize");
     respond(stream, 200, &body).await
 }
 

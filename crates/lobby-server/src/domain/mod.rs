@@ -1,17 +1,11 @@
-//! Every durable write. One writer task owns the SQLite writer and runs the accepted writes one at
-//! a time, in the order they were accepted. Each checks and commits in one `BEGIN IMMEDIATE`
-//! transaction, then tells the live Lobby before the next write starts, so commit order is
-//! broadcast order and a READY sees a write whole or not at all.
+//! Every durable write. One dedicated writer thread owns write serialization on the `redb`
+//! database and runs accepted writes one at a time, in acceptance order. Each checks and commits
+//! in one `redb::WriteTransaction`, then notifies the live Lobby before the next write starts, so
+//! commit order is broadcast order and every READY sees a write whole or not at all.
 //!
 //! A write is accepted when it joins the queue. From then on it finishes even if the request that
 //! asked for it goes away; before that it has changed nothing. Shutdown stops admitting writes
-//! ([`Domain::stop_admitting`]); the writer task drains the queue, closes the connection, lets go
-//! of the database's lock and ends.
-//!
-//! No write is timed out in the queue: one that waited long has still been accepted, and a caller
-//! told it failed would see it land later. SQLite's busy timeout bounds each write, and HTTP keeps
-//! its request timeout. What bounds the queue is admission: a write asked for without a session is
-//! refused while [`FRONT_DOOR_WRITES`] are in flight.
+//! ([`Domain::stop_admitting`]); the writer thread drains the queue and drops its handle cleanly.
 
 mod account;
 mod admission;
@@ -25,8 +19,6 @@ mod sessions;
 
 use std::{panic::AssertUnwindSafe, sync::Arc};
 
-use futures_util::{FutureExt as _, future::BoxFuture};
-use sqlx::{Connection as _, SqliteConnection};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::task::TaskTracker;
 use tracing::{debug, error};
@@ -41,14 +33,12 @@ pub(crate) use self::{
     sessions::{Authenticated, Refreshed},
 };
 use crate::{
-    blobs::BlobStore, config::Config, db::DbLock, limits::CodeSends, lobby::Lobby, mail::Mailer,
+    blobs::BlobStore, config::Config, db::Db, limits::CodeSends, lobby::Lobby, mail::Mailer,
 };
 
-/// What a write works with: the one writer connection, and what it tells after the commit.
+/// What a write works with: the database handle and what it notifies after commit.
 pub(crate) struct Writer {
-    pub conn: SqliteConnection,
-    /// Let go only after `conn` closed, so no second server writes while this one still can.
-    pub lock: DbLock,
+    pub db: Db,
     pub lobby: Lobby,
     pub blobs: BlobStore,
     pub cfg: Arc<Config>,
@@ -57,12 +47,10 @@ pub(crate) struct Writer {
 }
 
 /// Accepted writes in flight, anyone's, past which a write asked for without a session (a Magic
-/// Code, a join, a Vouch check, a refresh) is refused with [`WriteError::Busy`]. A flood at
-/// the front door fills only this much of the queue, so a Member's write waits behind at most this
-/// many front door writes and is never refused for them.
+/// Code, a join, a Vouch check, a refresh) is refused with [`WriteError::Busy`].
 pub const FRONT_DOOR_WRITES: usize = 64;
 
-type Job = Box<dyn for<'w> FnOnce(&'w mut Writer) -> BoxFuture<'w, ()> + Send>;
+type Job = Box<dyn FnOnce(&mut Writer) + Send>;
 
 struct Queued {
     job: Job,
@@ -86,7 +74,23 @@ impl Domain {
     pub fn start(writer: Writer, tier: &TaskTracker) -> Domain {
         let (tx, rx) = mpsc::unbounded_channel();
         let tally = watch::Sender::new(0);
-        tier.spawn(run(writer, rx, tally.clone()));
+        let (done_tx, done_rx) = oneshot::channel();
+        let thread_tally = tally.clone();
+        let rt = tokio::runtime::Handle::current();
+        std::thread::Builder::new()
+            .name("lobby-db-writer".into())
+            .spawn(move || {
+                // `Mailer::send_code` and `BlobStore::discard` spawn follow-up tasks onto the
+                // runtime's TaskTracker after a commit.
+                let _enter = rt.enter();
+                run(writer, rx, thread_tally);
+                let _ = done_tx.send(());
+            })
+            .expect("spawn lobby-db-writer thread");
+        // Tracked on the writes tier so shutdown waits until the writer thread drains and exits.
+        tier.spawn(async move {
+            let _ = done_rx.await;
+        });
         Domain {
             queue: watch::Sender::new(Some(tx)),
             tally,
@@ -98,12 +102,10 @@ impl Domain {
         self.queue.send_replace(None);
     }
 
-    /// Queues `job`. A write that `door` names is counted in flight; one at the front door is
-    /// refused while [`FRONT_DOOR_WRITES`] are.
     fn admit(&self, job: Job, door: Option<Door>) -> Result<(), WriteError> {
         let queue = self.queue.borrow();
         let tx = queue.as_ref().ok_or(WriteError::Unavailable)?;
-        // Counted before the send: the writer task may finish the write before this returns.
+        // Counted before the send: the writer thread may finish the write before this returns.
         if let Some(door) = door {
             let room = self.tally.send_if_modified(|t| {
                 let room = door == Door::Inside || *t < FRONT_DOOR_WRITES;
@@ -128,7 +130,7 @@ impl Domain {
     async fn run<T, F>(&self, write: F) -> Result<T, WriteError>
     where
         T: Send + 'static,
-        F: for<'w> FnOnce(&'w mut Writer) -> BoxFuture<'w, Result<T, WriteError>> + Send + 'static,
+        F: FnOnce(&mut Writer) -> Result<T, WriteError> + Send + 'static,
     {
         self.run_from(Door::Inside, write).await
     }
@@ -137,7 +139,7 @@ impl Domain {
     async fn run_at_front_door<T, F>(&self, write: F) -> Result<T, WriteError>
     where
         T: Send + 'static,
-        F: for<'w> FnOnce(&'w mut Writer) -> BoxFuture<'w, Result<T, WriteError>> + Send + 'static,
+        F: FnOnce(&mut Writer) -> Result<T, WriteError> + Send + 'static,
     {
         self.run_from(Door::Front, write).await
     }
@@ -145,13 +147,11 @@ impl Domain {
     async fn run_from<T, F>(&self, door: Door, write: F) -> Result<T, WriteError>
     where
         T: Send + 'static,
-        F: for<'w> FnOnce(&'w mut Writer) -> BoxFuture<'w, Result<T, WriteError>> + Send + 'static,
+        F: FnOnce(&mut Writer) -> Result<T, WriteError> + Send + 'static,
     {
         let (tx, rx) = oneshot::channel();
         let job: Job = Box::new(move |w| {
-            Box::pin(async move {
-                let _ = tx.send(write(w).await);
-            })
+            let _ = tx.send(write(w));
         });
         self.admit(job, Some(door))?;
         // Dropped unanswered only if the write panicked.
@@ -159,52 +159,42 @@ impl Domain {
     }
 }
 
-async fn run(
+fn run(
     mut writer: Writer,
     mut queue: mpsc::UnboundedReceiver<Queued>,
     tally: watch::Sender<usize>,
 ) {
-    while let Some(Queued { job, counted }) = queue.recv().await {
+    while let Some(Queued { job, counted }) = queue.blocking_recv() {
         // A panic is a bug in that write: it answers nothing, and the next write still runs.
-        if AssertUnwindSafe(job(&mut writer))
-            .catch_unwind()
-            .await
-            .is_err()
-        {
+        if std::panic::catch_unwind(AssertUnwindSafe(|| job(&mut writer))).is_err() {
             error!("a write panicked");
         }
         if counted {
             tally.send_modify(|t| *t -= 1);
         }
     }
-    let Writer { conn, lock, .. } = writer;
-    if let Err(e) = conn.close().await {
-        error!(error = %e, "the writer did not close cleanly");
-    }
-    drop(lock);
+    drop(writer);
     debug!("writes drained");
 }
 
 /// Accepted writes wait behind this until it drops: a test orders a race instead of timing it.
 #[cfg(feature = "test-support")]
 pub struct HeldWrites {
-    _release: oneshot::Sender<()>,
+    _release: std::sync::mpsc::Sender<()>,
 }
 
 #[cfg(feature = "test-support")]
 impl Domain {
-    /// Returns once the writer task is held.
+    /// Returns once the writer thread is held.
     pub async fn hold(&self) -> HeldWrites {
         let (holding, held) = oneshot::channel();
-        let (release, released) = oneshot::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let job: Job = Box::new(move |_| {
-            Box::pin(async move {
-                let _ = holding.send(());
-                let _ = released.await;
-            })
+            let _ = holding.send(());
+            let _ = released.recv();
         });
         self.admit(job, None).expect("the server admits writes");
-        held.await.expect("the writer task runs");
+        held.await.expect("the writer thread runs");
         HeldWrites { _release: release }
     }
 

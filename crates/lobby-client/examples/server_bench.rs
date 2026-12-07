@@ -639,7 +639,10 @@ async fn chat_client_task(
             frame = stream.next() => match frame {
                 Some(Ok(WsMsg::Text(text))) => {
                     match ServerMsg::decode(&text) {
-                        Ok(ServerMsg::MessageCreate { message }) => {
+                        Ok(ServerMsg::ChatEvent(lobby_protocol::SequencedEvent {
+                            event: lobby_protocol::ChatEvent::Created { message },
+                            ..
+                        })) => {
                             if let Some((sent_us, _)) = decode_stamp(message.content.as_bytes())
                                 && counters.recording.load(Ordering::Relaxed)
                             {
@@ -713,7 +716,7 @@ async fn connect_and_identify(
         ClientMsg::Identify(lobby_protocol::Identify {
             token: AccessToken::new(token.to_owned()),
             presence: Presence::Online,
-            held: None,
+            sync: None,
         }),
     )
     .encode();

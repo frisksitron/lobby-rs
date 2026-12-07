@@ -188,8 +188,10 @@ mod tests {
     }
 
     fn message(content: &str, attachments: usize) -> Message {
-        let ServerMsg::MessageCreate { mut message } = frames::message(1, "bob", content, "n")
-        else {
+        let ServerMsg::ChatEvent(ev) = frames::message(1, "bob", content, "n") else {
+            unreachable!()
+        };
+        let lobby_protocol::ChatEvent::Created { mut message } = ev.event else {
             unreachable!()
         };
         message.attachments = (0..attachments)
@@ -201,7 +203,7 @@ mod tests {
                 preview: None,
             })
             .collect();
-        message
+        *message
     }
 
     #[test]

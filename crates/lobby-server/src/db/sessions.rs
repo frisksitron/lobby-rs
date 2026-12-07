@@ -1,47 +1,64 @@
 //! `sessions`: opaque token pairs stored as sha256 digests.
 
-use std::str::FromStr;
-
 use lobby_protocol::{UnixMs, UserId};
-use sqlx::{FromRow, SqliteConnection};
+use redb::{ReadableTable as _, WriteTransaction};
 
-use super::{Db, DbError};
+use super::{
+    Db, DbError, codec,
+    schema::{
+        META_NEXT_SESSION_ID, SESSIONS, SESSIONS_BY_ACCESS, SESSIONS_BY_PREV_REFRESH,
+        SESSIONS_BY_REFRESH, SESSIONS_BY_USER, SessionRow, USERS, bump_meta_u64,
+    },
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SessionId(pub i64);
+pub struct SessionId(pub u64);
 
 /// The digests and expiries of a freshly minted pair; the tokens themselves never reach the DB.
 #[derive(Debug, Clone, Copy)]
 pub struct NewPair<'a> {
-    pub access_hash: &'a [u8],
+    pub access_hash: &'a [u8; 32],
     pub access_expires_at: UnixMs,
-    pub refresh_hash: &'a [u8],
+    pub refresh_hash: &'a [u8; 32],
     pub refresh_expires_at: UnixMs,
 }
 
-fn user_id(raw: &str) -> Result<UserId, DbError> {
-    UserId::from_str(raw).map_err(|e| DbError::Corrupt(e.to_string()))
-}
-
-pub async fn create(
-    conn: &mut SqliteConnection,
+pub fn create(
+    tx: &WriteTransaction,
     user: &UserId,
     pair: &NewPair<'_>,
     now: UnixMs,
 ) -> Result<SessionId, DbError> {
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO sessions (user_id, access_hash, access_expires_at, refresh_hash,
-                               refresh_expires_at, created_at, last_seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) RETURNING id",
-    )
-    .bind(user.as_str())
-    .bind(pair.access_hash)
-    .bind(pair.access_expires_at.0)
-    .bind(pair.refresh_hash)
-    .bind(pair.refresh_expires_at.0)
-    .bind(now.0)
-    .fetch_one(conn)
-    .await?;
+    let id = bump_meta_u64(tx, META_NEXT_SESSION_ID)?;
+    let row = SessionRow {
+        id,
+        user_id: user.clone(),
+        access_hash: *pair.access_hash,
+        access_expires_at: pair.access_expires_at,
+        refresh_hash: *pair.refresh_hash,
+        refresh_expires_at: pair.refresh_expires_at,
+        prev_refresh_hash: None,
+        rotated_at: None,
+        current_used_at: None,
+        created_at: now,
+        last_seen_at: now,
+    };
+    {
+        let mut sessions = SESSIONS.open_write(tx)?;
+        SESSIONS.insert_in(&mut sessions, id, &row)?;
+    }
+    {
+        let mut by_access = tx.open_table(SESSIONS_BY_ACCESS)?;
+        by_access.insert(&row.access_hash, id)?;
+    }
+    {
+        let mut by_refresh = tx.open_table(SESSIONS_BY_REFRESH)?;
+        by_refresh.insert(&row.refresh_hash, id)?;
+    }
+    {
+        let mut by_user = tx.open_table(SESSIONS_BY_USER)?;
+        by_user.insert((user.as_str(), id), ())?;
+    }
     Ok(SessionId(id))
 }
 
@@ -54,49 +71,53 @@ pub struct AuthRow {
 }
 
 /// Looks a session up on a reader: every REST request and IDENTIFY.
-pub async fn by_access_hash(db: &Db, hash: &[u8]) -> Result<Option<AuthRow>, DbError> {
-    #[derive(FromRow)]
-    struct Row {
-        id: i64,
-        user_id: String,
-        access_expires_at: i64,
-        current_used_at: Option<i64>,
+pub fn by_access_hash(db: &Db, hash: &[u8; 32]) -> Result<Option<AuthRow>, DbError> {
+    let tx = db.read()?;
+    let by_access = tx.open_table(SESSIONS_BY_ACCESS)?;
+    let Some(id) = by_access.get(hash)?.map(|v| v.value()) else {
+        return Ok(None);
+    };
+    let Some(row) = SESSIONS.get_read(&tx, id)? else {
+        return Ok(None);
+    };
+    let Some(user) = USERS.get_read(&tx, row.user_id.as_str())? else {
+        return Ok(None);
+    };
+    if user.deactivated_at.is_some() {
+        return Ok(None);
     }
-    let row: Option<Row> = sqlx::query_as(
-        "SELECT s.id, s.user_id, s.access_expires_at, s.current_used_at
-         FROM sessions s JOIN users u ON u.id = s.user_id
-         WHERE s.access_hash = ?1 AND u.deactivated_at IS NULL",
-    )
-    .bind(hash)
-    .fetch_optional(db.readers())
-    .await?;
-    row.map(|r| {
-        Ok(AuthRow {
-            session: SessionId(r.id),
-            user: user_id(&r.user_id)?,
-            access_expires_at: UnixMs(r.access_expires_at),
-            used: r.current_used_at.is_some(),
-        })
-    })
-    .transpose()
+    Ok(Some(AuthRow {
+        session: SessionId(row.id),
+        user: row.user_id,
+        access_expires_at: row.access_expires_at,
+        used: row.current_used_at.is_some(),
+    }))
 }
 
 /// The first use of the current pair (at most once per rotation). From then on, presenting the
 /// previous refresh token counts as reuse. The pair is named by its access token: a request that
 /// was looked up before a rotation must not mark the pair that replaced its own.
-pub async fn mark_used(
-    conn: &mut SqliteConnection,
-    access_hash: &[u8],
+pub fn mark_used(
+    tx: &WriteTransaction,
+    access_hash: &[u8; 32],
     now: UnixMs,
 ) -> Result<(), DbError> {
-    sqlx::query(
-        "UPDATE sessions SET current_used_at = ?2, last_seen_at = ?2
-         WHERE access_hash = ?1 AND current_used_at IS NULL",
-    )
-    .bind(access_hash)
-    .bind(now.0)
-    .execute(conn)
-    .await?;
+    let id = {
+        let by_access = tx.open_table(SESSIONS_BY_ACCESS)?;
+        by_access.get(access_hash)?.map(|v| v.value())
+    };
+    let Some(id) = id else {
+        return Ok(());
+    };
+    let mut sessions = SESSIONS.open_write(tx)?;
+    let Some(mut row) = SESSIONS.get_in(&sessions, id)? else {
+        return Ok(());
+    };
+    if row.current_used_at.is_none() {
+        row.current_used_at = Some(now);
+        row.last_seen_at = now;
+        SESSIONS.insert_in(&mut sessions, id, &row)?;
+    }
     Ok(())
 }
 
@@ -122,123 +143,165 @@ pub enum Refreshed {
     Unknown,
 }
 
-/// In one `BEGIN IMMEDIATE` transaction. On `Rotated` and `Reissued` the session now holds `pair`.
-pub async fn refresh(
-    writer: &mut SqliteConnection,
-    presented: &[u8],
+/// Rotates or reissues a session inside one write transaction.
+pub fn refresh(
+    tx: &WriteTransaction,
+    presented: &[u8; 32],
     pair: &NewPair<'_>,
     now: UnixMs,
 ) -> Result<Refreshed, DbError> {
-    #[derive(FromRow)]
-    struct Row {
-        id: i64,
-        user_id: String,
-        refresh_expires_at: i64,
-        current_used_at: Option<i64>,
-    }
-    let mut tx = super::begin_immediate(writer).await?;
-    let current: Option<Row> = sqlx::query_as(
-        "SELECT id, user_id, refresh_expires_at, current_used_at FROM sessions
-         WHERE refresh_hash = ?1",
-    )
-    .bind(presented)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some(row) = current {
-        if row.refresh_expires_at <= now.0 {
-            delete_one(&mut tx, SessionId(row.id)).await?;
-            tx.commit().await?;
+    let current_id = {
+        let by_refresh = tx.open_table(SESSIONS_BY_REFRESH)?;
+        by_refresh.get(presented)?.map(|v| v.value())
+    };
+    if let Some(id) = current_id {
+        let Some(mut row) = ({
+            let sessions = SESSIONS.open_write(tx)?;
+            SESSIONS.get_in(&sessions, id)?
+        }) else {
+            return Ok(Refreshed::Unknown);
+        };
+        if row.refresh_expires_at <= now {
+            delete_one(tx, SessionId(id))?;
             return Ok(Refreshed::Expired);
         }
-        sqlx::query(
-            "UPDATE sessions SET prev_refresh_hash = ?2, rotated_at = ?3,
-                    access_hash = ?4, access_expires_at = ?5,
-                    refresh_hash = ?6, refresh_expires_at = ?7,
-                    current_used_at = NULL, last_seen_at = ?3
-             WHERE id = ?1",
-        )
-        .bind(row.id)
-        .bind(presented)
-        .bind(now.0)
-        .bind(pair.access_hash)
-        .bind(pair.access_expires_at.0)
-        .bind(pair.refresh_hash)
-        .bind(pair.refresh_expires_at.0)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
+        {
+            let mut by_prev = tx.open_table(SESSIONS_BY_PREV_REFRESH)?;
+            if let Some(old_prev) = &row.prev_refresh_hash {
+                by_prev.remove(old_prev)?;
+            }
+            by_prev.insert(presented, id)?;
+        }
+        row.prev_refresh_hash = Some(*presented);
+        row.rotated_at = Some(now);
+        let user = row.user_id.clone();
+        replace_session_pair(tx, id, &mut row, pair, now)?;
         return Ok(Refreshed::Rotated {
-            session: SessionId(row.id),
-            user: user_id(&row.user_id)?,
+            session: SessionId(id),
+            user,
         });
     }
-    let previous: Option<Row> = sqlx::query_as(
-        "SELECT id, user_id, refresh_expires_at, current_used_at FROM sessions
-         WHERE prev_refresh_hash = ?1",
-    )
-    .bind(presented)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(row) = previous else {
-        tx.rollback().await?;
+
+    let prev_id = {
+        let by_prev = tx.open_table(SESSIONS_BY_PREV_REFRESH)?;
+        by_prev.get(presented)?.map(|v| v.value())
+    };
+    let Some(id) = prev_id else {
         return Ok(Refreshed::Unknown);
     };
-    let session = SessionId(row.id);
-    let user = user_id(&row.user_id)?;
-    if row.refresh_expires_at <= now.0 {
-        delete_one(&mut tx, SessionId(row.id)).await?;
-        tx.commit().await?;
+    let Some(mut row) = ({
+        let sessions = SESSIONS.open_write(tx)?;
+        SESSIONS.get_in(&sessions, id)?
+    }) else {
+        return Ok(Refreshed::Unknown);
+    };
+    let session = SessionId(id);
+    let user = row.user_id.clone();
+    if row.refresh_expires_at <= now {
+        delete_one(tx, session)?;
         return Ok(Refreshed::Expired);
     }
     if row.current_used_at.is_some() {
-        delete_one(&mut tx, SessionId(row.id)).await?;
-        tx.commit().await?;
+        delete_one(tx, session)?;
         return Ok(Refreshed::ReuseDetected { session, user });
     }
     // No time bound: nobody holds a used successor, so this is no weaker than not having rotated.
     // `prev_refresh_hash` and `rotated_at` stay as they are.
-    sqlx::query(
-        "UPDATE sessions SET access_hash = ?2, access_expires_at = ?3,
-                refresh_hash = ?4, refresh_expires_at = ?5,
-                current_used_at = NULL, last_seen_at = ?6
-         WHERE id = ?1",
-    )
-    .bind(row.id)
-    .bind(pair.access_hash)
-    .bind(pair.access_expires_at.0)
-    .bind(pair.refresh_hash)
-    .bind(pair.refresh_expires_at.0)
-    .bind(now.0)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    replace_session_pair(tx, id, &mut row, pair, now)?;
     Ok(Refreshed::Reissued { session, user })
 }
 
-pub async fn delete_one(conn: &mut SqliteConnection, session: SessionId) -> Result<(), DbError> {
-    sqlx::query("DELETE FROM sessions WHERE id = ?1")
-        .bind(session.0)
-        .execute(conn)
-        .await?;
+fn replace_session_pair(
+    tx: &WriteTransaction,
+    id: u64,
+    row: &mut SessionRow,
+    pair: &NewPair<'_>,
+    now: UnixMs,
+) -> Result<(), DbError> {
+    {
+        let mut by_access = tx.open_table(SESSIONS_BY_ACCESS)?;
+        by_access.remove(&row.access_hash)?;
+        by_access.insert(pair.access_hash, id)?;
+    }
+    {
+        let mut by_refresh = tx.open_table(SESSIONS_BY_REFRESH)?;
+        by_refresh.remove(&row.refresh_hash)?;
+        by_refresh.insert(pair.refresh_hash, id)?;
+    }
+    row.access_hash = *pair.access_hash;
+    row.access_expires_at = pair.access_expires_at;
+    row.refresh_hash = *pair.refresh_hash;
+    row.refresh_expires_at = pair.refresh_expires_at;
+    row.current_used_at = None;
+    row.last_seen_at = now;
+    let mut sessions = SESSIONS.open_write(tx)?;
+    SESSIONS.insert_in(&mut sessions, id, row)
+}
+
+pub fn delete_one(tx: &WriteTransaction, session: SessionId) -> Result<(), DbError> {
+    let row = {
+        let mut sessions = SESSIONS.open_write(tx)?;
+        SESSIONS.remove_in(&mut sessions, session.0)?
+    };
+    let Some(row) = row else {
+        return Ok(());
+    };
+    {
+        let mut by_access = tx.open_table(SESSIONS_BY_ACCESS)?;
+        by_access.remove(&row.access_hash)?;
+    }
+    {
+        let mut by_refresh = tx.open_table(SESSIONS_BY_REFRESH)?;
+        by_refresh.remove(&row.refresh_hash)?;
+    }
+    if let Some(prev) = &row.prev_refresh_hash {
+        let mut by_prev = tx.open_table(SESSIONS_BY_PREV_REFRESH)?;
+        by_prev.remove(prev)?;
+    }
+    {
+        let mut by_user = tx.open_table(SESSIONS_BY_USER)?;
+        by_user.remove((row.user_id.as_str(), session.0))?;
+    }
     Ok(())
 }
 
-pub async fn delete_all(conn: &mut SqliteConnection, user: &UserId) -> Result<u64, DbError> {
-    Ok(sqlx::query("DELETE FROM sessions WHERE user_id = ?1")
-        .bind(user.as_str())
-        .execute(conn)
-        .await?
-        .rows_affected())
+pub fn delete_all(tx: &WriteTransaction, user: &UserId) -> Result<u64, DbError> {
+    let ids: Vec<u64> = {
+        let by_user = tx.open_table(SESSIONS_BY_USER)?;
+        let mut ids = Vec::new();
+        for entry in by_user.range((user.as_str(), 0)..=(user.as_str(), u64::MAX))? {
+            let (k, _) = entry?;
+            ids.push(k.value().1);
+        }
+        ids
+    };
+    let count = ids.len() as u64;
+    for id in ids {
+        delete_one(tx, SessionId(id))?;
+    }
+    Ok(count)
 }
 
-pub async fn delete_expired(conn: &mut SqliteConnection, now: UnixMs) -> Result<u64, DbError> {
-    Ok(sqlx::query(
-        "DELETE FROM sessions WHERE id IN
-           (SELECT id FROM sessions WHERE refresh_expires_at < ?1 LIMIT ?2)",
-    )
-    .bind(now.0)
-    .bind(super::admission::CLEANUP_BATCH)
-    .execute(conn)
-    .await?
-    .rows_affected())
+pub fn delete_expired(tx: &WriteTransaction, now: UnixMs) -> Result<u64, DbError> {
+    let limit = super::admission::CLEANUP_BATCH;
+    let expired: Vec<u64> = {
+        let sessions = SESSIONS.open_write(tx)?;
+        let mut ids = Vec::new();
+        for entry in sessions.iter()? {
+            let (k, v) = entry?;
+            let row: SessionRow = codec::decode(v.value())?;
+            if row.refresh_expires_at < now {
+                ids.push(k.value());
+                if ids.len() >= limit {
+                    break;
+                }
+            }
+        }
+        ids
+    };
+    let count = expired.len() as u64;
+    for id in expired {
+        delete_one(tx, SessionId(id))?;
+    }
+    Ok(count)
 }

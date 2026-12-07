@@ -37,7 +37,7 @@ async fn health_and_hello() {
             "magicCodeSends": 1000,
             "joinRequestsEnabled": true,
             "setUp": false,
-            "protocolVersion": 1,
+            "protocolVersion": 2,
             "serverVersion": env!("CARGO_PKG_VERSION"),
         })
     );
@@ -47,7 +47,7 @@ async fn health_and_hello() {
     assert_eq!(
         hello,
         json!({"t": "HELLO", "d": {
-            "protocolVersion": 1,
+            "protocolVersion": 2,
             "serverVersion": env!("CARGO_PKG_VERSION"),
             "heartbeatMs": 10_000,
             "identifyTimeoutMs": 10_000,

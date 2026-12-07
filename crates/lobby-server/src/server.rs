@@ -16,7 +16,7 @@ use crate::{
     blobs::BlobStore,
     config::Config,
     cpu::cpu_permits,
-    db::{self, Db, DbError, DbLock, DbOpenError, LockError},
+    db::{self, Db, DbError, DbOpenError},
     domain::{Domain, Writer},
     jobs,
     limits::{CodeSends, RouteLimits},
@@ -55,8 +55,6 @@ pub struct App {
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
     #[error("{0}")]
-    Locked(#[source] LockError),
-    #[error("{0}")]
     Db(#[source] DbOpenError),
     #[error("database: {0}")]
     Seed(#[source] DbError),
@@ -73,13 +71,11 @@ pub enum StartError {
 pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, StartError> {
     let cfg = Arc::new(cfg);
     let local_addr = sockets.tcp.local_addr().map_err(StartError::Bind)?;
-    // Held until the writer connection closed: one server per database.
-    let lock = DbLock::acquire(&cfg.database.path).map_err(StartError::Locked)?;
-    let (db, writer) = Db::open(&cfg.database.path).await.map_err(StartError::Db)?;
+    let db = Db::open(&cfg.database.path).map_err(StartError::Db)?;
     let tiers = Tiers::default();
     let blobs =
         BlobStore::new(&cfg.storage, tiers.services.tracker.clone()).map_err(StartError::Blobs)?;
-    let seed = load_seed(&cfg, &db).await.map_err(StartError::Seed)?;
+    let seed = load_seed(&cfg, &db).map_err(StartError::Seed)?;
     if seed.profiles.is_empty() {
         if let Ok(email) = lobby_protocol::Email::parse(&cfg.auth.bootstrap_email) {
             info!(
@@ -124,8 +120,7 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
     // After the last step that can fail, so a failed start leaves no writer task behind.
     let domain = Domain::start(
         Writer {
-            conn: writer,
-            lock,
+            db: db.clone(),
             lobby: lobby.clone(),
             blobs: blobs.clone(),
             cfg: cfg.clone(),
@@ -189,7 +184,6 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
         tiers,
         http,
         sfu,
-        db,
         app,
         #[cfg(feature = "test-support")]
         cleanup,
@@ -199,18 +193,18 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
     })
 }
 
-async fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
+fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
     let (set_up, owner, icon) = {
-        let mut conn = db.readers().acquire().await?;
+        let tx = db.read()?;
         (
-            db::users::any_user(&mut conn).await?,
-            db::settings::owner(&mut conn).await?,
-            db::settings::icon(&mut conn).await?,
+            db::users::any_user(&tx)?,
+            db::settings::owner(&tx)?,
+            db::settings::icon(&tx)?,
         )
     };
     Ok(Seed {
         info: LobbyInfo {
-            instance_id: db.instance_id().await?,
+            instance_id: db.instance_id()?,
             name: cfg.lobby.name.clone(),
             icon,
             upload_max_bytes: cfg.storage.upload_max_bytes,
@@ -221,11 +215,10 @@ async fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
             protocol_version: PROTOCOL_VERSION,
             server_version: env!("CARGO_PKG_VERSION").into(),
         },
-        profiles: db::users::active_profiles(db).await?,
-        access_requests: db::admission::pending(db).await?,
-        emotes: db::emotes::list(db).await?,
-        last_message_seq: db::messages::last_seq(db).await?,
-        last_change_rev: db::messages::last_rev(db).await?,
+        profiles: db::users::active_profiles(db)?,
+        access_requests: db::admission::pending(db)?,
+        emotes: db::emotes::list(db)?,
+        cursor: db::messages::current_cursor(db)?,
         send_every: cfg.ws.send_every,
     })
 }
@@ -237,7 +230,6 @@ pub struct RunningServer {
     tiers: Tiers,
     http: JoinHandle<io::Result<()>>,
     sfu: SfuThread,
-    db: Db,
     pub(crate) app: App,
     /// A copy of the cleanup job the services tier runs, for [`RunningServer::run_cleanup_at`].
     #[cfg(feature = "test-support")]
@@ -326,8 +318,7 @@ impl RunningServer {
             + self.tiers.conns.tier.tracker.len()
             + self.tiers.writes.len()
             + self.tiers.services.tracker.len();
-        // 5. Last: the readers.
-        self.db.close().await;
+        // 5. Last: drop all remaining DB references when RunningServer drops.
         r.elapsed = started.elapsed();
         self.shut_down = true;
         if r.is_clean() {

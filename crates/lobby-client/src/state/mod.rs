@@ -1,6 +1,10 @@
 //! `LobbyState`: the pure per-Lobby state, folded from server events. No IO
 //! and no clock; `Session` owns it and decides the effects.
 
+mod chat;
+#[cfg(test)]
+mod tests;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::{Deref, DerefMut},
@@ -9,14 +13,14 @@ use std::{
 };
 
 use lobby_protocol::{
-    AccessRequest, AccessRequestId, DrawingEpoch, Email, Emote, HeldHistory, LobbyInfo, Member,
-    Message, MessageChanges, MessageId, MessagePage, Presence, Reaction, ReadyHistory, ReplyRef,
-    ScreenShare, ServerMsg, SevenTvId, ShareId, UnixMs, UserId, Username, VoiceSessionId,
-    VoiceState,
+    AccessRequest, AccessRequestId, DrawingEpoch, Email, Emote, LobbyInfo, Member, Message,
+    MessageId, Presence, ReplyRef, ScreenShare, ServerMsg, SevenTvId, ShareId, UnixMs, UserId,
+    Username, VoiceSessionId, VoiceState,
 };
 
+pub use self::chat::ChatChanges;
 use crate::{
-    Phase,
+    LoadedLobbyCache, Phase,
     drafts::{DraftAttachment, Drafts, SendBlock},
     ink::InkBoard,
     media::{ScreenSource, VoiceStats},
@@ -251,15 +255,16 @@ pub struct LobbyState {
     pub members: Shared<BTreeMap<UserId, Member>>,
     /// Lobby-wide 7TV emotes, keyed by lowercase name.
     pub emotes: Shared<BTreeMap<String, Emote>>,
-    /// Keyed by id, so REST pages and live `MESSAGE_CREATE`s merge without races. Shared and
+    /// Keyed by id, so REST pages and live `CHAT_EVENT`s merge without races. Shared and
     /// `Arc`-valued, so adding a Message copies the map's pointers rather than every Message body.
     pub chat: Shared<BTreeMap<MessageId, Arc<Message>>>,
     /// How many times a loaded Message's author name or avatar was rewritten by a rename or a new
     /// avatar: a view that keeps rows built from `chat` sees it move.
     pub author_changes: u64,
-    /// How many times a loaded Message was edited or deleted, for the same views.
+    /// How many times a loaded Message was edited, reacted to, or deleted.
     pub chat_changes: u64,
-    pub changes: Changes,
+    /// Monotonic chat event cursor synced with the server for this Lobby instance.
+    pub cursor: u64,
     pub pending: Vec<PendingMessage>,
     pub drafts: Drafts,
     pub history: History,
@@ -290,7 +295,7 @@ impl Default for LobbyState {
             chat: Shared::default(),
             author_changes: 0,
             chat_changes: 0,
-            changes: Changes::default(),
+            cursor: 0,
             pending: Vec::new(),
             drafts: Drafts::default(),
             history: History::NotLoaded,
@@ -305,103 +310,6 @@ impl Default for LobbyState {
             account: AccountUi::default(),
             search: SearchState::default(),
         }
-    }
-}
-
-/// What this client heard of the Lobby's edits and deletions of Messages.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Changes {
-    /// The newest edit or the deletion of each Message heard of, loaded here or not: a copy
-    /// read before it, in a page still on its way, must not undo it.
-    newest: BTreeMap<MessageId, Change>,
-    sync: ChangeSync,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Change {
-    Edited {
-        rev: u64,
-        content: String,
-        at: Option<UnixMs>,
-        reactions: Vec<Reaction>,
-    },
-    Removed,
-}
-
-/// How far the feed has heard the Lobby's change revisions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChangeSync {
-    /// Every change up to `rev` is in the feed, and live ones keep it so.
-    Synced(u64),
-    /// Every change up to `from` is, and those up to READY's `to` are on their way.
-    CatchingUp { from: u64, to: u64 },
-    /// Every change up to `from` is, and the catch-up after it failed: the next READY asks again
-    /// from `from`, whatever came live since.
-    Behind { from: u64 },
-}
-
-impl Default for ChangeSync {
-    fn default() -> Self {
-        Self::Synced(0)
-    }
-}
-
-impl Changes {
-    pub fn sync(&self) -> ChangeSync {
-        self.sync
-    }
-
-    /// The revision the feed has every change up to, which a catch-up starts after. A live
-    /// change heard past a gap does not move it.
-    pub(crate) fn synced(&self) -> u64 {
-        match self.sync {
-            ChangeSync::Synced(rev)
-            | ChangeSync::CatchingUp { from: rev, .. }
-            | ChangeSync::Behind { from: rev } => rev,
-        }
-    }
-
-    /// What a resumed feed keeps: every change heard, and a catch-up still on its way or failed
-    /// is asked again by the next READY.
-    fn resumed(&self) -> Changes {
-        Changes {
-            newest: self.newest.clone(),
-            sync: ChangeSync::Synced(self.synced()),
-        }
-    }
-
-    pub(crate) fn set_sync(&mut self, sync: ChangeSync) {
-        self.sync = sync;
-    }
-
-    /// A live change, which the socket brings in order: unless a catch-up is on its way or
-    /// failed, everything up to it is in the feed.
-    fn live(&mut self, rev: u64) {
-        if let ChangeSync::Synced(heard) = &mut self.sync {
-            *heard = (*heard).max(rev);
-        }
-    }
-
-    /// The catch-up up to `to` came back, or failed and is asked again at the next READY.
-    pub(crate) fn caught_up(&mut self, to: u64, ok: bool) {
-        if let ChangeSync::CatchingUp { from, to: asked } = self.sync
-            && asked == to
-        {
-            self.sync = if ok {
-                ChangeSync::Synced(to)
-            } else {
-                ChangeSync::Behind { from }
-            };
-        }
-    }
-}
-
-/// Whether there is history before the oldest Message of `page`, as the page says.
-fn older_after(page: &MessagePage) -> Older {
-    if page.has_more {
-        Older::Available
-    } else {
-        Older::Beginning
     }
 }
 
@@ -421,7 +329,7 @@ impl LobbyState {
                 // start over, so nothing local from before may mix with them.
                 if self.was_reset(ready) {
                     self.chat = Shared::default();
-                    self.changes = Changes::default();
+                    self.cursor = 0;
                     self.older = Older::Unknown;
                 }
                 self.typing.clear();
@@ -490,25 +398,7 @@ impl LobbyState {
                 }
                 Applied::Typing(t.user_id.clone())
             }
-            ServerMsg::MessageCreate { message } => {
-                // Their Message is what they were typing (there is no TYPING_STOP).
-                self.typing.remove(&message.author.id);
-                self.take_message(message, true);
-                match self.settle_pending(std::slice::from_ref(message)).pop() {
-                    Some(nonce) => Applied::Confirmed { nonce },
-                    None => Applied::Nothing,
-                }
-            }
-            ServerMsg::MessageUpdate { message } => {
-                self.take_change(message);
-                self.changes.live(message.rev.unwrap_or(0));
-                Applied::Nothing
-            }
-            ServerMsg::MessageRemoved(removed) => {
-                self.take_removal(removed.message_id);
-                self.changes.live(removed.rev);
-                Applied::Nothing
-            }
+            ServerMsg::ChatEvent(ev) => self.apply_chat_event(ev).0,
             ServerMsg::VoiceSpeaking(s) => {
                 let changed = self
                     .members
@@ -548,50 +438,40 @@ impl LobbyState {
         }
     }
 
-    /// What a new Session of this Lobby starts from: what the server said, the feed included, as
-    /// on a reconnect. None of this client's own calls, sends or uploads carry over, and this
-    /// Member, who left Voice with the old Session, is not shown in it. A feed whose backfill had
-    /// not finished starts over: its newest Message may sit above a hole.
-    pub fn resumed(&self) -> LobbyState {
-        let mut members = self.members.clone();
-        if let Some(me) = self.me.as_ref()
-            && members.get(me).is_some_and(|m| m.voice.is_some())
-            && let Some(m) = members.get_mut(me)
-        {
-            m.voice = None;
-        }
-        let whole = self.history == History::Loaded;
-        LobbyState {
-            me: self.me.clone(),
-            lobby: self.lobby.clone(),
+    /// Hydrates initial state from `<data_dir>/lobby.redb` before the WebSocket connects, so the
+    /// UI renders cached history, roster, and emotes on the first frame.
+    pub fn from_cache(cached: LoadedLobbyCache) -> LobbyState {
+        let members = Shared::from(
+            cached
+                .members
+                .into_iter()
+                .map(|m| (m.id.clone(), m))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        let emotes = Shared::from(
+            cached
+                .emotes
+                .into_iter()
+                .map(|e| (e.name.as_str().to_lowercase(), e))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        let mut state = LobbyState {
+            me: Some(cached.me),
+            lobby: Some(cached.info),
             members,
-            emotes: self.emotes.clone(),
-            chat: if whole {
-                self.chat.clone()
+            emotes,
+            chat: Shared::from(cached.messages),
+            cursor: cached.cursor,
+            history: History::Loaded,
+            older: if cached.has_older {
+                Older::Available
             } else {
-                Shared::default()
+                Older::Beginning
             },
-            author_changes: self.author_changes,
-            // The kept feed asks READY for what follows it, so it keeps what it heard of edits.
-            chat_changes: self.chat_changes,
-            changes: if whole {
-                self.changes.resumed()
-            } else {
-                Changes::default()
-            },
-            history: if whole {
-                History::Loaded
-            } else {
-                History::NotLoaded
-            },
-            older: match self.older {
-                _ if !whole => Older::Unknown,
-                Older::Loading => Older::Available,
-                older => older,
-            },
-            access_requests: self.access_requests.clone(),
             ..LobbyState::default()
-        }
+        };
+        state.refresh_authors();
+        state
     }
 
     pub fn was_reset(&self, ready: &lobby_protocol::Ready) -> bool {
@@ -610,32 +490,48 @@ impl LobbyState {
         for m in self.chat.values_mut() {
             if &m.author.id == author && m.author.deactivated != deactivated {
                 Arc::make_mut(m).author.deactivated = deactivated;
+                self.author_changes += 1;
             }
         }
     }
 
-    /// Messages carry their author's name and avatar as they were when they were read; where the
-    /// roster says otherwise (a rename or a new picture, live or while this client was away), the
-    /// Message follows it.
+    /// Messages carry their author's name, avatar, and deactivated flag as they were when stored;
+    /// where the current roster says otherwise (a rename, new avatar, removal, or reactivation
+    /// live or while offline), the Message follows it.
     fn refresh_authors(&mut self) {
-        let stale = |m: &Arc<Message>| {
-            self.members.get(&m.author.id).is_some_and(|member| {
-                m.author.username != member.username.as_str() || m.author.avatar != member.avatar
-            })
+        let check_deactivated = self.lobby.is_some();
+        let stale = |m: &Arc<Message>| match self.members.get(&m.author.id) {
+            Some(member) => {
+                m.author.username != member.username.as_str()
+                    || m.author.avatar != member.avatar
+                    || (check_deactivated && m.author.deactivated)
+            }
+            None => check_deactivated && !m.author.deactivated,
         };
         if !self.chat.values().any(stale) {
             return;
         }
         let members = self.members.clone();
         for m in self.chat.values_mut() {
-            let Some(member) = members.get(&m.author.id) else {
-                continue;
-            };
-            if m.author.username != member.username.as_str() || m.author.avatar != member.avatar {
-                let msg = Arc::make_mut(m);
-                msg.author.username = member.username.to_string();
-                msg.author.avatar = member.avatar.clone();
-                self.author_changes += 1;
+            match members.get(&m.author.id) {
+                Some(member)
+                    if m.author.username != member.username.as_str()
+                        || m.author.avatar != member.avatar
+                        || (check_deactivated && m.author.deactivated) =>
+                {
+                    let msg = Arc::make_mut(m);
+                    msg.author.username = member.username.to_string();
+                    msg.author.avatar = member.avatar.clone();
+                    if check_deactivated {
+                        msg.author.deactivated = false;
+                    }
+                    self.author_changes += 1;
+                }
+                None if check_deactivated && !m.author.deactivated => {
+                    Arc::make_mut(m).author.deactivated = true;
+                    self.author_changes += 1;
+                }
+                _ => {}
             }
         }
     }
@@ -738,35 +634,6 @@ impl LobbyState {
         members
     }
 
-    /// READY's history. The newest page starts the feed over, so it shows no hole where more was
-    /// missed than the Lobby fills in. Returns the nonces of the sends the page settled.
-    pub fn merge_ready(&mut self, history: &ReadyHistory) -> Vec<String> {
-        match history {
-            ReadyHistory::Latest(page) => {
-                // A new map, not clear(): clearing the shared one would copy it first.
-                self.chat = Shared::default();
-                self.older = older_after(page);
-                self.merge_page(page)
-            }
-            ReadyHistory::After(page) => self.merge_page(page),
-        }
-    }
-
-    /// What READY's history follows on from at the next connect.
-    pub fn held_history(&self) -> Option<HeldHistory> {
-        Some(HeldHistory {
-            instance_id: self.lobby.as_ref()?.instance_id.clone(),
-            newest: self.newest_message()?,
-        })
-    }
-
-    /// Returns the nonces of the sends the page settled.
-    pub fn merge_older(&mut self, page: &MessagePage) -> Vec<String> {
-        let settled = self.merge_page(page);
-        self.older = older_after(page);
-        settled
-    }
-
     /// Why a Send of `draft` is not allowed right now, if it is not: the one answer for the Send
     /// button and for the Session's own check. A text the Lobby would refuse for what it is (too
     /// long, too nested) is allowed here and refused with its reason when sent.
@@ -823,132 +690,6 @@ impl LobbyState {
         crate::copy::typing_line(&names)
     }
 
-    /// Idempotent by id. Returns the nonces of the sends the page settled: a page may hold this
-    /// Member's pending send, its broadcast still in flight.
-    pub fn merge_page(&mut self, page: &MessagePage) -> Vec<String> {
-        for m in &page.messages {
-            self.take_message(m, true);
-        }
-        self.settle_pending(&page.messages)
-    }
-
-    /// What changed while this client was away, from `GET /messages/changes`.
-    pub fn merge_changes(&mut self, changes: &MessageChanges) {
-        for m in &changes.updated {
-            self.take_change(m);
-        }
-        for id in &changes.removed {
-            self.take_removal(*id);
-        }
-    }
-
-    /// Every copy of a Message, from a frame or a page, comes in here: the newest edit heard of
-    /// wins, and a deleted Message never comes back. `add`: a Message not loaded here joins the
-    /// feed, as a page's or a new one does.
-    fn take_message(&mut self, m: &Message, add: bool) {
-        let mut m = m.clone();
-        // A page can be read before a rename or a new avatar that the roster already has.
-        if let Some(member) = self.members.get(&m.author.id) {
-            m.author.username = member.username.to_string();
-            m.author.avatar = member.avatar.clone();
-        }
-        if let Some(reply) = m.reply_to.as_mut()
-            && let Some(author) = reply.author.as_mut()
-            && let Some(member) = self.members.get(&author.id)
-        {
-            author.username = member.username.to_string();
-            author.avatar = member.avatar.clone();
-        }
-        match self.changes.newest.get(&m.id) {
-            Some(Change::Removed) => return,
-            Some(Change::Edited {
-                rev,
-                content,
-                at,
-                reactions,
-            }) if Some(*rev) > m.rev => {
-                m.content.clone_from(content);
-                m.edited_at = *at;
-                m.reactions.clone_from(reactions);
-                m.rev = Some(*rev);
-            }
-            _ => {
-                if let Some(rev) = m.rev {
-                    let edit = Change::Edited {
-                        rev,
-                        content: m.content.clone(),
-                        at: m.edited_at,
-                        reactions: m.reactions.clone(),
-                    };
-                    self.changes.newest.insert(m.id, edit);
-                }
-            }
-        }
-        // Read first: a write to the shared Messages copies them, so only a change writes.
-        match self.chat.get(&m.id) {
-            Some(old) if **old == m => {}
-            Some(_) => {
-                self.chat.insert(m.id, Arc::new(m));
-                self.chat_changes += 1;
-            }
-            None if add => {
-                self.chat.insert(m.id, Arc::new(m));
-            }
-            None => {}
-        }
-    }
-
-    /// An edit of a Message not loaded here is remembered for its page, which may be older.
-    fn take_change(&mut self, m: &Message) {
-        self.take_message(m, false);
-    }
-
-    fn take_removal(&mut self, id: MessageId) {
-        self.changes.newest.insert(id, Change::Removed);
-        if self.chat.contains_key(&id) {
-            self.chat.remove(&id);
-            self.chat_changes += 1;
-        }
-        let affected: Vec<MessageId> = self
-            .chat
-            .iter()
-            .filter_map(|(&mid, m)| {
-                m.reply_to
-                    .as_ref()
-                    .is_some_and(|r| r.id == id && !r.deleted)
-                    .then_some(mid)
-            })
-            .collect();
-        for mid in affected {
-            if let Some(m) = self.chat.get_mut(&mid)
-                && let Some(reply) = Arc::make_mut(m).reply_to.as_mut()
-            {
-                reply.author = None;
-                reply.content = None;
-                reply.deleted = true;
-                self.chat_changes += 1;
-            }
-        }
-    }
-
-    /// Drops this Member's pending sends that `messages` carry and returns their nonces. The
-    /// Lobby keys a send by author and nonce, so another Member's Message with the same nonce
-    /// settles nothing.
-    fn settle_pending(&mut self, messages: &[Message]) -> Vec<String> {
-        let mut settled = Vec::new();
-        let me = self.me.as_ref();
-        self.pending.retain(|p| {
-            let carried = messages
-                .iter()
-                .any(|m| Some(&m.author.id) == me && m.nonce == p.nonce);
-            if carried {
-                settled.push(p.nonce.clone());
-            }
-            !carried
-        });
-        settled
-    }
-
     pub fn take_pending(&mut self, nonce: &str) -> Option<PendingMessage> {
         let i = self.pending.iter().position(|p| p.nonce == nonce)?;
         Some(self.pending.remove(i))
@@ -967,84 +708,5 @@ impl LobbyState {
             )
         });
         members
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use lobby_protocol::AuthorRef;
-
-    use super::*;
-
-    fn message(id: i64, nonce: &str) -> Message {
-        Message {
-            id: MessageId::new(id).unwrap(),
-            author: AuthorRef {
-                id: UserId::random(),
-                username: "x".into(),
-                avatar: None,
-                deactivated: false,
-            },
-            content: format!("{id}"),
-            attachments: Vec::new(),
-            nonce: nonce.into(),
-            created_at: UnixMs(id),
-            edited_at: None,
-            rev: None,
-            reply_to: None,
-            reactions: Vec::new(),
-        }
-    }
-
-    /// A page read before an edit or a delete, and here after it, does not undo it, whether
-    /// the Message was loaded when the change came or not; a newer copy wins.
-    #[test]
-    fn a_page_read_before_a_change_does_not_undo_it() {
-        let mut state = LobbyState::default();
-        let originals = |ids: std::ops::RangeInclusive<i64>| MessagePage {
-            messages: ids.map(|i| message(i, &format!("n{i}"))).collect(),
-            has_more: false,
-        };
-        let edited = |id, content: &str, rev: u64| {
-            let mut m = message(id, &format!("n{id}"));
-            m.content = content.into();
-            m.edited_at = Some(UnixMs(100 + rev as i64));
-            m.rev = Some(rev);
-            m
-        };
-        let content =
-            |state: &LobbyState, id| state.chat[&MessageId::new(id).unwrap()].content.clone();
-        state.merge_ready(&ReadyHistory::Latest(originals(5..=8)));
-        let before = state.chat_changes;
-        state.apply(&ServerMsg::MessageUpdate {
-            message: edited(6, "fixed", 1),
-        });
-        state.apply(&ServerMsg::MessageRemoved(lobby_protocol::MessageRemoved {
-            message_id: MessageId::new(7).unwrap(),
-            rev: 2,
-        }));
-        state.apply(&ServerMsg::MessageUpdate {
-            message: edited(2, "older, fixed", 3),
-        });
-        assert_eq!(
-            state.chat_changes,
-            before + 2,
-            "a feed that keeps rows sees both"
-        );
-        state.merge_ready(&ReadyHistory::Latest(originals(5..=8)));
-        state.merge_older(&originals(1..=4));
-        let ids: Vec<i64> = state.chat.keys().map(|id| id.get()).collect();
-        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 8], "7 stays deleted");
-        assert_eq!(content(&state, 6), "fixed");
-        assert_eq!(
-            content(&state, 2),
-            "older, fixed",
-            "edited before it was loaded"
-        );
-        state.merge_page(&MessagePage {
-            messages: vec![edited(6, "fixed again", 4)],
-            has_more: false,
-        });
-        assert_eq!(content(&state, 6), "fixed again");
     }
 }

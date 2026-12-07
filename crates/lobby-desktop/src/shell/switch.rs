@@ -220,13 +220,11 @@ impl Shell {
         match stored {
             Ok(Some(_)) if self.has_errand_on(&origin) => {
                 // The Lobby's menu already runs a Session there, and it becomes the route's.
-                let info = self.kept.state(&origin).and_then(|s| s.lobby.clone());
-                self.enter_lobby(origin, info, None, window, cx)
+                self.enter_lobby(origin, None, None, window, cx)
             }
             Ok(Some(stored)) if origin.is_allowed(self.client.policy()) => {
-                let last = self.kept.state(&origin);
-                let info = last.and_then(|s| s.lobby.clone());
-                let (session, updates) = self.client.resume(stored, last);
+                let (session, updates) = self.client.resume(stored);
+                let info = updates.newest().state.lobby.clone();
                 let started = StartedSession {
                     origin: origin.clone(),
                     session,

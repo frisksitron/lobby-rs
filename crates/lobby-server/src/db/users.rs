@@ -1,11 +1,15 @@
-use std::str::FromStr;
-
 use lobby_protocol::{
     AccessRequestId, BlobId, Email, Member, Presence, UnixMs, User, UserId, Username, VoiceState,
 };
-use sqlx::{FromRow, SqliteConnection};
+use redb::{ReadableTable as _, WriteTransaction};
 
-use super::{Db, DbError};
+use super::{
+    Db, DbError, codec,
+    schema::{
+        PENDING_REQ_BY_EMAIL, PENDING_REQ_BY_USERNAME, USERS, USERS_BY_EMAIL, USERS_BY_USERNAME,
+        UserRow,
+    },
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
@@ -39,68 +43,68 @@ impl Profile {
     }
 }
 
-#[derive(FromRow)]
-struct ProfileRow {
-    id: String,
-    username: String,
-    email: String,
-    avatar_blob_id: Option<String>,
-    created_at: i64,
-}
-
-impl TryFrom<ProfileRow> for Profile {
-    type Error = DbError;
-    fn try_from(r: ProfileRow) -> Result<Profile, DbError> {
-        let corrupt = |e: &dyn ToString| DbError::Corrupt(e.to_string());
-        Ok(Profile {
-            id: UserId::from_str(&r.id).map_err(|e| corrupt(&e))?,
-            username: Username::parse(&r.username).map_err(|e| corrupt(&e))?,
-            email: Email::parse(&r.email).map_err(|e| corrupt(&e))?,
-            avatar: r
-                .avatar_blob_id
-                .map(|id| BlobId::from_str(&id).map_err(|e| corrupt(&e)))
-                .transpose()?,
-            created_at: UnixMs(r.created_at),
-        })
+impl From<UserRow> for Profile {
+    fn from(r: UserRow) -> Self {
+        Profile {
+            id: r.id,
+            username: r.username,
+            email: r.email,
+            avatar: r.avatar_blob_id,
+            created_at: r.created_at,
+        }
     }
 }
 
-pub async fn active_profiles(db: &Db) -> Result<Vec<Profile>, DbError> {
-    let rows: Vec<ProfileRow> = sqlx::query_as(
-        "SELECT id, username, email, avatar_blob_id, created_at
-         FROM users WHERE deactivated_at IS NULL ORDER BY username",
-    )
-    .fetch_all(db.readers())
-    .await?;
-    rows.into_iter().map(Profile::try_from).collect()
+pub fn active_profiles(db: &Db) -> Result<Vec<Profile>, DbError> {
+    let tx = db.read()?;
+    let table = USERS.open_read(&tx)?;
+    let mut profiles = Vec::new();
+    for entry in table.iter()? {
+        let (_, val) = entry?;
+        let row: UserRow = codec::decode(val.value())?;
+        if row.deactivated_at.is_none() {
+            profiles.push(Profile::from(row));
+        }
+    }
+    profiles.sort_by_cached_key(|p| p.username.as_str().to_lowercase());
+    Ok(profiles)
 }
 
-pub async fn active_profile(
-    conn: &mut SqliteConnection,
-    id: &UserId,
-) -> Result<Option<Profile>, DbError> {
-    let row: Option<ProfileRow> = sqlx::query_as(
-        "SELECT id, username, email, avatar_blob_id, created_at
-         FROM users WHERE id = ?1 AND deactivated_at IS NULL",
-    )
-    .bind(id.as_str())
-    .fetch_optional(conn)
-    .await?;
-    row.map(Profile::try_from).transpose()
+pub fn active_profile(tx: &WriteTransaction, id: &UserId) -> Result<Option<Profile>, DbError> {
+    let table = USERS.open_write(tx)?;
+    let Some(row) = USERS.get_in(&table, id.as_str())? else {
+        return Ok(None);
+    };
+    Ok(row.deactivated_at.is_none().then(|| Profile::from(row)))
 }
 
-pub async fn active_by_email(
-    conn: &mut SqliteConnection,
-    email: &Email,
-) -> Result<Option<Profile>, DbError> {
-    let row: Option<ProfileRow> = sqlx::query_as(
-        "SELECT id, username, email, avatar_blob_id, created_at
-         FROM users WHERE email = ?1 AND deactivated_at IS NULL",
-    )
-    .bind(email.as_str())
-    .fetch_optional(conn)
-    .await?;
-    row.map(Profile::try_from).transpose()
+pub fn active_by_email(tx: &WriteTransaction, email: &Email) -> Result<Option<Profile>, DbError> {
+    let uid = {
+        let by_email = tx.open_table(USERS_BY_EMAIL)?;
+        by_email.get(email.as_str())?.map(|v| v.value().to_owned())
+    };
+    let Some(uid) = uid else {
+        return Ok(None);
+    };
+    let users = USERS.open_write(tx)?;
+    let Some(row) = USERS.get_in(&users, uid.as_str())? else {
+        return Ok(None);
+    };
+    Ok(row.deactivated_at.is_none().then(|| Profile::from(row)))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn find_id_by_username(db: &Db, username: &str) -> Result<Option<UserId>, DbError> {
+    let tx = db.read()?;
+    let by_name = tx.open_table(USERS_BY_USERNAME)?;
+    let lower = username.to_lowercase();
+    let Some(uid) = by_name.get(lower.as_str())? else {
+        return Ok(None);
+    };
+    uid.value()
+        .parse()
+        .map(Some)
+        .map_err(|e: lobby_protocol::IdError| DbError::Corrupt(e.to_string()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,8 +117,8 @@ pub enum Taken {
 /// removed Member keeps theirs, except for their own return (the same email). Emails are unique
 /// across active Users and pending requests, so a removed Member may ask again. `except` leaves
 /// one pending request out (the one being Vouched in). A reserved name is always taken.
-pub async fn taken(
-    conn: &mut SqliteConnection,
+pub fn taken(
+    tx: &WriteTransaction,
     username: &Username,
     email: &Email,
     except: Option<&AccessRequestId>,
@@ -122,163 +126,239 @@ pub async fn taken(
     if username.is_reserved() {
         return Ok(Some(Taken::Username));
     }
-    let except = except.map(AccessRequestId::as_str).unwrap_or_default();
-    let name: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM users WHERE username = ?1
-                       AND NOT (deactivated_at IS NOT NULL AND email = ?3))
-             OR EXISTS(SELECT 1 FROM access_requests
-                       WHERE username = ?1 AND status = 'pending' AND id <> ?2)",
-    )
-    .bind(username.as_str())
-    .bind(except)
-    .bind(email.as_str())
-    .fetch_one(&mut *conn)
-    .await?;
-    if name {
-        return Ok(Some(Taken::Username));
+    let name_lower = username.as_str().to_lowercase();
+    let except = except.map(AccessRequestId::as_str);
+
+    // Check existing users for username collision (deactivated user with same email may reclaim).
+    let name_hit = {
+        let by_name = tx.open_table(USERS_BY_USERNAME)?;
+        by_name
+            .get(name_lower.as_str())?
+            .map(|v| v.value().to_owned())
+    };
+    if let Some(uid) = name_hit {
+        let users = USERS.open_write(tx)?;
+        if let Some(row) = USERS.get_in(&users, uid.as_str())? {
+            let own_return = row.deactivated_at.is_some() && &row.email == email;
+            if !own_return {
+                return Ok(Some(Taken::Username));
+            }
+        }
     }
-    let mail: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM users WHERE email = ?1 AND deactivated_at IS NULL)
-             OR EXISTS(SELECT 1 FROM access_requests
-                       WHERE email = ?1 AND status = 'pending' AND id <> ?2)",
-    )
-    .bind(email.as_str())
-    .bind(except)
-    .fetch_one(conn)
-    .await?;
-    Ok(mail.then_some(Taken::Email))
+
+    // Check pending access requests for username collision.
+    {
+        let pending_name = tx.open_table(PENDING_REQ_BY_USERNAME)?;
+        if let Some(req_id) = pending_name.get(name_lower.as_str())?
+            && Some(req_id.value()) != except
+        {
+            return Ok(Some(Taken::Username));
+        }
+    }
+
+    // Check active users for email collision.
+    let email_hit = {
+        let by_email = tx.open_table(USERS_BY_EMAIL)?;
+        by_email.get(email.as_str())?.map(|v| v.value().to_owned())
+    };
+    if let Some(uid) = email_hit {
+        let users = USERS.open_write(tx)?;
+        if let Some(row) = USERS.get_in(&users, uid.as_str())?
+            && row.deactivated_at.is_none()
+        {
+            return Ok(Some(Taken::Email));
+        }
+    }
+
+    // Check pending access requests for email collision.
+    {
+        let pending_email = tx.open_table(PENDING_REQ_BY_EMAIL)?;
+        if let Some(req_id) = pending_email.get(email.as_str())?
+            && Some(req_id.value()) != except
+        {
+            return Ok(Some(Taken::Email));
+        }
+    }
+
+    Ok(None)
 }
 
 /// Whether `me` may not take `username`: another User (a removed one too) or a pending Access
 /// Request has it, case-insensitively. Their own name in another case is theirs to take.
-pub async fn username_taken(
-    conn: &mut SqliteConnection,
+pub fn username_taken(
+    tx: &WriteTransaction,
     username: &Username,
     me: &UserId,
 ) -> Result<bool, DbError> {
     if username.is_reserved() {
         return Ok(true);
     }
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM users WHERE username = ?1 AND id <> ?2)
-             OR EXISTS(SELECT 1 FROM access_requests WHERE username = ?1 AND status = 'pending')",
-    )
-    .bind(username.as_str())
-    .bind(me.as_str())
-    .fetch_one(conn)
-    .await?)
+    let name_lower = username.as_str().to_lowercase();
+    {
+        let by_name = tx.open_table(USERS_BY_USERNAME)?;
+        if let Some(uid) = by_name.get(name_lower.as_str())?
+            && uid.value() != me.as_str()
+        {
+            return Ok(true);
+        }
+    }
+    {
+        let pending_name = tx.open_table(PENDING_REQ_BY_USERNAME)?;
+        if pending_name.get(name_lower.as_str())?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-pub async fn rename(
-    conn: &mut SqliteConnection,
+fn swap_username_index(
+    tx: &WriteTransaction,
+    user: &UserId,
+    old: &Username,
+    new: &Username,
+) -> Result<(), DbError> {
+    let old_lower = old.as_str().to_lowercase();
+    let new_lower = new.as_str().to_lowercase();
+    if old_lower != new_lower {
+        let mut by_name = tx.open_table(USERS_BY_USERNAME)?;
+        by_name.remove(old_lower.as_str())?;
+        if by_name.get(new_lower.as_str())?.is_some() {
+            return Err(DbError::Conflict("users.username".into()));
+        }
+        by_name.insert(new_lower.as_str(), user.as_str())?;
+    }
+    Ok(())
+}
+
+pub fn rename(
+    tx: &WriteTransaction,
     user: &UserId,
     username: &Username,
     now: UnixMs,
 ) -> Result<(), DbError> {
-    sqlx::query("UPDATE users SET username = ?2, updated_at = ?3 WHERE id = ?1")
-        .bind(user.as_str())
-        .bind(username.as_str())
-        .bind(now.0)
-        .execute(conn)
-        .await?;
+    let mut users = USERS.open_write(tx)?;
+    let mut row = USERS
+        .get_in(&users, user.as_str())?
+        .ok_or_else(|| DbError::Corrupt(format!("missing user {user}")))?;
+    swap_username_index(tx, user, &row.username, username)?;
+    row.username = username.clone();
+    row.updated_at = Some(now);
+    USERS.insert_in(&mut users, user.as_str(), &row)?;
     Ok(())
 }
 
-pub async fn set_avatar(
-    conn: &mut SqliteConnection,
+pub fn set_avatar(
+    tx: &WriteTransaction,
     user: &UserId,
     avatar: Option<&BlobId>,
     now: UnixMs,
 ) -> Result<(), DbError> {
-    sqlx::query("UPDATE users SET avatar_blob_id = ?2, updated_at = ?3 WHERE id = ?1")
-        .bind(user.as_str())
-        .bind(avatar.map(BlobId::as_str))
-        .bind(now.0)
-        .execute(conn)
-        .await?;
+    let mut users = USERS.open_write(tx)?;
+    let mut row = USERS
+        .get_in(&users, user.as_str())?
+        .ok_or_else(|| DbError::Corrupt(format!("missing user {user}")))?;
+    row.avatar_blob_id = avatar.cloned();
+    row.updated_at = Some(now);
+    USERS.insert_in(&mut users, user.as_str(), &row)?;
     Ok(())
 }
 
 /// Whether the `users` table has ever had a row (deactivated Users count; Users are never deleted).
-pub async fn any_user(conn: &mut SqliteConnection) -> Result<bool, DbError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users)")
-        .fetch_one(conn)
-        .await?)
+pub fn any_user(tx: &impl codec::ReadTx) -> Result<bool, DbError> {
+    Ok(!USERS.is_empty(tx)?)
 }
 
 /// A new active User, in the caller's transaction.
-pub async fn insert(
-    conn: &mut SqliteConnection,
+pub fn insert(
+    tx: &WriteTransaction,
     username: &Username,
     email: &Email,
     now: UnixMs,
 ) -> Result<Profile, DbError> {
     let id = UserId::random();
-    sqlx::query("INSERT INTO users (id, username, email, created_at) VALUES (?1, ?2, ?3, ?4)")
-        .bind(id.as_str())
-        .bind(username.as_str())
-        .bind(email.as_str())
-        .bind(now.0)
-        .execute(conn)
-        .await?;
-    Ok(Profile {
-        id,
+    let name_lower = username.as_str().to_lowercase();
+    {
+        let mut by_email = tx.open_table(USERS_BY_EMAIL)?;
+        if by_email.get(email.as_str())?.is_some() {
+            return Err(DbError::Conflict("users.email".into()));
+        }
+        by_email.insert(email.as_str(), id.as_str())?;
+    }
+    {
+        let mut by_name = tx.open_table(USERS_BY_USERNAME)?;
+        if by_name.get(name_lower.as_str())?.is_some() {
+            return Err(DbError::Conflict("users.username".into()));
+        }
+        by_name.insert(name_lower.as_str(), id.as_str())?;
+    }
+    let row = UserRow {
+        id: id.clone(),
         username: username.clone(),
         email: email.clone(),
-        avatar: None,
         created_at: now,
-    })
+        updated_at: None,
+        deactivated_at: None,
+        avatar_blob_id: None,
+    };
+    let mut users = USERS.open_write(tx)?;
+    USERS.insert_in(&mut users, id.as_str(), &row)?;
+    Ok(Profile::from(row))
 }
 
-pub async fn deactivate(
-    conn: &mut SqliteConnection,
-    user: &UserId,
-    now: UnixMs,
-) -> Result<bool, DbError> {
-    let done = sqlx::query(
-        "UPDATE users SET deactivated_at = ?2, updated_at = ?2
-         WHERE id = ?1 AND deactivated_at IS NULL",
-    )
-    .bind(user.as_str())
-    .bind(now.0)
-    .execute(conn)
-    .await?;
-    Ok(done.rows_affected() == 1)
+pub fn deactivate(tx: &WriteTransaction, user: &UserId, now: UnixMs) -> Result<bool, DbError> {
+    let mut users = USERS.open_write(tx)?;
+    let Some(mut row) = USERS.get_in(&users, user.as_str())? else {
+        return Ok(false);
+    };
+    if row.deactivated_at.is_some() {
+        return Ok(false);
+    }
+    row.deactivated_at = Some(now);
+    row.updated_at = Some(now);
+    USERS.insert_in(&mut users, user.as_str(), &row)?;
+    Ok(true)
 }
 
-pub async fn removed_by_email(
-    conn: &mut SqliteConnection,
-    email: &Email,
-) -> Result<Option<UserId>, DbError> {
-    let id: Option<String> =
-        sqlx::query_scalar("SELECT id FROM users WHERE email = ?1 AND deactivated_at IS NOT NULL")
-            .bind(email.as_str())
-            .fetch_optional(conn)
-            .await?;
-    id.map(|id| UserId::from_str(&id).map_err(|e| DbError::Corrupt(e.to_string())))
-        .transpose()
+pub fn removed_by_email(tx: &WriteTransaction, email: &Email) -> Result<Option<UserId>, DbError> {
+    let uid = {
+        let by_email = tx.open_table(USERS_BY_EMAIL)?;
+        by_email.get(email.as_str())?.map(|v| v.value().to_owned())
+    };
+    let Some(uid) = uid else {
+        return Ok(None);
+    };
+    let users = USERS.open_write(tx)?;
+    let Some(row) = USERS.get_in(&users, uid.as_str())? else {
+        return Ok(None);
+    };
+    Ok(row.deactivated_at.is_some().then_some(row.id))
 }
 
 /// A removed User back as a Member with the same id (their Messages stay theirs), under the
 /// username of the request they were Vouched in with.
-pub async fn reactivate(
-    conn: &mut SqliteConnection,
+pub fn reactivate(
+    tx: &WriteTransaction,
     user: &UserId,
     username: &Username,
     now: UnixMs,
 ) -> Result<Profile, DbError> {
-    let row: ProfileRow = sqlx::query_as(
-        "UPDATE users SET deactivated_at = NULL, username = ?2, updated_at = ?3
-         WHERE id = ?1 AND deactivated_at IS NOT NULL
-         RETURNING id, username, email, avatar_blob_id, created_at",
-    )
-    .bind(user.as_str())
-    .bind(username.as_str())
-    .bind(now.0)
-    .fetch_one(&mut *conn)
-    .await?;
+    let profile = {
+        let mut users = USERS.open_write(tx)?;
+        let mut row = USERS
+            .get_in(&users, user.as_str())?
+            .ok_or_else(|| DbError::Corrupt(format!("missing deactivated user {user}")))?;
+        if row.deactivated_at.is_none() {
+            return Err(DbError::Corrupt(format!("user {user} is already active")));
+        }
+        swap_username_index(tx, user, &row.username, username)?;
+        row.deactivated_at = None;
+        row.username = username.clone();
+        row.updated_at = Some(now);
+        USERS.insert_in(&mut users, user.as_str(), &row)?;
+        Profile::from(row)
+    };
     // Removal deleted them, but a Sign In racing it may have stored one since: a returning Member
     // starts with no sessions.
-    super::sessions::delete_all(conn, user).await?;
-    Profile::try_from(row)
+    super::sessions::delete_all(tx, user)?;
+    Ok(profile)
 }

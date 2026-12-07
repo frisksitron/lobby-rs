@@ -239,9 +239,11 @@ impl SettingsView {
             return Some(profile.clone());
         }
         let session = self.session.clone()?;
+        let store = self.lobbies.read(cx).store().clone();
         let paths = self.paths.clone();
         let images = self.images.clone();
-        let profile = cx.new(|cx| ProfileSettingsView::new(session, paths, images, window, cx));
+        let profile =
+            cx.new(|cx| ProfileSettingsView::new(session, store, paths, images, window, cx));
         self.profile = Some(profile.clone());
         Some(profile)
     }

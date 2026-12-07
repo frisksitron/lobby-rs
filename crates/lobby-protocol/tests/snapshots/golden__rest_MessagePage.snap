@@ -3,6 +3,7 @@ source: crates/lobby-protocol/tests/golden.rs
 expression: value
 ---
 {
+  "cursor": 310,
   "hasMore": true,
   "messages": [
     {

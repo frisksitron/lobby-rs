@@ -42,8 +42,8 @@ const STORE_DIRS: [(&str, &str); 4] = [
     (PREVIEW_DIR, ".jpg"),
 ];
 
-/// Stored-file kinds (the `blobs.kind` CHECK).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Stored-file kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BlobKind {
     Avatar,
     LobbyIcon,

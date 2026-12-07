@@ -20,9 +20,8 @@ use std::{
 use axum::extract::ws::Utf8Bytes;
 use lobby_protocol::{
     AccessRequest, AccessRequestId, AccessRequestOutcome, AccessRequestRemoved, BlobId, Emote,
-    EmoteName, LobbyInfo, LobbyInstanceId, Member, MemberRemoved, Message, MessageId,
-    MessageRemoved, Presence, Ready, ReadyHistory, Rid, ServerMsg, TypingStart, UnixMs, UserId,
-    Username, VoiceEndReason, VoiceSpeaking,
+    EmoteName, LobbyInfo, Member, MemberRemoved, Presence, Ready, ReadySync, Rid, SequencedEvent,
+    ServerMsg, TypingStart, UnixMs, UserId, Username, VoiceEndReason, VoiceSpeaking,
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -30,6 +29,7 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
+pub use crate::db::messages::SyncRead;
 use crate::{
     config::VoiceConfig,
     db::{sessions::SessionId, users::Profile},
@@ -39,6 +39,10 @@ use crate::{
     tiers::ConnId,
     voice::{VoiceCommand, VoiceEffect, VoiceInput, VoiceMachine},
 };
+
+/// Recent chat events held in memory so `register` can top up any events committed during the
+/// brief window between reading the DB snapshot and registering the WebSocket connection.
+const RECENT_EVENTS_MAX: usize = 512;
 
 /// A Member's sends up to five back to back ("ok⏎ lol⏎") at once, then one per `ws.send_every`.
 pub const SEND_BURST: u32 = 5;
@@ -58,8 +62,7 @@ pub struct Seed {
     pub profiles: Vec<Profile>,
     pub access_requests: Vec<AccessRequest>,
     pub emotes: Vec<Emote>,
-    pub last_message_seq: u64,
-    pub last_change_rev: u64,
+    pub cursor: u64,
     /// `ws.send_every`.
     pub send_every: Duration,
 }
@@ -76,12 +79,6 @@ pub struct Conn {
     /// [`Lobby::auth_epoch`] read before the session's auth lookup: a revocation after it
     /// refuses the registration, which the lookup could not see.
     pub auth_epoch: u64,
-}
-
-/// READY's history and the change revision read with it, in one snapshot.
-pub struct HistoryRead {
-    pub history: ReadyHistory,
-    pub rev: u64,
 }
 
 /// A session (sign-out, refresh reuse) or every session of a User (sign out everywhere, removal)
@@ -130,8 +127,11 @@ struct LobbyState {
     emotes: BTreeMap<String, Emote>,
     revocations: VecDeque<Revocation>,
     epoch: u64,
-    last_message_seq: u64,
-    last_change_rev: u64,
+    cursor: u64,
+    /// Highest cursor evicted from `recent_events` (or the startup cursor); any `sync.cursor`
+    /// below this cannot be topped up from RAM without a gap.
+    recent_floor: u64,
+    recent_events: VecDeque<SequencedEvent>,
     voice: VoiceMachine,
     sfu: SfuHandle,
     /// Shutting down: every connection is about to close, so nobody is told that the others go
@@ -147,6 +147,8 @@ pub enum RegisterError {
     NotAMember,
     #[error("session revoked")]
     Revoked,
+    #[error("chat sync snapshot fell behind recent_events; retry")]
+    SyncStale,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -184,8 +186,9 @@ impl Lobby {
                 emotes,
                 revocations: VecDeque::new(),
                 epoch: 0,
-                last_message_seq: seed.last_message_seq,
-                last_change_rev: seed.last_change_rev,
+                cursor: seed.cursor,
+                recent_floor: seed.cursor,
+                recent_events: VecDeque::new(),
                 voice: VoiceMachine::new(caps),
                 sfu,
                 draining: false,
@@ -218,22 +221,16 @@ impl Lobby {
         state.fan_out(&ServerMsg::EmoteRemoved { name: name.clone() });
     }
 
-    /// The instance and the newest Message's id, which decide the history READY carries.
-    pub fn history_point(&self) -> (LobbyInstanceId, u64) {
-        let state = self.lock();
-        (state.info.instance_id.clone(), state.last_message_seq)
-    }
-
     /// Registers `conn` as `user`'s one connection and enqueues its READY, in one critical section.
-    /// An older connection is replaced (4009). The Member shows as `presence` from the first
-    /// `MEMBER_UPSERT` on, so a reconnect never flashes the wrong one. `history` was read before,
-    /// from the [`Lobby::history_point`] read before it.
+    /// Any chat events committed between `sync` and this lock are attached atomically (appended to
+    /// `Delta` or queued immediately after `READY` for `Snapshot`), so no event can fall between
+    /// READY and the live stream.
     pub fn register(
         &self,
         user: &UserId,
         conn: Conn,
         presence: Presence,
-        history: HistoryRead,
+        mut sync: SyncRead,
     ) -> Result<(), RegisterError> {
         let mut state = self.lock();
         if !state.members.contains_key(user) {
@@ -241,6 +238,9 @@ impl Lobby {
         }
         if state.revoked_since(conn.auth_epoch, conn.session, user) {
             return Err(RegisterError::Revoked);
+        }
+        if state.cursor > sync.cursor && sync.cursor < state.recent_floor {
+            return Err(RegisterError::SyncStale);
         }
         if let Some(old) = state.conns.get(user).map(|c| c.id) {
             info!(%user, old = old.0, new = conn.id.0, "connection replaced");
@@ -251,8 +251,44 @@ impl Lobby {
             }
         }
         let _ = state.set_presence(user, presence);
-        let ready = ServerMsg::Ready(Box::new(state.ready(user, conn.id, history)));
-        let _ = conn.tx.try_send(Utf8Bytes::from(ready.encode()));
+        let mut trailing = Vec::new();
+        if state.cursor > sync.cursor {
+            for ev in &state.recent_events {
+                if ev.cursor > sync.cursor {
+                    trailing.push(ev.clone());
+                }
+            }
+        }
+        let ready_trailing = match &mut sync.sync {
+            ReadySync::Delta { events }
+                if !trailing.is_empty()
+                    && events.len() + trailing.len() <= lobby_protocol::limits::SYNC_DELTA_MAX =>
+            {
+                events.extend(trailing);
+                sync.cursor = state.cursor;
+                Vec::new()
+            }
+            _ => trailing,
+        };
+        let ready = ServerMsg::Ready(Box::new(state.ready(user, conn.id, sync)));
+        let mut delivered = conn.tx.try_send(Utf8Bytes::from(ready.encode())).is_ok();
+        if delivered {
+            for ev in ready_trailing {
+                if conn
+                    .tx
+                    .try_send(Utf8Bytes::from(ServerMsg::ChatEvent(ev).encode()))
+                    .is_err()
+                {
+                    delivered = false;
+                    break;
+                }
+            }
+        }
+        if !delivered {
+            conn.kick.kick(CloseReason::SlowConsumer);
+            let _ = state.set_presence(user, Presence::Offline);
+            return Ok(());
+        }
         state.conns.insert(user.clone(), conn);
         Ok(())
     }
@@ -489,39 +525,17 @@ impl Lobby {
     }
 
     /// Called while the DB writer is held, so commit order is broadcast order.
-    pub fn broadcast_message(&self, message: &Message) {
-        let frame = Utf8Bytes::from(
-            ServerMsg::MessageCreate {
-                message: message.clone(),
-            }
-            .encode(),
-        );
-        let seq = message.id.get() as u64;
+    pub fn broadcast_chat_event(&self, ev: SequencedEvent) {
+        let frame = Utf8Bytes::from(ServerMsg::ChatEvent(ev.clone()).encode());
         let mut state = self.lock();
-        state.last_message_seq = state.last_message_seq.max(seq);
-        state.fan_out_frame(frame, None);
-    }
-
-    /// Called while the DB writer is held, as [`Self::broadcast_message`] is.
-    pub fn message_updated(&self, message: &Message) {
-        let frame = Utf8Bytes::from(
-            ServerMsg::MessageUpdate {
-                message: message.clone(),
-            }
-            .encode(),
-        );
-        let rev = message.rev.unwrap_or(0);
-        let mut state = self.lock();
-        state.last_change_rev = state.last_change_rev.max(rev);
-        state.fan_out_frame(frame, None);
-    }
-
-    /// Called while the DB writer is held, as [`Self::broadcast_message`] is.
-    pub fn message_removed(&self, message_id: MessageId, rev: u64) {
-        let frame =
-            Utf8Bytes::from(ServerMsg::MessageRemoved(MessageRemoved { message_id, rev }).encode());
-        let mut state = self.lock();
-        state.last_change_rev = state.last_change_rev.max(rev);
+        state.cursor = state.cursor.max(ev.cursor);
+        scrub_recent_events(&mut state.recent_events, &ev.event);
+        if state.recent_events.len() == RECENT_EVENTS_MAX
+            && let Some(evicted) = state.recent_events.pop_front()
+        {
+            state.recent_floor = state.recent_floor.max(evicted.cursor);
+        }
+        state.recent_events.push_back(ev);
         state.fan_out_frame(frame, None);
     }
 
@@ -567,7 +581,7 @@ impl Lobby {
 }
 
 impl LobbyState {
-    fn ready(&self, user: &UserId, conn: ConnId, history: HistoryRead) -> Ready {
+    fn ready(&self, user: &UserId, conn: ConnId, sync: SyncRead) -> Ready {
         let mut members: Vec<Member> = self
             .members
             .values()
@@ -591,10 +605,8 @@ impl LobbyState {
             members,
             access_requests,
             emotes: self.emotes.values().cloned().collect(),
-            last_message_seq: self.last_message_seq,
-            last_change_rev: self.last_change_rev,
-            history: history.history,
-            history_rev: history.rev,
+            cursor: sync.cursor,
+            sync: sync.sync,
         }
     }
 
@@ -834,6 +846,57 @@ impl LobbyState {
     }
 }
 
+/// Mirrors `db::messages` scrubbing inside `LobbyState::recent_events` so edited/deleted text
+/// cannot cross the wire via the `register` top-up window after being scrubbed on disk.
+fn scrub_recent_events(
+    recent: &mut VecDeque<SequencedEvent>,
+    incoming: &lobby_protocol::ChatEvent,
+) {
+    use lobby_protocol::ChatEvent;
+    match incoming {
+        ChatEvent::Edited {
+            message_id,
+            content,
+            edited_at,
+        } => {
+            recent.retain(|ev| {
+                !matches!(&ev.event, ChatEvent::Edited { message_id: mid, .. } if mid == message_id)
+            });
+            for ev in recent.iter_mut() {
+                if let ChatEvent::Created { message } = &mut ev.event
+                    && message.id == *message_id
+                {
+                    message.content.clone_from(content);
+                    message.edited_at = Some(*edited_at);
+                }
+            }
+        }
+        ChatEvent::Deleted { message_id } => {
+            recent.retain(|ev| match &ev.event {
+                ChatEvent::Created { message } => message.id != *message_id,
+                ChatEvent::Edited {
+                    message_id: mid, ..
+                }
+                | ChatEvent::ReactionSet {
+                    message_id: mid, ..
+                } => mid != message_id,
+                ChatEvent::Deleted { .. } => true,
+            });
+            for ev in recent.iter_mut() {
+                if let ChatEvent::Created { message } = &mut ev.event
+                    && let Some(reply) = message.reply_to.as_mut()
+                    && reply.id == *message_id
+                {
+                    reply.author = None;
+                    reply.content = None;
+                    reply.deleted = true;
+                }
+            }
+        }
+        ChatEvent::Created { .. } | ChatEvent::ReactionSet { .. } => {}
+    }
+}
+
 /// A Lobby of `profiles` (the first is the owner) that talks to the returned SFU inbox.
 #[cfg(test)]
 pub(crate) fn test_lobby(profiles: &[Profile]) -> (Lobby, crate::sfu::SfuInbox) {
@@ -860,8 +923,7 @@ pub(crate) fn test_lobby(profiles: &[Profile]) -> (Lobby, crate::sfu::SfuInbox) 
         profiles: profiles.to_vec(),
         access_requests: Vec::new(),
         emotes: Vec::new(),
-        last_message_seq: 7,
-        last_change_rev: 0,
+        cursor: 7,
         send_every: Duration::from_millis(200),
     };
     (Lobby::new(seed, sfu, caps), inbox)

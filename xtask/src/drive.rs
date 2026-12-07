@@ -305,7 +305,7 @@ impl Server {
                  [database]\npath = \"{db}\"\n\n[storage]\nblob_root = \"{blobs}\"\n\n\
                  [auth]\n{auth}\n[smtp]\nhost = \"127.0.0.1\"\nport = {smtp}\nfrom = \"Lobby <noreply@lobby.test>\"\n\n\
                  [sfu]\nudp_bind = \"127.0.0.1:{udp}\"\ntcp_bind = \"127.0.0.1:{sfu_tcp}\"\nadvertise_ips = [\"127.0.0.1\"]\n",
-                db = slashes(&dir.join("lobby.db")),
+                db = slashes(&dir.join("lobby.redb")),
                 blobs = slashes(&dir.join("blobs")),
             ),
         )
@@ -325,7 +325,7 @@ impl Server {
 
     fn create_members(&self, names: &[String]) -> Result<(), String> {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        lobby_server::testing::seed_members_blocking(&self.dir.join("lobby.db"), &names)
+        lobby_server::testing::seed_members_blocking(&self.dir.join("lobby.redb"), &names)
     }
 
     fn start(&mut self, bin: &Path) -> Result<(), String> {
@@ -893,7 +893,8 @@ pub fn run(opts: &Options) -> Result<String, String> {
                     if c.child.is_some() {
                         return Err("close it first".into());
                     }
-                    fs::write(c.dir.join("state.json"), "{ not json").map_err(|e| e.to_string())?;
+                    fs::write(c.dir.join("lobby.redb"), b"{ not a valid redb file }")
+                        .map_err(|e| e.to_string())?;
                     Ok(json!({"ok": true}))
                 }
                 _ => {

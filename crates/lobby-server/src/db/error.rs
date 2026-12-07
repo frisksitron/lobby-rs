@@ -1,35 +1,47 @@
-use sqlx::error::ErrorKind;
-
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
-    /// A UNIQUE or PRIMARY KEY constraint; the message names the column.
+    /// A unique constraint failed; the message names what collided.
     #[error("constraint failed: {0}")]
     Conflict(String),
-    #[error("database busy")]
-    Busy,
-    /// No connection within [`super::ACQUIRE_TIMEOUT`].
-    #[error("database did not answer in time")]
-    Timeout,
-    /// A stored value that our own types reject: a bug or a hand-edited database.
+    /// A stored value that our own types reject: a bug or a corrupt database.
     #[error("unexpected stored value: {0}")]
     Corrupt(String),
-    #[error(transparent)]
-    Other(sqlx::Error),
+    #[error("storage error: {0}")]
+    Storage(String),
 }
 
-impl From<sqlx::Error> for DbError {
-    fn from(e: sqlx::Error) -> Self {
-        if matches!(e, sqlx::Error::PoolTimedOut) {
-            return DbError::Timeout;
+impl From<redb::StorageError> for DbError {
+    fn from(e: redb::StorageError) -> Self {
+        match e {
+            redb::StorageError::Corrupted(msg) => Self::Corrupt(msg),
+            other => Self::Storage(other.to_string()),
         }
-        if let Some(db) = e.as_database_error() {
-            if db.kind() == ErrorKind::UniqueViolation {
-                return DbError::Conflict(db.message().to_owned());
-            }
-            if db.code().is_some_and(|c| c == "5" || c == "6") {
-                return DbError::Busy;
-            }
+    }
+}
+
+impl From<redb::TransactionError> for DbError {
+    fn from(e: redb::TransactionError) -> Self {
+        match e {
+            redb::TransactionError::Storage(s) => s.into(),
+            other => Self::Storage(other.to_string()),
         }
-        DbError::Other(e)
+    }
+}
+
+impl From<redb::TableError> for DbError {
+    fn from(e: redb::TableError) -> Self {
+        match e {
+            redb::TableError::Storage(s) => s.into(),
+            other => Self::Storage(other.to_string()),
+        }
+    }
+}
+
+impl From<redb::CommitError> for DbError {
+    fn from(e: redb::CommitError) -> Self {
+        match e {
+            redb::CommitError::Storage(s) => s.into(),
+            other => Self::Storage(other.to_string()),
+        }
     }
 }

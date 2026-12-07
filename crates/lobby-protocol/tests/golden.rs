@@ -8,15 +8,15 @@ use std::num::NonZeroU32;
 
 use lobby_protocol::{
     AccessRequest, AccessRequestOutcome, AccessRequestRemoved, AccessToken, Ack, Attachment,
-    AuthorRef, ClientFrame, ClientMsg, DrawingEpoch, DrawingSet, Emote, ErrorBody, ErrorCode,
-    ErrorDetail, ErrorEnvelope, HeldHistory, Hello, Identify, InkBatch, InkPoint, InkRelay,
+    AuthorRef, ChatEvent, ClientFrame, ClientMsg, DrawingEpoch, DrawingSet, Emote, ErrorBody,
+    ErrorCode, ErrorDetail, ErrorEnvelope, Hello, Identify, InkBatch, InkPoint, InkRelay,
     JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, JoinTicket, LobbyInfo, MagicChallenge,
     MagicCode, MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Member, MemberRemoved,
-    Message, MessageChanges, MessageDelete, MessageEdit, MessageId, MessagePage, MessageRemoved,
-    MessageSend, OwnerTransfer, PROTOCOL_VERSION, Presence, PresenceSet, Preview, Quality,
-    RawClientFrame, ReactionSet, Ready, ReadyHistory, RefreshRequest, RefreshToken, RequestLabel,
-    RtcAnswer, RtcOffer, RtcRestart, RtcTrack, ScreenShare, Sdp, ServerMsg, SessionTokens, ShareId,
-    ShareSource, ShareStart, ShareWatch, SignOutRequest, SignedIn, SourceSize, StrokeId,
+    Message, MessageDelete, MessageEdit, MessageId, MessagePage, MessageSend, OwnerTransfer,
+    PROTOCOL_VERSION, Presence, PresenceSet, Preview, Quality, RawClientFrame, ReactionSet, Ready,
+    ReadySync, RefreshRequest, RefreshToken, RequestLabel, RtcAnswer, RtcOffer, RtcRestart,
+    RtcTrack, ScreenShare, Sdp, SequencedEvent, ServerMsg, SessionTokens, ShareId, ShareSource,
+    ShareStart, ShareWatch, SignOutRequest, SignedIn, SourceSize, StrokeId, SyncCursor,
     TrackPurpose, TypingStart, UnixMs, User, UsernameChange, VerifyOutcome, VoiceEndReason,
     VoiceEnded, VoiceFlags, VoiceSessionId, VoiceSpeaking, VoiceState, WaitToken, WatchDropped,
 };
@@ -149,7 +149,6 @@ fn message_sample() -> Message {
         nonce: "9f2c4a1be07d4c55a1d0f3e2b6a7c8d9".into(),
         created_at: UnixMs(1_792_750_245_123),
         edited_at: None,
-        rev: None,
         reply_to: None,
         reactions: Vec::new(),
     }
@@ -207,13 +206,15 @@ fn server_sample(kind: &str) -> ServerMsg {
             ],
             access_requests: vec![access_request_sample()],
             emotes: vec![],
-            last_message_seq: 4182,
-            last_change_rev: 310,
-            history: ReadyHistory::After(MessagePage {
-                messages: vec![message_sample()],
-                has_more: false,
-            }),
-            history_rev: 309,
+            cursor: 310,
+            sync: ReadySync::Delta {
+                events: vec![SequencedEvent {
+                    cursor: 310,
+                    event: ChatEvent::Created {
+                        message: Box::new(message_sample()),
+                    },
+                }],
+            },
         })),
         "ACK" => ServerMsg::Ack(Ack {
             access_expires_at: Some(UnixMs(1_792_751_145_123)),
@@ -277,20 +278,13 @@ fn server_sample(kind: &str) -> ServerMsg {
             frames: 58,
             downlink_bps: Some(4_700_000),
         }),
-        "MESSAGE_CREATE" => ServerMsg::MessageCreate {
-            message: message_sample(),
-        },
-        "MESSAGE_UPDATE" => ServerMsg::MessageUpdate {
-            message: Message {
+        "CHAT_EVENT" => ServerMsg::ChatEvent(SequencedEvent {
+            cursor: 311,
+            event: ChatEvent::Edited {
+                message_id: MessageId::new(4182).unwrap(),
                 content: "**hi** see `y`".into(),
-                edited_at: Some(UnixMs(1_792_750_301_456)),
-                rev: Some(311),
-                ..message_sample()
+                edited_at: UnixMs(1_792_750_301_456),
             },
-        },
-        "MESSAGE_REMOVED" => ServerMsg::MessageRemoved(MessageRemoved {
-            message_id: MessageId::new(4182).unwrap(),
-            rev: 312,
         }),
         "ERROR" => ServerMsg::Error(ErrorBody {
             code: ErrorCode::VoiceJoinCooldown,
@@ -340,9 +334,9 @@ fn client_sample(kind: &str) -> ClientFrame {
             ClientMsg::Identify(Identify {
                 token: AccessToken::new(SECRET_TOKEN),
                 presence: Presence::Dnd,
-                held: Some(HeldHistory {
+                sync: Some(SyncCursor {
                     instance_id: lobby_info_sample().instance_id,
-                    newest: MessageId::new(4181).unwrap(),
+                    cursor: 309,
                 }),
             }),
         ),
@@ -567,6 +561,7 @@ fn message_page_sample() -> MessagePage {
     MessagePage {
         messages: vec![message_sample()],
         has_more: true,
+        cursor: 310,
     }
 }
 
@@ -579,17 +574,6 @@ fn rest_bodies_match_their_snapshots() {
     check_rest("SessionTokens", tokens_sample());
     check_rest("SignedIn", signed_in_sample());
     check_rest("MessagePage", message_page_sample());
-    check_rest(
-        "MessageChanges",
-        MessageChanges {
-            updated: vec![Message {
-                edited_at: Some(UnixMs(1_792_750_301_456)),
-                rev: Some(311),
-                ..message_sample()
-            }],
-            removed: vec![MessageId::new(4183).unwrap()],
-        },
-    );
     check_rest("OwnerTransfer", OwnerTransfer { user_id: bob().id });
     check_rest(
         "ScreenShare-minimal",

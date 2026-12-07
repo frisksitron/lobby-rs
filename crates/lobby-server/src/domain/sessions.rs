@@ -6,7 +6,10 @@ use tracing::warn;
 use super::{Domain, WriteError};
 pub(crate) use crate::db::sessions::Refreshed;
 use crate::{
-    db::sessions::{self, SessionId},
+    db::{
+        DbError,
+        sessions::{self, SessionId},
+    },
     tokens::{Digest, Minted},
 };
 
@@ -19,36 +22,33 @@ pub struct Authenticated {
 }
 
 impl Domain {
-    /// Rotates the session that holds `presented`, or reissues it after a lost response; a reuse
-    /// deletes the session and closes its connection with 4005. The tokens are `minted`'s.
     pub async fn refresh(
         &self,
         presented: Digest,
         minted: Minted,
     ) -> Result<(Refreshed, SessionTokens), WriteError> {
         self.run_at_front_door(move |w| {
-            Box::pin(async move {
-                let now = UnixMs::now();
-                let outcome =
-                    sessions::refresh(&mut w.conn, &presented, &minted.pair(), now).await?;
-                if let Refreshed::ReuseDetected { session, user } = &outcome {
-                    warn!(%user, session = session.0, "refresh token reuse: session revoked");
-                    w.lobby.kick_session(*session);
-                }
-                Ok((outcome, minted.into_tokens()))
-            })
+            let now = UnixMs::now();
+            let tx = w.db.write()?;
+            let outcome = sessions::refresh(&tx, &presented, &minted.pair(), now)?;
+            if !matches!(outcome, Refreshed::Unknown) {
+                tx.commit().map_err(DbError::from)?;
+            }
+            if let Refreshed::ReuseDetected { session, user } = &outcome {
+                warn!(%user, session = session.0, "refresh token reuse: session revoked");
+                w.lobby.kick_session(*session);
+            }
+            Ok((outcome, minted.into_tokens()))
         })
         .await
     }
 
-    /// The first use of the current pair (at most once per rotation). From then on, presenting the
-    /// previous refresh token counts as reuse.
     pub async fn mark_used(&self, access: Digest) -> Result<(), WriteError> {
         self.run(move |w| {
-            Box::pin(async move {
-                sessions::mark_used(&mut w.conn, &access, UnixMs::now()).await?;
-                Ok(())
-            })
+            let tx = w.db.write()?;
+            sessions::mark_used(&tx, &access, UnixMs::now())?;
+            tx.commit().map_err(DbError::from)?;
+            Ok(())
         })
         .await
     }

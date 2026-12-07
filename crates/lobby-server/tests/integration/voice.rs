@@ -329,8 +329,11 @@ async fn a_flood_of_ink_at_a_watcher_who_is_not_reading_never_kicks_or_ends_voic
         "never back to the author"
     );
     assert!(
-        seen.iter()
-            .any(|f| f["t"] == "MESSAGE_CREATE" && f["d"]["message"]["content"] == "anyone there?"),
+        seen.iter().any(|f| {
+            f["t"] == "CHAT_EVENT"
+                && f["d"]["event"]["kind"] == "created"
+                && f["d"]["event"]["message"]["content"] == "anyone there?"
+        }),
         "Chat arrived"
     );
     assert!(

@@ -1,10 +1,10 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
 };
 
 use lobby_client::{
-    Client, DeviceChoice, DspControl, Intent, LobbyOrigin, LobbyState, MediaConfig, MediaPath,
+    Client, ClientStore, DeviceChoice, DspControl, Intent, LobbyOrigin, MediaConfig, MediaPath,
     MicLevel, Older, Phase, SessionHandle, SignedOutWhy, Snapshot, StoredSession, SystemDevices,
     UiEffect, VoicePhase, day_label, local_stamp, today,
 };
@@ -12,7 +12,7 @@ use lobby_protocol::{AccessRequestId, Presence};
 use tokio::runtime::Handle;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::{PersistedStore, lock};
+use crate::lock;
 
 #[uniffi::export(with_foreign)]
 pub trait SessionListener: Send + Sync {
@@ -145,34 +145,29 @@ pub struct MobileSessionSnapshot {
 pub struct MobileSession {
     origin: LobbyOrigin,
     rt: Handle,
-    last_states: Arc<Mutex<HashMap<LobbyOrigin, Arc<LobbyState>>>>,
     handle: Mutex<Option<SessionHandle>>,
     latest: Arc<Mutex<MobileSessionSnapshot>>,
     _watcher: AbortOnDropHandle<()>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     rt: &Handle,
     client: &Client,
-    persisted: Arc<PersistedStore>,
-    last_states: Arc<Mutex<HashMap<LobbyOrigin, Arc<LobbyState>>>>,
+    store: ClientStore,
     origin: LobbyOrigin,
     stored: Option<StoredSession>,
-    cached: Option<Arc<LobbyState>>,
     listener: Arc<dyn SessionListener>,
 ) -> Arc<MobileSession> {
     let (handle, mut updates) = match stored {
-        Some(stored) => client.resume(stored, cached.as_deref()),
+        Some(stored) => client.resume(stored),
         None => client.connect(&origin),
     };
-    let initial = project(&origin, &updates.newest(), &persisted, None, None);
+    let initial = project(&origin, &updates.newest(), &store, None, None);
     let latest = Arc::new(Mutex::new(initial.clone()));
     listener.on_update(initial);
 
     let origin_bg = origin.clone();
     let latest_bg = latest.clone();
-    let last_states_bg = last_states.clone();
     let watcher = rt.spawn(async move {
         let mut needs_auth_reason: Option<String> = None;
         let mut last_issue: Option<String> = None;
@@ -181,9 +176,7 @@ pub(crate) fn start(
             for effect in update.news.0 {
                 match effect {
                     UiEffect::PersistLobby(info) => {
-                        let _ = persisted.update(|state| {
-                            state.upsert(&origin_bg, &info);
-                        });
+                        let _ = store.upsert_lobby(&origin_bg, &info);
                     }
                     UiEffect::NeedsAuth(why) => {
                         needs_auth_reason = Some(signed_out_text(why));
@@ -200,13 +193,10 @@ pub(crate) fn start(
                     _ => {}
                 }
             }
-            if update.snapshot.state.lobby.is_some() {
-                lock(&last_states_bg).insert(origin_bg.clone(), update.snapshot.state.clone());
-            }
             let projected = project(
                 &origin_bg,
                 &update.snapshot,
-                &persisted,
+                &store,
                 needs_auth_reason.clone(),
                 last_issue.clone(),
             );
@@ -218,7 +208,6 @@ pub(crate) fn start(
     Arc::new(MobileSession {
         origin,
         rt: rt.clone(),
-        last_states,
         handle: Mutex::new(Some(handle)),
         latest,
         _watcher: AbortOnDropHandle::new(watcher),
@@ -310,7 +299,6 @@ impl MobileSession {
     }
 
     pub fn sign_out(&self) {
-        lock(&self.last_states).remove(&self.origin);
         if let Some(handle) = lock(&self.handle).take() {
             let task = handle.sign_out();
             let _ = self.rt.block_on(task);
@@ -328,7 +316,7 @@ impl MobileSession {
 fn project(
     origin: &LobbyOrigin,
     snapshot: &Snapshot,
-    persisted: &PersistedStore,
+    store: &ClientStore,
     needs_auth_reason: Option<String>,
     last_issue: Option<String>,
 ) -> MobileSessionSnapshot {
@@ -543,7 +531,7 @@ fn project(
         .collect();
 
     let saved_lobby = (state.lobby.is_none())
-        .then(|| persisted.snapshot().lobby(origin).cloned())
+        .then(|| store.load_persisted().ok()?.lobby(origin).cloned())
         .flatten();
     let lobby_name = state
         .lobby

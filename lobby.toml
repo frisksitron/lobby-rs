@@ -8,7 +8,7 @@ name = "Dev Lobby"
 bind = "127.0.0.1:8080"
 
 [database]
-path = "./data/lobby.db"
+path = "./data/lobby.redb"
 
 [storage]
 blob_root = "./data/blobs"

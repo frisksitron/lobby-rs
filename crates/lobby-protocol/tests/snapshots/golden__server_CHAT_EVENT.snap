@@ -1,0 +1,16 @@
+---
+source: crates/lobby-protocol/tests/golden.rs
+expression: value
+---
+{
+  "d": {
+    "cursor": 311,
+    "event": {
+      "content": "**hi** see `y`",
+      "editedAt": 1792750301456,
+      "kind": "edited",
+      "messageId": 4182
+    }
+  },
+  "t": "CHAT_EVENT"
+}

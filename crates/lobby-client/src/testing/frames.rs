@@ -1,6 +1,6 @@
 use lobby_protocol::{
-    Email, Member, Message, MessagePage, PROTOCOL_VERSION, Presence, Ready, ReadyHistory,
-    ServerMsg, UnixMs, UserId, VoiceEnded,
+    ChatEvent, Email, Member, Message, MessagePage, PROTOCOL_VERSION, Presence, Ready, ReadySync,
+    SequencedEvent, ServerMsg, UnixMs, UserId, VoiceEnded,
 };
 
 use super::FakeLobby;
@@ -103,13 +103,14 @@ pub fn ready(me: &str, others: &[(&str, Presence)]) -> ServerMsg {
         members,
         access_requests: vec![],
         emotes: vec![],
-        last_message_seq: 0,
-        last_change_rev: 0,
-        history: ReadyHistory::Latest(MessagePage {
-            messages: vec![],
-            has_more: false,
-        }),
-        history_rev: 0,
+        cursor: 0,
+        sync: ReadySync::Snapshot {
+            page: MessagePage {
+                messages: vec![],
+                has_more: false,
+                cursor: 0,
+            },
+        },
     }))
 }
 
@@ -133,23 +134,25 @@ pub fn request_id(name: &str) -> lobby_protocol::AccessRequestId {
 }
 
 pub fn message(id: i64, author: &str, content: &str, nonce: &str) -> ServerMsg {
-    ServerMsg::MessageCreate {
-        message: Message {
-            id: lobby_protocol::MessageId::new(id).expect("positive id"),
-            author: lobby_protocol::AuthorRef {
-                id: user_id(author),
-                username: author.into(),
-                avatar: None,
-                deactivated: false,
-            },
-            content: content.into(),
-            attachments: Vec::new(),
-            nonce: nonce.into(),
-            created_at: UnixMs(1_792_750_245_123),
-            edited_at: None,
-            rev: None,
-            reply_to: None,
-            reactions: Vec::new(),
+    ServerMsg::ChatEvent(SequencedEvent {
+        cursor: id.max(1) as u64,
+        event: ChatEvent::Created {
+            message: Box::new(Message {
+                id: lobby_protocol::MessageId::new(id).expect("positive id"),
+                author: lobby_protocol::AuthorRef {
+                    id: user_id(author),
+                    username: author.into(),
+                    avatar: None,
+                    deactivated: false,
+                },
+                content: content.into(),
+                attachments: Vec::new(),
+                nonce: nonce.into(),
+                created_at: UnixMs(1_792_750_245_123),
+                edited_at: None,
+                reply_to: None,
+                reactions: Vec::new(),
+            }),
         },
-    }
+    })
 }

@@ -478,10 +478,13 @@ impl World {
             Step::Corrupt(name) => {
                 let c = self.client(name);
                 if c.app.is_some() {
-                    return Err(format!("close {name} before corrupting its state.json"));
+                    return Err(format!("close {name} before corrupting its store"));
                 }
-                std::fs::write(c.dir.path().join("state.json"), "{ not json")
-                    .map_err(|e| e.to_string())?;
+                std::fs::write(
+                    c.dir.path().join("lobby.redb"),
+                    b"{ not a valid redb file }",
+                )
+                .map_err(|e| e.to_string())?;
             }
             Step::Mark(mark) => {
                 let mut dump = self.dump(on);

@@ -6,7 +6,7 @@ expression: value
   "d": {
     "heartbeatMs": 10000,
     "identifyTimeoutMs": 10000,
-    "protocolVersion": 1,
+    "protocolVersion": 2,
     "serverVersion": "0.1.0"
   },
   "t": "HELLO"

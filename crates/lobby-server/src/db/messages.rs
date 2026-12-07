@@ -1,119 +1,66 @@
-//! `messages`: the Lobby's single Chat. `seq` is the `MessageId`. A deleted Message keeps its
-//! row, emptied, and nothing but a resend of its nonce and the changes feed ever reads it.
-
-use std::{collections::HashMap, str::FromStr};
+//! `messages` and `chat_events`: the Lobby's single Chat and its monotonic sync log. A deleted
+//! Message keeps its tombstone row so a resend of its nonce still sees it.
 
 use lobby_protocol::{
-    AuthorRef, BlobId, Message, MessageChanges, MessageId, Reaction, ReplyRef, UnixMs, UserId,
-    limits,
+    AuthorRef, BlobId, ChatEvent, Message, MessageId, MessagePage, Reaction, ReadySync, ReplyRef,
+    SequencedEvent, SyncCursor, UnixMs, UserId, limits,
 };
-use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
+use redb::{ReadableTable as _, WriteTransaction};
+use tracing::warn;
 
-use super::{Db, DbError, blobs, users};
+use super::{
+    Db, DbError, blobs, codec,
+    schema::{
+        BLOBS, CHAT_EVENTS, LOBBY_SETTINGS, MESSAGES, MESSAGES_BY_NONCE, META, META_NEXT_CURSOR,
+        META_NEXT_SEQ, MessageRow, SETTINGS_KEY, USERS, UserRow, bump_meta_u64, read_meta_u64,
+    },
+    users,
+};
 use crate::blobs::BlobFiles;
 
-#[derive(FromRow)]
-struct Row {
-    seq: i64,
-    content: String,
-    reply_to: Option<i64>,
-    nonce: String,
-    created_at: i64,
-    edited_at: Option<i64>,
-    rev: Option<i64>,
-    author_id: String,
-    username: String,
-    avatar_blob_id: Option<String>,
-    deactivated: bool,
+pub fn current_cursor(db: &Db) -> Result<u64, DbError> {
+    let tx = db.read()?;
+    let meta = tx.open_table(META)?;
+    read_meta_u64(&meta, META_NEXT_CURSOR)
 }
 
-impl TryFrom<Row> for Message {
-    type Error = DbError;
-    fn try_from(r: Row) -> Result<Message, DbError> {
-        let corrupt = |e: lobby_protocol::IdError| DbError::Corrupt(e.to_string());
-        Ok(Message {
-            id: MessageId::new(r.seq).map_err(corrupt)?,
-            author: AuthorRef {
-                id: UserId::from_str(&r.author_id).map_err(corrupt)?,
-                username: r.username,
-                avatar: r
-                    .avatar_blob_id
-                    .map(|id| BlobId::from_str(&id).map_err(corrupt))
-                    .transpose()?,
-                deactivated: r.deactivated,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredMessage {
+    pub cursor: u64,
+    pub message: Message,
+}
+
+impl StoredMessage {
+    pub fn into_event(self) -> SequencedEvent {
+        SequencedEvent {
+            cursor: self.cursor,
+            event: ChatEvent::Created {
+                message: Box::new(self.message),
             },
-            content: r.content,
-            attachments: Vec::new(),
-            reply_to: r
-                .reply_to
-                .map(|seq| {
-                    Ok::<_, DbError>(Box::new(ReplyRef {
-                        id: MessageId::new(seq).map_err(corrupt)?,
-                        author: None,
-                        content: None,
-                        deleted: false,
-                    }))
-                })
-                .transpose()?,
-            reactions: Vec::new(),
-            nonce: r.nonce,
-            created_at: UnixMs(r.created_at),
-            edited_at: r.edited_at.map(UnixMs),
-            rev: r.rev.map(rev).transpose()?,
-        })
+        }
     }
-}
-
-fn rev(r: i64) -> Result<u64, DbError> {
-    u64::try_from(r).map_err(|e| DbError::Corrupt(e.to_string()))
-}
-
-const SELECT: &str = "SELECT m.seq, m.content, m.reply_to, m.nonce, m.created_at, m.edited_at, m.rev,
-        u.id AS author_id, u.username, u.avatar_blob_id, (u.deactivated_at IS NOT NULL) AS deactivated
- FROM messages m JOIN users u ON u.id = m.author_id";
-
-pub async fn last_seq(db: &Db) -> Result<u64, DbError> {
-    let seq: Option<i64> = sqlx::query_scalar("SELECT max(seq) FROM messages")
-        .fetch_one(db.readers())
-        .await?;
-    seq.map_or(Ok(0), rev)
-}
-
-pub async fn last_rev(db: &Db) -> Result<u64, DbError> {
-    let mut conn = db.readers().acquire().await?;
-    newest_rev(&mut conn).await
-}
-
-async fn newest_rev(conn: &mut SqliteConnection) -> Result<u64, DbError> {
-    let last: Option<i64> = sqlx::query_scalar("SELECT max(rev) FROM messages")
-        .fetch_one(&mut *conn)
-        .await?;
-    last.map_or(Ok(0), rev)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Inserted {
-    New(Message),
-    /// `(author, nonce)` was stored before: the stored Message, for the sender only.
-    Duplicate(Message),
+    New(StoredMessage),
+    /// `(author, nonce)` was stored before: the stored Message and its original cursor, for the
+    /// sender only.
+    Duplicate(StoredMessage),
     /// `(author, nonce)` was stored and deleted since. Nothing stored.
     Deleted,
-    /// The claim matched fewer rows than ids (another Member's, expired or already claimed):
-    /// rolled back, nothing stored.
+    /// One or more attachment ids were another Member's, expired, or already claimed.
     AttachmentsUnavailable,
-    /// The author is no longer an active Member: a send that waited for the writer while a ban
-    /// committed. Nothing stored.
+    /// The author is no longer an active Member.
     AuthorRemoved,
     /// `reply_to` points to a Message that does not exist or was deleted.
     ReplyMissing,
 }
 
-/// On the writer the caller holds. The caller broadcasts a `New` Message before it releases
-/// `writer`, so commit order is broadcast order. The duplicate check comes before the claim, so a
-/// resend of a stored Message replays it although its blobs are claimed by now. The author is
-/// checked inside the transaction, so a ban that committed first wins.
-pub async fn insert(
-    writer: &mut SqliteConnection,
+/// Inserts a new Message and appends its `ChatEvent::Created` in the caller's write transaction.
+/// If this returns anything other than `Inserted::New`, the caller does not commit `tx`.
+pub fn insert(
+    tx: &WriteTransaction,
     author: &UserId,
     content: &str,
     nonce: &str,
@@ -121,49 +68,75 @@ pub async fn insert(
     reply_to: Option<MessageId>,
     now: UnixMs,
 ) -> Result<Inserted, DbError> {
-    let mut tx = super::begin_immediate(writer).await?;
-    if users::active_profile(&mut tx, author).await?.is_none() {
-        tx.rollback().await?;
+    if users::active_profile(tx, author)?.is_none() {
         return Ok(Inserted::AuthorRemoved);
     }
     if let Some(target) = reply_to {
-        let exists: Option<i64> =
-            sqlx::query_scalar("SELECT seq FROM messages WHERE seq = ?1 AND deleted_at IS NULL")
-                .bind(target.get())
-                .fetch_optional(&mut *tx)
-                .await?;
-        if exists.is_none() {
-            tx.rollback().await?;
+        let messages = MESSAGES.open_write(tx)?;
+        let exists = MESSAGES
+            .get_in(&messages, target.get())?
+            .is_some_and(|r| r.deleted_at.is_none());
+        if !exists {
             return Ok(Inserted::ReplyMissing);
         }
     }
-    let seq: Option<i64> = sqlx::query_scalar(
-        "INSERT INTO messages (author_id, content, reply_to, nonce, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (author_id, nonce) DO NOTHING RETURNING seq",
-    )
-    .bind(author.as_str())
-    .bind(content)
-    .bind(reply_to.map(MessageId::get))
-    .bind(nonce)
-    .bind(now.0)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(seq) = seq else {
-        tx.rollback().await?;
-        return Ok(match by_nonce(writer, author, nonce).await? {
-            Some(stored) => Inserted::Duplicate(stored),
-            None => Inserted::Deleted,
-        });
+    // Check duplicate `(author, nonce)` before claiming blobs so resends replay cleanly even
+    // after the original blobs were claimed.
+    let existing_id = {
+        let by_nonce = tx.open_table(MESSAGES_BY_NONCE)?;
+        by_nonce.get((author.as_str(), nonce))?.map(|v| v.value())
     };
-    if !attachments.is_empty() && !blobs::claim(&mut tx, seq, attachments, author, now).await? {
-        tx.rollback().await?;
+    if let Some(id) = existing_id {
+        let messages = MESSAGES.open_write(tx)?;
+        let Some(row) = MESSAGES.get_in(&messages, id)? else {
+            return Ok(Inserted::Deleted);
+        };
+        if row.deleted_at.is_some() {
+            return Ok(Inserted::Deleted);
+        }
+        let cursor = row.created_cursor;
+        let users_t = USERS.open_write(tx)?;
+        let blobs_t = BLOBS.open_write(tx)?;
+        let message = hydrate_row(&row, &users_t, &blobs_t, &messages)?;
+        return Ok(Inserted::Duplicate(StoredMessage { cursor, message }));
+    }
+
+    let raw_seq = bump_meta_u64(tx, META_NEXT_SEQ)?;
+    let id = MessageId::new(i64::try_from(raw_seq).map_err(|e| DbError::Corrupt(e.to_string()))?)
+        .map_err(|e| DbError::Corrupt(e.to_string()))?;
+    if !attachments.is_empty() && !blobs::claim(tx, id, attachments, author, now)? {
         return Ok(Inserted::AttachmentsUnavailable);
     }
-    // The AuthorRef is read fresh, inside the same transaction.
-    let message = by_seq(&mut tx, seq).await?;
-    tx.commit().await?;
-    Ok(Inserted::New(message))
+    let cursor = bump_meta_u64(tx, META_NEXT_CURSOR)?;
+    let row = MessageRow {
+        id,
+        author_id: author.clone(),
+        content: content.to_owned(),
+        reply_to,
+        nonce: nonce.to_owned(),
+        created_at: now,
+        edited_at: None,
+        deleted_at: None,
+        created_cursor: cursor,
+        attachment_ids: attachments.to_vec(),
+        reactions: Vec::new(),
+    };
+    {
+        let mut by_nonce = tx.open_table(MESSAGES_BY_NONCE)?;
+        by_nonce.insert((author.as_str(), nonce), id.get())?;
+    }
+    let message = {
+        let mut messages = MESSAGES.open_write(tx)?;
+        MESSAGES.insert_in(&mut messages, id.get(), &row)?;
+        let users_t = USERS.open_write(tx)?;
+        let blobs_t = BLOBS.open_write(tx)?;
+        hydrate_row(&row, &users_t, &blobs_t, &messages)?
+    };
+    let event = ChatEvent::Created {
+        message: Box::new(message.clone()),
+    };
+    append_event(tx, cursor, &event)?;
+    Ok(Inserted::New(StoredMessage { cursor, message }))
 }
 
 /// Why an edit or a delete changed nothing. Nothing was written.
@@ -172,98 +145,92 @@ pub enum NotChanged {
     /// No such Message, or it was deleted.
     Missing,
     NotAuthor,
-    /// The author is no longer an active Member, as in [`Inserted::AuthorRemoved`].
+    /// The author is no longer an active Member.
     AuthorRemoved,
 }
 
-/// Inside `tx`: whether `author` may change Message `id`.
-async fn check_author(
-    tx: &mut SqliteConnection,
+fn check_author(
+    tx: &WriteTransaction,
     author: &UserId,
     id: MessageId,
-) -> Result<Result<(), NotChanged>, DbError> {
-    if users::active_profile(tx, author).await?.is_none() {
+) -> Result<Result<MessageRow, NotChanged>, DbError> {
+    if users::active_profile(tx, author)?.is_none() {
         return Ok(Err(NotChanged::AuthorRemoved));
     }
-    let by: Option<String> =
-        sqlx::query_scalar("SELECT author_id FROM messages WHERE seq = ?1 AND deleted_at IS NULL")
-            .bind(id.get())
-            .fetch_optional(&mut *tx)
-            .await?;
-    Ok(match by {
-        None => Err(NotChanged::Missing),
-        Some(by) if by != author.as_str() => Err(NotChanged::NotAuthor),
-        Some(_) => Ok(()),
-    })
+    let messages = MESSAGES.open_write(tx)?;
+    let Some(row) = MESSAGES.get_in(&messages, id.get())? else {
+        return Ok(Err(NotChanged::Missing));
+    };
+    if row.deleted_at.is_some() {
+        return Ok(Err(NotChanged::Missing));
+    }
+    if &row.author_id != author {
+        return Ok(Err(NotChanged::NotAuthor));
+    }
+    Ok(Ok(row))
 }
 
-/// On the writer the caller holds, which broadcasts the edited Message before it releases it.
-/// The edit takes the next change revision; the writer is the only one, so none repeats.
-pub async fn edit(
-    writer: &mut SqliteConnection,
+pub fn edit(
+    tx: &WriteTransaction,
     author: &UserId,
     id: MessageId,
     content: &str,
     now: UnixMs,
-) -> Result<Result<Message, NotChanged>, DbError> {
-    let mut tx = super::begin_immediate(writer).await?;
-    if let Err(no) = check_author(&mut tx, author, id).await? {
-        tx.rollback().await?;
-        return Ok(Err(no));
+) -> Result<Result<SequencedEvent, NotChanged>, DbError> {
+    let mut row = match check_author(tx, author, id)? {
+        Ok(row) => row,
+        Err(no) => return Ok(Err(no)),
+    };
+    row.content = content.to_owned();
+    row.edited_at = Some(now);
+    {
+        let mut messages = MESSAGES.open_write(tx)?;
+        MESSAGES.insert_in(&mut messages, row.id.get(), &row)?;
     }
-    sqlx::query(
-        "UPDATE messages SET content = ?2, edited_at = ?3,
-             rev = (SELECT coalesce(max(rev), 0) + 1 FROM messages)
-         WHERE seq = ?1",
-    )
-    .bind(id.get())
-    .bind(content)
-    .bind(now.0)
-    .execute(&mut *tx)
-    .await?;
-    let message = by_seq(&mut tx, id.get()).await?;
-    tx.commit().await?;
-    Ok(Ok(message))
+    let cursor = bump_meta_u64(tx, META_NEXT_CURSOR)?;
+    scrub_edited_events(tx, id, row.created_cursor, &row.content, now)?;
+    let event = ChatEvent::Edited {
+        message_id: id,
+        content: row.content,
+        edited_at: now,
+    };
+    append_event(tx, cursor, &event)?;
+    Ok(Ok(SequencedEvent { cursor, event }))
 }
 
 #[derive(Debug)]
 pub struct Deleted {
-    /// For the caller to delete after the commit.
+    /// For the caller to discard after the commit.
     pub files: Vec<BlobFiles>,
-    pub rev: u64,
+    pub event: SequencedEvent,
 }
 
-/// On the writer the caller holds. The row stays, emptied, under the next change revision; its
-/// attachments' rows go. History pages by `seq` and skips it, so its gap pages like any other.
-pub async fn delete(
-    writer: &mut SqliteConnection,
+pub fn delete(
+    tx: &WriteTransaction,
     author: &UserId,
     id: MessageId,
     now: UnixMs,
 ) -> Result<Result<Deleted, NotChanged>, DbError> {
-    let mut tx = super::begin_immediate(writer).await?;
-    if let Err(no) = check_author(&mut tx, author, id).await? {
-        tx.rollback().await?;
-        return Ok(Err(no));
+    let mut row = match check_author(tx, author, id)? {
+        Ok(row) => row,
+        Err(no) => return Ok(Err(no)),
+    };
+    let files = blobs::take_of_message(tx, &row.attachment_ids)?;
+    row.content.clear();
+    row.deleted_at = Some(now);
+    row.attachment_ids.clear();
+    row.reactions.clear();
+    {
+        let mut messages = MESSAGES.open_write(tx)?;
+        MESSAGES.insert_in(&mut messages, row.id.get(), &row)?;
     }
-    let files = blobs::take_of_message(&mut tx, id.get()).await?;
-    sqlx::query("DELETE FROM message_reactions WHERE message_seq = ?1")
-        .bind(id.get())
-        .execute(&mut *tx)
-        .await?;
-    let changed: i64 = sqlx::query_scalar(
-        "UPDATE messages SET content = '', deleted_at = ?2,
-             rev = (SELECT coalesce(max(rev), 0) + 1 FROM messages)
-         WHERE seq = ?1 RETURNING rev",
-    )
-    .bind(id.get())
-    .bind(now.0)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    let cursor = bump_meta_u64(tx, META_NEXT_CURSOR)?;
+    scrub_deleted_events(tx, id, row.created_cursor)?;
+    let event = ChatEvent::Deleted { message_id: id };
+    append_event(tx, cursor, &event)?;
     Ok(Ok(Deleted {
         files,
-        rev: rev(changed)?,
+        event: SequencedEvent { cursor, event },
     }))
 }
 
@@ -275,228 +242,467 @@ pub enum ReactionRefused {
 }
 
 /// Idempotently adds (`active = true`) or removes (`active = false`) a Member's reaction on a
-/// Message. Returns `Ok(Ok(Some(message)))` when the reaction set changed and `messages.rev`
-/// bumped, or `Ok(Ok(None))` when it was already in the requested state.
-pub async fn set_reaction(
-    writer: &mut SqliteConnection,
+/// Message. Returns `Ok(Ok(Some(event)))` when the reaction set changed, or `Ok(Ok(None))` when
+/// already in the requested state.
+pub fn set_reaction(
+    tx: &WriteTransaction,
     user: &UserId,
     id: MessageId,
     emoji: &str,
     active: bool,
-    now: UnixMs,
-) -> Result<Result<Option<Message>, ReactionRefused>, DbError> {
-    let mut tx = super::begin_immediate(writer).await?;
-    if users::active_profile(&mut tx, user).await?.is_none() {
-        tx.rollback().await?;
+) -> Result<Result<Option<SequencedEvent>, ReactionRefused>, DbError> {
+    if users::active_profile(tx, user)?.is_none() {
         return Ok(Err(ReactionRefused::AuthorRemoved));
     }
-    let exists: Option<i64> =
-        sqlx::query_scalar("SELECT seq FROM messages WHERE seq = ?1 AND deleted_at IS NULL")
-            .bind(id.get())
-            .fetch_optional(&mut *tx)
-            .await?;
-    if exists.is_none() {
-        tx.rollback().await?;
-        return Ok(Err(ReactionRefused::Missing));
-    }
+    let mut row = {
+        let messages = MESSAGES.open_write(tx)?;
+        let Some(row) = MESSAGES.get_in(&messages, id.get())? else {
+            return Ok(Err(ReactionRefused::Missing));
+        };
+        if row.deleted_at.is_some() {
+            return Ok(Err(ReactionRefused::Missing));
+        }
+        row
+    };
     let changed = if active {
-        let already: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM message_reactions
-             WHERE message_seq = ?1 AND user_id = ?2 AND emoji = ?3",
-        )
-        .bind(id.get())
-        .bind(user.as_str())
-        .bind(emoji)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if already.is_some() {
-            false
-        } else {
-            let emoji_exists: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM message_reactions WHERE message_seq = ?1 AND emoji = ?2 LIMIT 1",
-            )
-            .bind(id.get())
-            .bind(emoji)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if emoji_exists.is_none() {
-                let distinct: i64 = sqlx::query_scalar(
-                    "SELECT count(DISTINCT emoji) FROM message_reactions WHERE message_seq = ?1",
-                )
-                .bind(id.get())
-                .fetch_one(&mut *tx)
-                .await?;
-                if distinct >= limits::REACTIONS_PER_MESSAGE_MAX as i64 {
-                    tx.rollback().await?;
-                    return Ok(Err(ReactionRefused::TooManyReactions));
-                }
+        if let Some(group) = row.reactions.iter_mut().find(|r| r.emoji == emoji) {
+            if group.users.contains(user) {
+                false
+            } else {
+                group.users.push(user.clone());
+                true
             }
-            sqlx::query(
-                "INSERT INTO message_reactions (message_seq, user_id, emoji, created_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-            )
-            .bind(id.get())
-            .bind(user.as_str())
-            .bind(emoji)
-            .bind(now.0)
-            .execute(&mut *tx)
-            .await?;
+        } else {
+            if row.reactions.len() >= limits::REACTIONS_PER_MESSAGE_MAX {
+                return Ok(Err(ReactionRefused::TooManyReactions));
+            }
+            row.reactions.push(Reaction {
+                emoji: emoji.to_owned(),
+                users: vec![user.clone()],
+            });
             true
         }
+    } else if let Some(pos) = row.reactions.iter().position(|r| r.emoji == emoji) {
+        let before = row.reactions[pos].users.len();
+        row.reactions[pos].users.retain(|u| u != user);
+        let removed = row.reactions[pos].users.len() != before;
+        if row.reactions[pos].users.is_empty() {
+            row.reactions.remove(pos);
+        }
+        removed
     } else {
-        let res = sqlx::query(
-            "DELETE FROM message_reactions WHERE message_seq = ?1 AND user_id = ?2 AND emoji = ?3",
-        )
-        .bind(id.get())
-        .bind(user.as_str())
-        .bind(emoji)
-        .execute(&mut *tx)
-        .await?;
-        res.rows_affected() > 0
+        false
     };
     if !changed {
-        tx.commit().await?;
         return Ok(Ok(None));
     }
-    sqlx::query(
-        "UPDATE messages SET rev = (SELECT coalesce(max(rev), 0) + 1 FROM messages)
-         WHERE seq = ?1",
-    )
-    .bind(id.get())
-    .execute(&mut *tx)
-    .await?;
-    let message = by_seq(&mut tx, id.get()).await?;
-    tx.commit().await?;
-    Ok(Ok(Some(message)))
+    {
+        let mut messages = MESSAGES.open_write(tx)?;
+        MESSAGES.insert_in(&mut messages, row.id.get(), &row)?;
+    }
+    let cursor = bump_meta_u64(tx, META_NEXT_CURSOR)?;
+    let event = ChatEvent::ReactionSet {
+        message_id: id,
+        user_id: user.clone(),
+        emoji: emoji.to_owned(),
+        active,
+    };
+    append_event(tx, cursor, &event)?;
+    Ok(Ok(Some(SequencedEvent { cursor, event })))
 }
 
-/// The Messages edited or deleted after change revision `after`, each once as it is now, the
-/// oldest change first.
-pub async fn changes(db: &Db, after: u64) -> Result<MessageChanges, DbError> {
-    let after = i64::try_from(after).unwrap_or(i64::MAX);
-    let take = i64::try_from(limits::CHANGES_MAX).unwrap_or(i64::MAX);
-    let mut conn = db.readers().acquire().await?;
-    let rows: Vec<Row> = sqlx::query_as(const_format(
-        SELECT,
-        " WHERE m.rev > ?1 AND m.deleted_at IS NULL ORDER BY m.rev LIMIT ?2",
-    ))
-    .bind(after)
-    .bind(take)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut updated = rows
-        .into_iter()
-        .map(Message::try_from)
-        .collect::<Result<Vec<_>, _>>()?;
-    with_attachments(&mut conn, &mut updated).await?;
-    let removed: Vec<i64> = sqlx::query_scalar(
-        "SELECT seq FROM messages WHERE rev > ?1 AND deleted_at IS NOT NULL ORDER BY rev LIMIT ?2",
-    )
-    .bind(after)
-    .bind(take)
-    .fetch_all(&mut *conn)
-    .await?;
-    let removed = removed
-        .into_iter()
-        .map(|seq| MessageId::new(seq).map_err(|e| DbError::Corrupt(e.to_string())))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(MessageChanges { updated, removed })
+fn append_event(tx: &WriteTransaction, cursor: u64, event: &ChatEvent) -> Result<(), DbError> {
+    let mut events = CHAT_EVENTS.open_write(tx)?;
+    CHAT_EVENTS.insert_in(&mut events, cursor, event)
 }
 
-async fn with_attachments(
-    conn: &mut SqliteConnection,
-    messages: &mut [Message],
+/// Scrubs pre-edit content from any retained `Created`/`Edited` events for `id` so old text never
+/// remains on disk or crosses the wire in a future `ReadySync::Delta`.
+fn scrub_edited_events(
+    tx: &WriteTransaction,
+    id: MessageId,
+    from_cursor: u64,
+    new_content: &str,
+    edited_at: UnixMs,
 ) -> Result<(), DbError> {
-    if messages.is_empty() {
-        return Ok(());
+    let mut events = CHAT_EVENTS.open_write(tx)?;
+    let mut to_update: Vec<(u64, ChatEvent)> = Vec::new();
+    let mut to_remove: Vec<u64> = Vec::new();
+    for entry in events.range(from_cursor..)? {
+        let (k, v) = entry?;
+        let mut ev = match codec::decode::<ChatEvent>(v.value()) {
+            Ok(ev) => ev,
+            Err(e) => {
+                warn!(cursor = k.value(), error = %e, "corrupt chat_events entry during edit scrub");
+                continue;
+            }
+        };
+        match &mut ev {
+            ChatEvent::Created { message } if message.id == id => {
+                message.content = new_content.to_owned();
+                message.edited_at = Some(edited_at);
+                to_update.push((k.value(), ev));
+            }
+            ChatEvent::Edited { message_id, .. } if *message_id == id => {
+                to_remove.push(k.value());
+            }
+            _ => {}
+        }
     }
-    let seqs: Vec<i64> = messages.iter().map(|m| m.id.get()).collect();
-    let mut attachments = blobs::of_messages(conn, &seqs).await?;
-    for m in messages.iter_mut() {
-        m.attachments = attachments.remove(&m.id.get()).unwrap_or_default();
+    for (k, ev) in to_update {
+        CHAT_EVENTS.insert_in(&mut events, k, &ev)?;
     }
-    with_replies(conn, messages).await?;
-    with_reactions(conn, messages).await?;
+    for k in to_remove {
+        events.remove(k)?;
+    }
     Ok(())
 }
 
-#[derive(FromRow)]
-struct ReplyRow {
-    seq: i64,
-    content: String,
-    deleted: bool,
-    author_id: String,
-    username: String,
-    avatar_blob_id: Option<String>,
-    deactivated: bool,
-}
-
-async fn with_replies(
-    conn: &mut SqliteConnection,
-    messages: &mut [Message],
+/// Removes all retained events for a deleted Message and blanks any `ReplyRef` snippet quoting it
+/// in later `Created` events so deleted text never lingers on disk or replays in a Delta.
+fn scrub_deleted_events(
+    tx: &WriteTransaction,
+    id: MessageId,
+    from_cursor: u64,
 ) -> Result<(), DbError> {
-    let mut ids: Vec<i64> = messages
-        .iter()
-        .filter_map(|m| m.reply_to.as_ref().map(|r| r.id.get()))
-        .collect();
-    if ids.is_empty() {
-        return Ok(());
-    }
-    ids.sort_unstable();
-    ids.dedup();
-    let mut q = QueryBuilder::<Sqlite>::new(
-        "SELECT m.seq, m.content, (m.deleted_at IS NOT NULL) AS deleted,
-                u.id AS author_id, u.username, u.avatar_blob_id,
-                (u.deactivated_at IS NOT NULL) AS deactivated
-         FROM messages m JOIN users u ON u.id = m.author_id
-         WHERE m.seq IN (",
-    );
-    let mut sep = q.separated(", ");
-    for id in &ids {
-        sep.push_bind(*id);
-    }
-    sep.push_unseparated(")");
-    let rows: Vec<ReplyRow> = q.build_query_as().fetch_all(&mut *conn).await?;
-    let corrupt = |e: lobby_protocol::IdError| DbError::Corrupt(e.to_string());
-    let mut map: HashMap<i64, ReplyRef> = HashMap::with_capacity(rows.len());
-    for r in rows {
-        let id = MessageId::new(r.seq).map_err(corrupt)?;
-        let reply = if r.deleted {
-            ReplyRef {
-                id,
-                author: None,
-                content: None,
-                deleted: true,
-            }
-        } else {
-            let snippet = truncate_snippet(&r.content, limits::REPLY_SNIPPET_MAX_CHARS);
-            ReplyRef {
-                id,
-                author: Some(AuthorRef {
-                    id: UserId::from_str(&r.author_id).map_err(corrupt)?,
-                    username: r.username,
-                    avatar: r
-                        .avatar_blob_id
-                        .map(|id| BlobId::from_str(&id).map_err(corrupt))
-                        .transpose()?,
-                    deactivated: r.deactivated,
-                }),
-                content: Some(snippet),
-                deleted: false,
+    let mut events = CHAT_EVENTS.open_write(tx)?;
+    let mut to_remove: Vec<u64> = Vec::new();
+    let mut to_update: Vec<(u64, ChatEvent)> = Vec::new();
+    for entry in events.range(from_cursor..)? {
+        let (k, v) = entry?;
+        let mut ev = match codec::decode::<ChatEvent>(v.value()) {
+            Ok(ev) => ev,
+            Err(e) => {
+                warn!(cursor = k.value(), error = %e, "corrupt chat_events entry during delete scrub");
+                continue;
             }
         };
-        map.insert(r.seq, reply);
+        match &mut ev {
+            ChatEvent::Created { message } if message.id == id => {
+                to_remove.push(k.value());
+            }
+            ChatEvent::Created { message } => {
+                if let Some(reply) = message.reply_to.as_deref_mut()
+                    && reply.id == id
+                    && !reply.deleted
+                {
+                    reply.deleted = true;
+                    reply.content = None;
+                    reply.author = None;
+                    to_update.push((k.value(), ev));
+                }
+            }
+            ChatEvent::Edited { message_id, .. }
+            | ChatEvent::Deleted { message_id }
+            | ChatEvent::ReactionSet { message_id, .. }
+                if *message_id == id =>
+            {
+                to_remove.push(k.value());
+            }
+            _ => {}
+        }
     }
-    for m in messages.iter_mut() {
-        if let Some(reply) = m.reply_to.as_deref_mut() {
-            if let Some(hydrated) = map.get(&reply.id.get()) {
-                *reply = hydrated.clone();
-            } else {
-                reply.deleted = true;
+    for (k, ev) in to_update {
+        CHAT_EVENTS.insert_in(&mut events, k, &ev)?;
+    }
+    for k in to_remove {
+        events.remove(k)?;
+    }
+    Ok(())
+}
+
+/// Deletes `chat_events` older than the `SYNC_DELTA_MAX` window: anything older is never served as
+/// a delta and would be dead weight.
+pub fn prune_events(tx: &WriteTransaction) -> Result<u64, DbError> {
+    let current = {
+        let meta = tx.open_table(META)?;
+        read_meta_u64(&meta, META_NEXT_CURSOR)?
+    };
+    let cutoff = current.saturating_sub(limits::SYNC_DELTA_MAX as u64);
+    if cutoff == 0 {
+        return Ok(0);
+    }
+    let mut events = CHAT_EVENTS.open_write(tx)?;
+    let mut to_remove = Vec::new();
+    for entry in events.range(..=cutoff)? {
+        let (k, _) = entry?;
+        to_remove.push(k.value());
+        if to_remove.len() >= super::admission::CLEANUP_BATCH {
+            break;
+        }
+    }
+    for k in &to_remove {
+        events.remove(*k)?;
+    }
+    Ok(to_remove.len() as u64)
+}
+
+/// One MVCC read for `READY`: either a delta of missed events or a fresh latest page, paired with
+/// the exact cursor of the snapshot.
+pub struct SyncRead {
+    pub cursor: u64,
+    pub sync: ReadySync,
+}
+
+/// Maximum raw CBOR byte size of events packed into one `ReadySync::Delta` frame; larger deltas
+/// fall back to `ReadySync::Snapshot` so a burst of max-size Messages cannot exceed the client's
+/// 16 MiB WebSocket message limit (`RESPONSE_MAX_BYTES`) and loop reconnects.
+const READY_DELTA_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+pub fn ready_sync(db: &Db, client_sync: Option<&SyncCursor>) -> Result<SyncRead, DbError> {
+    let tx = db.read()?;
+    let meta = tx.open_table(META)?;
+    let current = read_meta_u64(&meta, META_NEXT_CURSOR)?;
+    let settings = LOBBY_SETTINGS
+        .get_read(&tx, SETTINGS_KEY)?
+        .ok_or_else(|| DbError::Corrupt("missing lobby_settings row".into()))?;
+    let instance = &settings.instance_id;
+
+    if let Some(c) = client_sync
+        && &c.instance_id == instance
+        && c.cursor <= current
+        && (current - c.cursor) <= limits::SYNC_DELTA_MAX as u64
+    {
+        let events_table = CHAT_EVENTS.open_read(&tx)?;
+        let mut events = Vec::with_capacity((current - c.cursor) as usize);
+        let mut total_bytes = 0usize;
+        let mut delta_ok = true;
+        if c.cursor < current {
+            for entry in events_table.range((c.cursor + 1)..=current)? {
+                let (k, v) = entry?;
+                total_bytes = total_bytes.saturating_add(v.value().len());
+                if total_bytes > READY_DELTA_MAX_BYTES {
+                    delta_ok = false;
+                    break;
+                }
+                match codec::decode::<ChatEvent>(v.value()) {
+                    Ok(event) => events.push(SequencedEvent {
+                        cursor: k.value(),
+                        event,
+                    }),
+                    Err(e) => {
+                        warn!(cursor = k.value(), error = %e, "chat_events decode failed; falling back to snapshot");
+                        delta_ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if delta_ok {
+            return Ok(SyncRead {
+                cursor: current,
+                sync: ReadySync::Delta { events },
+            });
+        }
+    }
+
+    let (messages, has_more) = read_page(&tx, Page::Latest, limits::HISTORY_DEFAULT)?;
+    Ok(SyncRead {
+        cursor: current,
+        sync: ReadySync::Snapshot {
+            page: MessagePage {
+                messages,
+                has_more,
+                cursor: current,
+            },
+        },
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Latest,
+    Before(MessageId),
+}
+
+/// One page, ascending by id, with `has_more` and the MVCC snapshot's chat cursor.
+pub fn page(db: &Db, page: Page, limit: u8) -> Result<MessagePage, DbError> {
+    let tx = db.read()?;
+    let meta = tx.open_table(META)?;
+    let cursor = read_meta_u64(&meta, META_NEXT_CURSOR)?;
+    let (messages, has_more) = read_page(&tx, page, limit)?;
+    Ok(MessagePage {
+        messages,
+        has_more,
+        cursor,
+    })
+}
+
+fn read_page(
+    tx: &redb::ReadTransaction,
+    page: Page,
+    limit: u8,
+) -> Result<(Vec<Message>, bool), DbError> {
+    let messages_t = MESSAGES.open_read(tx)?;
+    let users_t = USERS.open_read(tx)?;
+    let blobs_t = BLOBS.open_read(tx)?;
+    let want = usize::from(limit);
+    let mut rows = Vec::with_capacity(want + 1);
+    let iter = match page {
+        Page::Latest => messages_t.range(..)?,
+        Page::Before(id) => messages_t.range(..id.get())?,
+    };
+    for entry in iter.rev() {
+        let (_, v) = entry?;
+        let row: MessageRow = codec::decode(v.value())?;
+        if row.deleted_at.is_some() {
+            continue;
+        }
+        rows.push(row);
+        if rows.len() > want {
+            break;
+        }
+    }
+    let has_more = rows.len() > want;
+    rows.truncate(want);
+    rows.reverse();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        out.push(hydrate_row(row, &users_t, &blobs_t, &messages_t)?);
+    }
+    Ok((out, has_more))
+}
+
+/// Full-text search over active Messages, newest first, and whether older matches exist.
+/// Splits the query on whitespace and requires every non-empty term containing an alphanumeric
+/// character to match case-insensitively inside the Message content.
+pub fn search(
+    db: &Db,
+    raw_query: &str,
+    author: Option<&UserId>,
+    before: Option<MessageId>,
+    limit: u8,
+) -> Result<MessagePage, DbError> {
+    let tx = db.read()?;
+    let meta = tx.open_table(META)?;
+    let cursor = read_meta_u64(&meta, META_NEXT_CURSOR)?;
+    let terms = search_terms(raw_query);
+    if terms.is_empty() {
+        return Ok(MessagePage {
+            messages: Vec::new(),
+            has_more: false,
+            cursor,
+        });
+    }
+    let messages_t = MESSAGES.open_read(&tx)?;
+    let users_t = USERS.open_read(&tx)?;
+    let blobs_t = BLOBS.open_read(&tx)?;
+    let want = usize::from(limit);
+    let mut matched = Vec::with_capacity(want + 1);
+    let iter = match before {
+        Some(id) => messages_t.range(..id.get())?,
+        None => messages_t.range(..)?,
+    };
+    for entry in iter.rev() {
+        let (_, v) = entry?;
+        let row: MessageRow = codec::decode(v.value())?;
+        if row.deleted_at.is_some() || row.content.is_empty() {
+            continue;
+        }
+        if let Some(a) = author
+            && &row.author_id != a
+        {
+            continue;
+        }
+        let hay = row.content.to_lowercase();
+        if terms.iter().all(|t| hay.contains(t.as_str())) {
+            matched.push(row);
+            if matched.len() > want {
+                break;
             }
         }
     }
-    Ok(())
+    let has_more = matched.len() > want;
+    matched.truncate(want);
+    let mut out = Vec::with_capacity(matched.len());
+    for row in &matched {
+        out.push(hydrate_row(row, &users_t, &blobs_t, &messages_t)?);
+    }
+    Ok(MessagePage {
+        messages: out,
+        has_more,
+        cursor,
+    })
+}
+
+fn search_terms(raw: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for term in raw.split_whitespace() {
+        let clean: String = term
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .to_lowercase();
+        if clean.chars().any(char::is_alphanumeric) {
+            terms.push(clean);
+        }
+    }
+    terms
+}
+
+fn hydrate_row(
+    row: &MessageRow,
+    users_t: &impl redb::ReadableTable<&'static str, &'static [u8]>,
+    blobs_t: &impl redb::ReadableTable<&'static str, &'static [u8]>,
+    messages_t: &impl redb::ReadableTable<i64, &'static [u8]>,
+) -> Result<Message, DbError> {
+    let id = row.id;
+    let author = author_ref(users_t, &row.author_id)?;
+    let mut attachments = Vec::with_capacity(row.attachment_ids.len());
+    for blob_id in &row.attachment_ids {
+        if let Some(blob) = BLOBS.get_in(blobs_t, blob_id.as_str())? {
+            attachments.push(blobs::row_to_attachment(&blob));
+        }
+    }
+    let reply_to = match row.reply_to {
+        Some(target) => {
+            let reply = match MESSAGES.get_in(messages_t, target.get())? {
+                Some(ref r) if r.deleted_at.is_none() => ReplyRef {
+                    id: target,
+                    author: Some(author_ref(users_t, &r.author_id)?),
+                    content: Some(truncate_snippet(
+                        &r.content,
+                        limits::REPLY_SNIPPET_MAX_CHARS,
+                    )),
+                    deleted: false,
+                },
+                _ => ReplyRef {
+                    id: target,
+                    author: None,
+                    content: None,
+                    deleted: true,
+                },
+            };
+            Some(Box::new(reply))
+        }
+        None => None,
+    };
+    Ok(Message {
+        id,
+        author,
+        content: row.content.clone(),
+        attachments,
+        reply_to,
+        reactions: row.reactions.clone(),
+        nonce: row.nonce.clone(),
+        created_at: row.created_at,
+        edited_at: row.edited_at,
+    })
+}
+
+fn author_ref(
+    users_t: &impl redb::ReadableTable<&'static str, &'static [u8]>,
+    id: &UserId,
+) -> Result<AuthorRef, DbError> {
+    let user: UserRow = USERS
+        .get_in(users_t, id.as_str())?
+        .ok_or_else(|| DbError::Corrupt(format!("missing author {id}")))?;
+    Ok(AuthorRef {
+        id: user.id,
+        username: user.username.as_str().to_owned(),
+        avatar: user.avatar_blob_id,
+        deactivated: user.deactivated_at.is_some(),
+    })
 }
 
 fn truncate_snippet(text: &str, max_chars: usize) -> String {
@@ -530,228 +736,4 @@ fn trim_split_emote<'a>(head: &'a str, rest: &str) -> &'a str {
     } else {
         head
     }
-}
-
-#[derive(FromRow)]
-struct ReactionRow {
-    message_seq: i64,
-    user_id: String,
-    emoji: String,
-}
-
-async fn with_reactions(
-    conn: &mut SqliteConnection,
-    messages: &mut [Message],
-) -> Result<(), DbError> {
-    let seqs: Vec<i64> = messages.iter().map(|m| m.id.get()).collect();
-    let mut q = QueryBuilder::<Sqlite>::new(
-        "SELECT message_seq, user_id, emoji FROM message_reactions WHERE message_seq IN (",
-    );
-    let mut sep = q.separated(", ");
-    for seq in &seqs {
-        sep.push_bind(*seq);
-    }
-    sep.push_unseparated(") ORDER BY message_seq ASC, created_at ASC, user_id ASC");
-    let rows: Vec<ReactionRow> = q.build_query_as().fetch_all(&mut *conn).await?;
-    let corrupt = |e: lobby_protocol::IdError| DbError::Corrupt(e.to_string());
-    let mut by_msg: HashMap<i64, Vec<Reaction>> = HashMap::new();
-    for r in rows {
-        let user = UserId::from_str(&r.user_id).map_err(corrupt)?;
-        let list = by_msg.entry(r.message_seq).or_default();
-        if let Some(existing) = list.iter_mut().find(|item| item.emoji == r.emoji) {
-            existing.users.push(user);
-        } else {
-            list.push(Reaction {
-                emoji: r.emoji,
-                users: vec![user],
-            });
-        }
-    }
-    for m in messages.iter_mut() {
-        m.reactions = by_msg.remove(&m.id.get()).unwrap_or_default();
-    }
-    Ok(())
-}
-
-async fn by_seq(conn: &mut SqliteConnection, seq: i64) -> Result<Message, DbError> {
-    let row: Row = sqlx::query_as(const_format(SELECT, " WHERE m.seq = ?1"))
-        .bind(seq)
-        .fetch_one(&mut *conn)
-        .await?;
-    let mut message = Message::try_from(row)?;
-    with_attachments(conn, std::slice::from_mut(&mut message)).await?;
-    Ok(message)
-}
-
-async fn by_nonce(
-    conn: &mut SqliteConnection,
-    author: &UserId,
-    nonce: &str,
-) -> Result<Option<Message>, DbError> {
-    let row: Option<Row> = sqlx::query_as(const_format(
-        SELECT,
-        " WHERE m.author_id = ?1 AND m.nonce = ?2 AND m.deleted_at IS NULL",
-    ))
-    .bind(author.as_str())
-    .bind(nonce)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let mut message = Message::try_from(row)?;
-    with_attachments(conn, std::slice::from_mut(&mut message)).await?;
-    Ok(Some(message))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page {
-    Latest,
-    Before(MessageId),
-    After(MessageId),
-}
-
-/// One page, ascending by id, and whether more exist beyond it in the requested direction.
-pub async fn page(db: &Db, page: Page, limit: u8) -> Result<(Vec<Message>, bool), DbError> {
-    let mut conn = db.readers().acquire().await?;
-    read_page(&mut conn, page, limit).await
-}
-
-/// [`page`] and the newest change revision, read in one snapshot: the page shows every edit and
-/// deletion up to that revision, and none after it.
-pub async fn page_at_rev(
-    db: &Db,
-    page: Page,
-    limit: u8,
-) -> Result<(Vec<Message>, bool, u64), DbError> {
-    let mut tx = db.readers().begin().await?;
-    let (messages, has_more) = read_page(&mut tx, page, limit).await?;
-    let rev = newest_rev(&mut tx).await?;
-    tx.commit().await?;
-    Ok((messages, has_more, rev))
-}
-
-/// Fetches `limit + 1` rows, so no count query is needed.
-async fn read_page(
-    conn: &mut SqliteConnection,
-    page: Page,
-    limit: u8,
-) -> Result<(Vec<Message>, bool), DbError> {
-    let take = i64::from(limit) + 1;
-    let rows: Vec<Row> = match page {
-        Page::Latest => {
-            sqlx::query_as(const_format(
-                SELECT,
-                " WHERE m.deleted_at IS NULL ORDER BY m.seq DESC LIMIT ?1",
-            ))
-            .bind(take)
-            .fetch_all(&mut *conn)
-            .await?
-        }
-        Page::Before(id) => {
-            sqlx::query_as(const_format(
-                SELECT,
-                " WHERE m.seq < ?1 AND m.deleted_at IS NULL ORDER BY m.seq DESC LIMIT ?2",
-            ))
-            .bind(id.get())
-            .bind(take)
-            .fetch_all(&mut *conn)
-            .await?
-        }
-        Page::After(id) => {
-            sqlx::query_as(const_format(
-                SELECT,
-                " WHERE m.seq > ?1 AND m.deleted_at IS NULL ORDER BY m.seq ASC LIMIT ?2",
-            ))
-            .bind(id.get())
-            .bind(take)
-            .fetch_all(&mut *conn)
-            .await?
-        }
-    };
-    let has_more = rows.len() > usize::from(limit);
-    let mut messages = rows
-        .into_iter()
-        .take(usize::from(limit))
-        .map(Message::try_from)
-        .collect::<Result<Vec<_>, _>>()?;
-    with_attachments(conn, &mut messages).await?;
-    if !matches!(page, Page::After(_)) {
-        messages.reverse();
-    }
-    Ok((messages, has_more))
-}
-
-/// The shared `SELECT` plus a fixed suffix: both are our own literals, so the statement is safe.
-fn const_format(head: &'static str, tail: &'static str) -> sqlx::AssertSqlSafe<String> {
-    sqlx::AssertSqlSafe(format!("{head}{tail}"))
-}
-
-/// Quotes every whitespace-separated term as a prefix match (`"term"*`), so user punctuation and
-/// FTS5 keywords (`AND`, `OR`, `NOT`, `NEAR`, `*`, `^`) never cause a syntax error.
-fn build_fts_query(raw: &str) -> Option<String> {
-    let mut parts = Vec::new();
-    for term in raw.split_whitespace() {
-        let clean: String = term.chars().filter(|c| !c.is_control()).collect();
-        if clean.is_empty() {
-            continue;
-        }
-        // Only pass terms containing at least one alphanumeric char; pure-punctuation terms
-        // tokenize to nothing in unicode61 and would produce an empty phrase.
-        if !clean.chars().any(char::is_alphanumeric) {
-            continue;
-        }
-        let escaped = clean.replace('"', "\"\"");
-        parts.push(format!("\"{escaped}\"*"));
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" "))
-    }
-}
-
-/// Full-text search over active Messages, newest first, and whether older matches exist.
-pub async fn search(
-    db: &Db,
-    raw_query: &str,
-    author: Option<&UserId>,
-    before: Option<MessageId>,
-    limit: u8,
-) -> Result<(Vec<Message>, bool), DbError> {
-    let Some(fts_query) = build_fts_query(raw_query) else {
-        return Ok((Vec::new(), false));
-    };
-    let mut conn = db.readers().acquire().await?;
-    let take = i64::from(limit) + 1;
-    let mut q = QueryBuilder::<Sqlite>::new(
-        "SELECT m.seq, m.content, m.reply_to, m.nonce, m.created_at, m.edited_at, m.rev, \
-                u.id AS author_id, u.username, u.avatar_blob_id, \
-                (u.deactivated_at IS NOT NULL) AS deactivated \
-         FROM messages_fts \
-         JOIN messages m ON m.seq = messages_fts.rowid \
-         JOIN users u ON u.id = m.author_id \
-         WHERE messages_fts MATCH ",
-    );
-    q.push_bind(fts_query);
-    q.push(" AND m.deleted_at IS NULL");
-    if let Some(before) = before {
-        q.push(" AND m.seq < ");
-        q.push_bind(before.get());
-    }
-    if let Some(author) = author {
-        q.push(" AND m.author_id = ");
-        q.push_bind(author.as_str());
-    }
-    q.push(" ORDER BY m.seq DESC LIMIT ");
-    q.push_bind(take);
-    let rows: Vec<Row> = q.build_query_as().fetch_all(&mut *conn).await?;
-    let has_more = rows.len() > usize::from(limit);
-    let mut messages = rows
-        .into_iter()
-        .take(usize::from(limit))
-        .map(Message::try_from)
-        .collect::<Result<Vec<_>, _>>()?;
-    with_attachments(&mut conn, &mut messages).await?;
-    Ok((messages, has_more))
 }

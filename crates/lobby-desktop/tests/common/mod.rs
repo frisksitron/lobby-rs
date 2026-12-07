@@ -9,7 +9,9 @@ pub mod scripted;
 use std::{cell::Cell, path::Path, rc::Rc, sync::Arc};
 
 use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
-use lobby_client::{Client, HttpPolicy, MemoryTokenStore, StateFile, TokenStore as _};
+use lobby_client::{
+    Client, ClientStore, HttpPolicy, MemoryTokenStore, OpenedStore, Paths, TokenStore as _,
+};
 use lobby_desktop::{
     Exit, Shell, ShellDeps, TokioRuntime, host::WindowHost, lobby_view::VoiceDevices,
     shell::WindowSetup,
@@ -36,8 +38,10 @@ pub fn caught_up(shell: &Entity<Shell>, cx: &gpui_kit::App) -> bool {
         .is_none_or(|s| s.read(cx).caught_up())
 }
 
-pub fn state_file(dir: &Path) -> StateFile {
-    StateFile::at(dir.join("state.json"))
+pub fn open_store(dir: &Path) -> OpenedStore {
+    ClientStore::open(&Paths {
+        data_dir: dir.to_owned(),
+    })
 }
 
 /// A first start: no Lobby saved, nothing in the token store.
@@ -90,8 +94,8 @@ pub fn open_shell_with_client(
     }
 }
 
-/// What `Shell::open` takes, over the state directory `dir`: the Lobbies in its `state.json`, and
-/// which of them `store` holds tokens for.
+/// What `Shell::open` takes, over the state directory `dir`: the Lobbies in its `lobby.redb`,
+/// and which of them `store` holds tokens for.
 pub fn shell_deps(
     client: Client,
     dir: &Path,
@@ -99,23 +103,28 @@ pub fn shell_deps(
     window: WindowSetup,
     window_host: WindowHost,
 ) -> ShellDeps {
-    let file = state_file(dir);
-    let loaded = file.load();
-    let signed_in = loaded
-        .state
+    let paths = Paths {
+        data_dir: dir.to_owned(),
+    };
+    let OpenedStore {
+        store: client_store,
+        persisted,
+        problem,
+    } = ClientStore::open(&paths);
+    let signed_in = persisted
         .lobbies
         .iter()
         .filter(|l| store.load(&l.origin).unwrap().is_some())
         .map(|l| l.origin.clone())
         .collect();
+    let client = client.with_store(client_store.clone());
     ShellDeps {
         client,
-        paths: lobby_client::Paths {
-            data_dir: dir.to_owned(),
-        },
+        paths,
         devices: VoiceDevices::Fake,
-        state_file: file,
-        loaded,
+        store: client_store,
+        persisted,
+        store_problem: problem,
         signed_in,
         window,
         window_host,

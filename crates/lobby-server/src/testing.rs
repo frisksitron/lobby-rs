@@ -41,7 +41,7 @@ pub fn test_config(data_dir: &Path) -> Config {
     let mut cfg = Config::default();
     cfg.lobby.name = "Test Lobby".into();
     cfg.http.bind = SocketAddr::from(([127, 0, 0, 1], 0));
-    cfg.database.path = data_dir.join("lobby.db");
+    cfg.database.path = data_dir.join("lobby.redb");
     cfg.storage.blob_root = data_dir.join("blobs");
     cfg.smtp.host = "127.0.0.1".into();
     cfg.smtp.port = 1025;
@@ -207,6 +207,14 @@ impl TestServer {
         self.server.run_cleanup_at(now).await
     }
 
+    pub async fn expire_all_join_tickets(&self) {
+        self.server.expire_all_join_tickets().await;
+    }
+
+    pub async fn expire_blob(&self, id: &str) {
+        self.server.expire_blob(id).await;
+    }
+
     pub fn data_dir(&self) -> &Path {
         self.dir.path()
     }
@@ -267,57 +275,46 @@ pub async fn seed_members(config: &Config, names: &[&str]) -> Vec<Profile> {
 
 /// [`seed_members`] for dev tools that have no runtime of their own (`cargo drive`).
 pub fn seed_members_blocking(database: &Path, names: &[&str]) -> Result<(), String> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    runtime.block_on(seed_members_at(database, names));
+    seed_members_sync(database, names);
     Ok(())
 }
 
 /// The server is not running: these seeds write straight into its database.
 async fn seed_members_at(database: &Path, names: &[&str]) -> Vec<Profile> {
-    let (db, mut writer) = crate::db::Db::open(database)
-        .await
-        .expect("open the database");
+    seed_members_sync(database, names)
+}
+
+fn seed_members_sync(database: &Path, names: &[&str]) -> Vec<Profile> {
+    let db = crate::db::Db::open(database).expect("open the database");
+    let tx = db.write().expect("begin write");
     let mut profiles = Vec::new();
     for name in names {
         profiles.push(
             crate::db::users::insert(
-                &mut writer,
+                &tx,
                 &Username::parse(name).expect("valid username"),
                 &Email::parse(&email_of(name)).expect("valid email"),
                 UnixMs::now(),
             )
-            .await
             .expect("insert a Member"),
         );
     }
     if let Some(first) = profiles.first() {
-        crate::db::settings::set_first_owner(&mut writer, &first.id, UnixMs::now())
-            .await
-            .expect("set the owner");
+        crate::db::settings::set_first_owner(&tx, &first.id, UnixMs::now()).expect("set the owner");
     }
-    close(db, writer).await;
+    tx.commit().expect("commit seeded members");
     profiles
-}
-
-async fn close(db: crate::db::Db, writer: sqlx::SqliteConnection) {
-    use sqlx::Connection as _;
-    db.close().await;
-    writer.close().await.expect("the seeded database closes");
 }
 
 async fn seed_history(config: &Config, author: &UserId, count: usize) {
     const SPACING_MS: i64 = 3 * 60 * 1000;
-    let (db, mut writer) = crate::db::Db::open(&config.database.path)
-        .await
-        .expect("open the database");
+    let db = crate::db::Db::open(&config.database.path).expect("open the database");
+    let tx = db.write().expect("begin write");
     let now = UnixMs::now();
     for i in 1..=count {
         let at = UnixMs(now.0 - (count + 1 - i) as i64 * SPACING_MS);
         crate::db::messages::insert(
-            &mut writer,
+            &tx,
             author,
             &format!("Message {i} of {count}"),
             &format!("seed-{i:06}-nonce-0000"),
@@ -325,10 +322,9 @@ async fn seed_history(config: &Config, author: &UserId, count: usize) {
             None,
             at,
         )
-        .await
         .expect("insert a Message");
     }
-    close(db, writer).await;
+    tx.commit().expect("commit seeded history");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -937,12 +933,21 @@ impl RunningServer {
     }
 
     pub async fn user_id_of(&self, username: &str) -> UserId {
-        let id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?1")
-            .bind(username)
-            .fetch_one(self.app.db.readers())
-            .await
-            .expect("the Member exists");
-        id.parse().expect("a stored user id parses")
+        crate::db::users::find_id_by_username(&self.app.db, username)
+            .expect("query user")
+            .expect("the Member exists")
+    }
+
+    pub async fn expire_all_join_tickets(&self) {
+        let tx = self.app.db.write().expect("begin write");
+        crate::db::admission::expire_all_tickets_for_test(&tx).expect("expire tickets");
+        tx.commit().expect("commit expired tickets");
+    }
+
+    pub async fn expire_blob(&self, id: &str) {
+        let tx = self.app.db.write().expect("begin write");
+        crate::db::blobs::expire_for_test(&tx, id).expect("expire blob");
+        tx.commit().expect("commit expired blob");
     }
 
     /// Stores one Message by `author` claiming a chat attachment of `bytes`, uploaded as `name`

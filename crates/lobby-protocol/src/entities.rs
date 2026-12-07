@@ -135,29 +135,16 @@ pub struct Message {
     /// When its author last edited it; absent if never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<UnixMs>,
-    /// The Lobby's change revision of its last edit, absent if never: of two copies of a
-    /// Message, the one with the larger `rev` is newer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rev: Option<u64>,
 }
 
-/// `GET /api/v1/messages`: ascending by id; `hasMore` = more exist beyond the page in the
-/// requested direction.
+/// `GET /api/v1/messages`: ascending by id; `hasMore` = more exist before the oldest item;
+/// `cursor` = the Lobby's chat event cursor in the same MVCC snapshot that read this page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagePage {
     pub messages: Vec<Message>,
     pub has_more: bool,
-}
-
-/// `GET /api/v1/messages/changes?after=`: the Messages edited or deleted since change revision
-/// `after`, each once as it is now, the oldest change first: at most
-/// [`crate::limits::CHANGES_MAX`] edited ones and as many deleted ones.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageChanges {
-    pub updated: Vec<Message>,
-    pub removed: Vec<MessageId>,
+    pub cursor: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

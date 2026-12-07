@@ -31,6 +31,7 @@ mod session;
 mod settings;
 pub mod seventv;
 pub mod state;
+mod store;
 mod task;
 mod time;
 mod tokens;
@@ -70,7 +71,7 @@ pub use media_cache::{
 };
 pub use origin::{DEEP_LINK_SCHEME, HttpPolicy, LobbyOrigin, OriginError};
 pub use paths::{Paths, PathsError};
-pub use persist::{Loaded, Lobby, PersistError, Persisted, SavedWindow, StateFile, Upserted};
+pub use persist::{Lobby, PersistError, Persisted, SavedWindow, Upserted};
 pub use session::{
     Clock, Intent, PictureError, SessionHandle, SessionUpdate, Snapshot, UiEffect, UiEffects,
     Updates,
@@ -85,9 +86,10 @@ pub use seventv::{
     sanitize_emote_name,
 };
 pub use state::{
-    AccountOp, Changes, History, LobbyState, Older, OwnerAction, PendingMessage, SearchState,
-    Shortfall, StrainCause, StrainRole, StrainWarning, VoicePhase, WatchUi,
+    AccountOp, History, LobbyState, Older, OwnerAction, PendingMessage, SearchState, Shortfall,
+    StrainCause, StrainRole, StrainWarning, VoicePhase, WatchUi,
 };
+pub use store::{ClientStore, LoadedLobbyCache, OpenedStore, schema::SavedBannerMeta};
 pub use task::{ClientTask, TaskGone};
 pub use time::{
     day_label, full_time, local_date, local_date_time, local_day, local_stamp, local_time,
@@ -117,5 +119,3 @@ pub use media::{
 };
 #[cfg(feature = "test-support")]
 pub use session::{COMMAND_DEADLINE, Completion, SessionEvent};
-#[cfg(feature = "test-support")]
-pub use state::ChangeSync;

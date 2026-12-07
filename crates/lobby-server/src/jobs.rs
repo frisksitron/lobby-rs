@@ -93,6 +93,7 @@ pub struct CleanupReport {
     pub sessions: u64,
     pub declined_requests: u64,
     pub stale_requests: u64,
+    pub chat_events: u64,
     pub expired_blobs: u64,
     pub orphans: u64,
     pub limit_windows: usize,
@@ -157,7 +158,12 @@ async fn sweep_orphans(
             return Ok(0);
         }
     };
-    let known = blobs::known_paths(&jobs.db, &candidates).await?;
+    let known = {
+        let candidates = candidates.clone();
+        jobs.db
+            .read_async(move |db| blobs::known_paths(db, &candidates))
+            .await?
+    };
     let mut swept = 0;
     for rel in candidates.iter().filter(|c| !known.contains(*c)) {
         if stop.is_cancelled() {
@@ -185,38 +191,29 @@ pub(crate) async fn run_cleanup(
         sessions: drain(domain, stop, Batch::Sessions, now).await?,
         declined_requests: drain(domain, stop, Batch::Declined(declined_before), now).await?,
         stale_requests: drain(domain, stop, Batch::StalePending(stale_before), now).await?,
+        chat_events: drain(domain, stop, Batch::ChatEvents, now).await?,
         expired_blobs: drain_expired_blobs(jobs, stop, now).await?,
         orphans: sweep_orphans(jobs, stop, now).await?,
         limit_windows: jobs.limits.prune(instant),
         code_sends: jobs.code_sends.prune(instant),
     };
-    domain.optimize().await?;
     Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
-
     use lobby_protocol::{UserId, Username};
-    use sqlx::SqliteConnection;
     use tokio_util::task::TaskTracker;
 
     use super::*;
     use crate::{
         blobs::BlobKind,
         config::{Config, StorageConfig},
-        db::{DbLock, blobs::NewBlob},
+        db::blobs::NewBlob,
         lobby::test_lobby,
     };
 
-    /// Jobs over a database a test filled through `writer` first; the writer task ends with
-    /// `stop`.
-    fn jobs_for(
-        db: Db,
-        (conn, lock): (SqliteConnection, DbLock),
-        blobs: BlobStore,
-        stop: &TaskTracker,
-    ) -> Jobs {
+    fn jobs_for(db: Db, blobs: BlobStore, stop: &TaskTracker) -> Jobs {
         let (lobby, _sfu) = test_lobby(&[]);
         let mut cfg = Config::default();
         cfg.smtp.from = "Lobby <noreply@lobby.test>".into();
@@ -230,8 +227,7 @@ mod tests {
         .unwrap();
         let code_sends = Arc::new(CodeSends::new(cfg.auth.magic_code_sends));
         let writer = crate::domain::Writer {
-            conn,
-            lock,
+            db: db.clone(),
             lobby: lobby.clone(),
             blobs: blobs.clone(),
             cfg: Arc::new(cfg),
@@ -252,7 +248,7 @@ mod tests {
 
     async fn stored_blob(
         blobs: &BlobStore,
-        writer: &mut SqliteConnection,
+        db: &Db,
         owner: &UserId,
         expires_at: UnixMs,
     ) -> crate::blobs::StoredBlob {
@@ -264,8 +260,9 @@ mod tests {
             .save(BlobKind::ChatAttachment, Some("a.txt"), body)
             .await
             .unwrap();
+        let tx = db.write().unwrap();
         blobs::insert(
-            writer,
+            &tx,
             NewBlob {
                 stored: &stored,
                 preview: None,
@@ -274,21 +271,22 @@ mod tests {
                 expires_at: Some(expires_at),
             },
         )
-        .await
         .unwrap();
+        tx.commit().unwrap();
         stored
     }
 
-    async fn an_owner(writer: &mut SqliteConnection) -> UserId {
+    fn an_owner(db: &Db) -> UserId {
         use lobby_protocol::Email;
+        let tx = db.write().unwrap();
         let alice = crate::db::users::insert(
-            writer,
+            &tx,
             &Username::parse("alice").unwrap(),
             &Email::parse("alice@example.com").unwrap(),
             UnixMs(1),
         )
-        .await
         .unwrap();
+        tx.commit().unwrap();
         alice.id
     }
 
@@ -296,8 +294,7 @@ mod tests {
     async fn the_orphan_sweep_spares_fresh_files_and_rows() {
         use futures_util::stream;
         let dir = tempfile::tempdir().unwrap();
-        let lock = DbLock::acquire(&dir.path().join("lobby.db")).unwrap();
-        let (db, mut writer) = Db::open(&dir.path().join("lobby.db")).await.unwrap();
+        let db = Db::open(&dir.path().join("lobby.redb")).unwrap();
         let blobs = BlobStore::new(
             &StorageConfig {
                 blob_root: dir.path().join("blobs"),
@@ -306,7 +303,7 @@ mod tests {
             TaskTracker::new(),
         )
         .unwrap();
-        let owner = an_owner(&mut writer).await;
+        let owner = an_owner(&db);
         let body = stream::iter([Ok::<_, std::io::Error>(axum::body::Bytes::from_static(
             b"orphan",
         ))]);
@@ -316,8 +313,6 @@ mod tests {
             .unwrap();
         let temp = blobs.resolve(&orphan.path).with_file_name(".tmp-crashed");
         std::fs::write(&temp, b"partial").unwrap();
-        // Files the store never writes, however old: a stranger in a shard directory, a
-        // preview without its `.jpg`, and a blob-named file outside the store's directories.
         let blob_file = blobs.resolve(&orphan.path);
         let root = blob_file.ancestors().nth(3).unwrap();
         let strangers = [
@@ -331,9 +326,9 @@ mod tests {
             std::fs::write(s, b"not ours").unwrap();
         }
         let expires = UnixMs::now().saturating_add(Duration::from_secs(24 * 3600));
-        let held = stored_blob(&blobs, &mut writer, &owner, expires).await;
+        let held = stored_blob(&blobs, &db, &owner, expires).await;
         let writes = TaskTracker::new();
-        let jobs = jobs_for(db, (writer, lock), blobs, &writes);
+        let jobs = jobs_for(db, blobs, &writes);
         let stop = CancellationToken::new();
 
         let now = UnixMs::now();
@@ -357,6 +352,5 @@ mod tests {
         jobs.domain.stop_admitting();
         writes.close();
         writes.wait().await;
-        jobs.db.close().await;
     }
 }

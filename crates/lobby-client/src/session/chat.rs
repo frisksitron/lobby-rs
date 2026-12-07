@@ -3,12 +3,13 @@
 use std::time::{Duration, Instant};
 
 use lobby_protocol::{
-    BlobId, ClientFrame, ClientMsg, ErrorBody, ErrorCode, Message, MessageChanges, MessageDelete,
-    MessageEdit, MessageId, MessagePage, MessageSend, ReactionSet, Ready, ReadyHistory, ReplyRef,
-    Rid, UserId, content, limits,
+    BlobId, ClientFrame, ClientMsg, ErrorBody, ErrorCode, Message, MessageDelete, MessageEdit,
+    MessageId, MessagePage, MessageSend, ReactionSet, Ready, ReadySync, ReplyRef, Rid, UserId,
+    content, limits,
 };
 use tracing::{debug, info, warn};
 
+use super::cache_writer::CacheOp;
 use super::io::Op;
 use super::{Command, PendingCommands, Session, UiEffect, UiEffects};
 use crate::{
@@ -17,30 +18,12 @@ use crate::{
     copy,
     drafts::{AttachError, DraftId, DraftSource, SendBlock, blob_ids},
     issues::{Issue, IssueKind},
-    state::{ChangeSync, History, Older, PendingMessage, Shared, Typist},
+    state::{Older, PendingMessage, Typist},
 };
 
 /// How long a send that failed without an answer (deadline or disconnect) is remembered: the
 /// server may have stored it after all.
 pub const FAILED_NONCE_MEMORY: Duration = Duration::from_secs(60);
-
-/// The page that follows READY's, which only its answer may fill in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Following {
-    /// The newest page, for a READY whose own page was read empty.
-    Latest,
-    /// A backfill after a reconnect, in pages up to Message `to` (`READY.lastMessageSeq`).
-    After { after: MessageId, to: u64 },
-}
-
-impl Following {
-    fn page(self) -> Page {
-        match self {
-            Following::Latest => Page::Latest,
-            Following::After { after, .. } => Page::After(after),
-        }
-    }
-}
 
 /// Why the Session refused a send itself: the words of its Issue.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -161,6 +144,7 @@ impl Session {
     pub(super) fn on_history(
         &mut self,
         page: Page,
+        seq: u64,
         result: Result<MessagePage, ApiError>,
         now: Instant,
     ) -> UiEffects {
@@ -168,175 +152,93 @@ impl Session {
         {
             self.history_pages += 1;
         }
-        // An older page answers the Load Older still asked for, from the oldest Message held.
-        // The feed may have started over meanwhile (a Lobby reset, or too much missed): the
-        // page belongs to the old feed, and would leave a hole under the History row.
-        let following = match page {
-            Page::Before(before) => {
-                if self.state.older != Older::Loading || self.state.oldest_message() != Some(before)
-                {
-                    debug!(
-                        before = before.get(),
-                        "an older page for a feed that started over"
-                    );
-                    return UiEffects::default();
-                }
-                None
-            }
-            Page::After(_) | Page::Latest => {
-                let Some(asked) = self.following.take_if(|f| f.page() == page) else {
-                    debug!(?page, "a page asked under an earlier READY");
-                    return UiEffects::default();
-                };
-                Some(asked)
-            }
-        };
+        if self.older_req != Some(seq) {
+            debug!(?page, seq, "an older page for a feed that started over");
+            return UiEffects::default();
+        }
+        self.older_req = None;
+        let buffered = std::mem::take(&mut self.older_buffer);
         let p = match result {
             Ok(p) => p,
             Err(e) => {
                 warn!(?page, error = %e, "history failed");
-                return match following {
-                    // The button is still there to try again; the notification says it failed.
-                    None => {
-                        self.state.older = Older::Available;
-                        UiEffects(vec![UiEffect::Issue(Issue::new(
-                            IssueKind::OlderFailed,
-                            copy::OLDER_FAILED,
-                        ))])
-                    }
-                    Some(_) => {
-                        self.state.history = History::Failed(copy::HISTORY_FAILED.to_owned());
-                        UiEffects::default()
-                    }
-                };
+                self.state.older = Older::Available;
+                return UiEffects(vec![UiEffect::Issue(Issue::new(
+                    IssueKind::OlderFailed,
+                    copy::OLDER_FAILED,
+                ))]);
             }
         };
-        let settled = match following {
-            None => self.state.merge_older(&p),
-            // The newest page, so nothing is missing after it, and it says whether older exist.
-            Some(Following::Latest) => {
-                self.state.history = History::Loaded;
-                self.state.merge_older(&p)
-            }
-            Some(Following::After { to, .. }) => {
-                let settled = self.state.merge_page(&p);
-                // The next page from the last one this page held: live Messages above
-                // `lastMessageSeq` are in the chat already and must not be skipped to.
-                match p.messages.last().map(|m| m.id) {
-                    Some(last) if p.has_more && (last.get() as u64) < to => {
-                        debug!(after = last.get(), to, "backfill continues");
-                        self.follow(Following::After { after: last, to });
-                    }
-                    _ => {
-                        info!("backfill done");
-                        self.state.history = History::Loaded;
-                    }
-                }
-                settled
-            }
-        };
+        let page_ids: std::collections::HashSet<MessageId> =
+            p.messages.iter().map(|m| m.id).collect();
+        let settled = self.state.merge_older(&p);
         for nonce in &settled {
             self.pending.remove(nonce);
+        }
+        self.state.replay_over_older(&buffered, p.cursor, &page_ids);
+        if let (Page::Before(before), Some(info)) = (page, &self.state.lobby) {
+            let kept = p
+                .messages
+                .iter()
+                .filter_map(|m| self.state.chat.get(&m.id).cloned())
+                .collect();
+            self.cache.send(CacheOp::PrependOlder {
+                instance_id: info.instance_id.clone(),
+                before,
+                messages: kept,
+                has_more: p.has_more,
+            });
         }
         debug!(?page, count = p.messages.len(), "history page");
         self.recovered(&p.messages, now)
     }
 
-    /// READY's history goes into the feed. What follows its page (more than a page was missed,
-    /// or Messages were committed while READY was made) is fetched in pages of 100 up to
-    /// `lastMessageSeq`, and the edits and deletions missed are caught up on.
-    pub(super) fn on_ready_history(&mut self, ready: &Ready, now: Instant) -> UiEffects {
-        for nonce in self.state.merge_ready(&ready.history) {
+    /// Applies READY's chat sync (`Snapshot` or `Delta`) to memory and enqueues persistence.
+    pub(super) fn on_ready_sync(&mut self, ready: &Ready, now: Instant) -> UiEffects {
+        match &ready.sync {
+            ReadySync::Snapshot { .. } => {
+                self.older_req = None;
+                self.older_buffer.clear();
+            }
+            ReadySync::Delta { events } if self.older_req.is_some() => {
+                for ev in events {
+                    self.older_buffer.insert(ev.cursor, ev.event.clone());
+                }
+            }
+            ReadySync::Delta { .. } => {}
+        }
+        let (settled, created, changes) = self.state.apply_ready_sync(ready.cursor, &ready.sync);
+        for nonce in settled {
             self.pending.remove(&nonce);
         }
-        self.catch_up_changes(ready);
-        let to = ready.last_message_seq;
-        self.following = None;
-        match self.state.newest_message() {
-            Some(after) if (after.get() as u64) < to => {
-                info!(after = after.get(), to, "backfill");
-                self.follow(Following::After { after, to });
-            }
-            // The page was read empty, and Messages were committed before the registration.
-            None if to > 0 => {
-                info!(to, "the empty READY page missed Messages: the newest page");
-                self.follow(Following::Latest);
-            }
-            _ => self.state.history = History::Loaded,
-        }
-        let (ReadyHistory::Latest(page) | ReadyHistory::After(page)) = &ready.history;
-        debug!(count = page.messages.len(), "READY history");
-        self.recovered(&page.messages, now)
-    }
-
-    /// The edits and deletions up to READY's `lastChangeRev`: since the revision the feed is
-    /// synced to, or since `historyRev` for a page that starts the feed over, which shows the ones
-    /// before. Past [`limits::CHANGES_MAX`] the feed starts over, and the newest page follows
-    /// READY.
-    fn catch_up_changes(&mut self, ready: &Ready) {
-        let last_rev = ready.last_change_rev;
-        let synced = match ready.history {
-            ReadyHistory::Latest(_) => ready.history_rev,
-            ReadyHistory::After(_) => self.state.changes.synced(),
-        };
-        let missed = last_rev.saturating_sub(synced);
-        if missed > limits::CHANGES_MAX {
-            info!(
-                missed,
-                "too many edits and deletions missed: the feed starts over"
-            );
-            self.state.chat = Shared::default();
-            self.state.older = Older::Unknown;
-            self.state.changes.set_sync(ChangeSync::Synced(last_rev));
-        } else if missed > 0 {
-            info!(
-                after = synced,
-                to = last_rev,
-                "catching up on edits and deletions"
-            );
-            self.state.changes.set_sync(ChangeSync::CatchingUp {
-                from: synced,
-                to: last_rev,
-            });
-            self.request(Op::Changes {
-                after: synced,
-                to: last_rev,
-            });
-        } else {
-            self.state
-                .changes
-                .set_sync(ChangeSync::Synced(synced.max(last_rev)));
-        }
-    }
-
-    /// The edits and deletions since READY's `lastChangeRev` came live, and these are the ones
-    /// before it.
-    pub(super) fn on_changes(&mut self, to: u64, result: Result<MessageChanges, ApiError>) {
-        match result {
-            Ok(changes) => {
+        match &ready.sync {
+            ReadySync::Snapshot { page } => {
                 debug!(
-                    to,
-                    updated = changes.updated.len(),
-                    removed = changes.removed.len(),
-                    "caught up on edits and deletions"
+                    count = page.messages.len(),
+                    cursor = ready.cursor,
+                    "READY snapshot"
                 );
-                self.state.merge_changes(&changes);
-                self.state.changes.caught_up(to, true);
+                self.cache.send(CacheOp::ReadySnapshot {
+                    ready: Box::new(ready.clone()),
+                    page: page.clone(),
+                });
             }
-            Err(e) => {
-                warn!(to, error = %e, "edits and deletions not caught up: again at the next READY");
-                self.state.changes.caught_up(to, false);
+            ReadySync::Delta { events } => {
+                debug!(events = events.len(), cursor = ready.cursor, "READY delta");
+                let upserted = changes
+                    .upserted
+                    .iter()
+                    .filter_map(|id| self.state.chat.get(id).cloned())
+                    .collect();
+                let deleted = changes.deleted.into_iter().collect();
+                self.cache.send(CacheOp::ReadyDelta {
+                    ready: Box::new(ready.clone()),
+                    upserted,
+                    deleted,
+                });
             }
         }
-    }
-
-    fn follow(&mut self, following: Following) {
-        self.following = Some(following);
-        self.state.history = History::Loading;
-        self.request(Op::Messages {
-            page: following.page(),
-            limit: limits::HISTORY_MAX,
-        });
+        self.recovered(&created, now)
     }
 
     /// How many pages of history came back, the dropped ones included.
@@ -345,9 +247,9 @@ impl Session {
         self.history_pages
     }
 
-    /// The next connect's IDENTIFY says what the feed holds.
-    pub(super) fn hold_history(&self) {
-        self.conn.set_held(self.state.held_history());
+    /// The next connect's IDENTIFY sends our persisted sync cursor.
+    pub(super) fn hold_sync(&self) {
+        self.conn.set_sync(self.state.sync_cursor());
     }
 
     /// The `ACK` of a send whose Message was stored and deleted since: a resend of a delivery
@@ -362,14 +264,21 @@ impl Session {
         if self.state.older != Older::Available {
             return;
         }
-        let Some(oldest) = self.state.oldest_message() else {
-            return;
-        };
-        debug!(before = oldest.get(), "loading older Messages");
+        // If deletions emptied the loaded feed while older history exists, recover via Latest.
+        let page = self
+            .state
+            .oldest_message()
+            .map_or(Page::Latest, Page::Before);
+        self.older_seq = self.older_seq.wrapping_add(1);
+        let seq = self.older_seq;
+        debug!(?page, seq, "loading older Messages");
+        self.older_req = Some(seq);
+        self.older_buffer.clear();
         self.state.older = Older::Loading;
         self.request(Op::Messages {
-            page: Page::Before(oldest),
+            page,
             limit: limits::HISTORY_DEFAULT,
+            seq,
         });
     }
 

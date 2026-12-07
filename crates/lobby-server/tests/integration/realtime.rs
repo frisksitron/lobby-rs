@@ -28,7 +28,7 @@ async fn ready_presence_and_offline_on_close() {
     let (mut a, ready) = identify(&env.ws_url(), &access(&alice)).await;
     assert_eq!(ready["me"], alice["user"]["id"]);
     assert_eq!(ready["accessRequests"], json!([]));
-    assert_eq!(ready["lastMessageSeq"], 0);
+    assert_eq!(ready["cursor"], 0);
     assert_eq!(ready["lobby"]["name"], "Test Lobby");
     assert_eq!(
         member_names(&ready),
@@ -151,8 +151,8 @@ async fn the_send_throttle_follows_the_rate_limits_switch() {
         send_text(&mut ws, &message_send(rid, &format!("quick {i}"))).await;
     }
     for rid in &rids[..5] {
-        let created = next_of(&mut ws, "MESSAGE_CREATE").await;
-        assert_eq!(created["message"]["nonce"], rid.as_str());
+        let created = next_chat_event(&mut ws, "created").await;
+        assert_eq!(created["event"]["message"]["nonce"], rid.as_str());
     }
     let refused = next_of(&mut ws, "ERROR").await;
     assert_eq!(refused["code"], "RATE_LIMITED");
@@ -235,7 +235,7 @@ async fn message_send_validation_table() {
 
     send_text(&mut ws, &message_send(&nonce(), &"y".repeat(8000))).await;
     assert_eq!(
-        next_of(&mut ws, "MESSAGE_CREATE").await["message"]["content"]
+        next_chat_event(&mut ws, "created").await["event"]["message"]["content"]
             .as_str()
             .unwrap()
             .len(),
@@ -254,8 +254,8 @@ async fn messages_are_stored_as_typed_broadcast_to_all_and_replays_go_to_the_sen
     let rid = nonce();
     let raw = "**hi** <script>alert(1)</script>\n- a";
     send_text(&mut a, &message_send(&rid, raw)).await;
-    let mine = next_of(&mut a, "MESSAGE_CREATE").await["message"].clone();
-    let theirs = next_of(&mut b, "MESSAGE_CREATE").await["message"].clone();
+    let mine = next_chat_event(&mut a, "created").await["event"]["message"].clone();
+    let theirs = next_chat_event(&mut b, "created").await["event"]["message"].clone();
     assert_eq!(mine, theirs, "one shape, one serialization, for everyone");
     assert_eq!(mine["nonce"], rid.as_str());
     assert_eq!(mine["content"], raw);
@@ -263,7 +263,7 @@ async fn messages_are_stored_as_typed_broadcast_to_all_and_replays_go_to_the_sen
 
     tokio::time::sleep(Duration::from_millis(210)).await;
     send_text(&mut a, &message_send(&rid, "different text, same nonce")).await;
-    let replay = next_of(&mut a, "MESSAGE_CREATE").await["message"].clone();
+    let replay = next_chat_event(&mut a, "created").await["event"]["message"].clone();
     assert_eq!(replay, mine);
     expect_quiet(&mut b, Duration::from_millis(300)).await;
     let page = get_auth(env.addr, "/api/v1/messages", &token).await.json();
@@ -271,7 +271,9 @@ async fn messages_are_stored_as_typed_broadcast_to_all_and_replays_go_to_the_sen
 
     // A fresh connection's READY is consistent with what was committed.
     let (_c, ready) = identify(&env.ws_url(), &access(&sign_in(&env, "bob").await)).await;
-    assert_eq!(ready["lastMessageSeq"], mine["id"]);
+    assert_eq!(ready["cursor"], 1);
+    assert_eq!(ready["sync"]["kind"], "snapshot");
+    assert_eq!(ready["sync"]["page"]["messages"][0]["id"], mine["id"]);
     assert!(env.shutdown().await.is_clean());
 }
 
@@ -317,16 +319,6 @@ async fn history_pages_in_both_directions() {
         (ids(&oldest), oldest["hasMore"].clone()),
         (vec![1], json!(false))
     );
-    let gap = fetch("?limit=2&after=4").await.json();
-    assert_eq!(
-        (ids(&gap), gap["hasMore"].clone()),
-        (vec![5, 6], json!(true))
-    );
-    let tail = fetch("?after=6").await.json();
-    assert_eq!(
-        (ids(&tail), tail["hasMore"].clone()),
-        (vec![7], json!(false))
-    );
     assert_eq!(all["messages"][1]["author"]["username"], "bob");
 
     for (q, message) in [
@@ -340,8 +332,6 @@ async fn history_pages_in_both_directions() {
         ),
         ("?limit=x", "limit"),
         ("?before=0", "before"),
-        ("?after=-1", "after"),
-        ("?before=3&after=1", "Use either 'before' or 'after'"),
     ] {
         let res = fetch(q).await;
         assert_envelope(&res, 400, "INVALID_REQUEST");
@@ -364,7 +354,7 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
 
     let first = send_and_confirm(&mut a, "hello world").await;
     let first_id = first["id"].as_i64().unwrap();
-    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+    let _ = next_chat_event(&mut b, "created").await;
 
     send_text(
         &mut b,
@@ -376,15 +366,15 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
         .to_string(),
     )
     .await;
-    let reply = next_of(&mut a, "MESSAGE_CREATE").await["message"].clone();
+    let reply = next_chat_event(&mut a, "created").await["event"]["message"].clone();
     let reply_id = reply["id"].as_i64().unwrap();
-    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+    let _ = next_chat_event(&mut b, "created").await;
     assert_eq!(reply["replyTo"]["id"], first_id);
     assert_eq!(reply["replyTo"]["author"]["username"], "alice");
     assert_eq!(reply["replyTo"]["content"], "hello world");
     assert!(reply["replyTo"]["deleted"].is_null());
 
-    // Bob reacts with thumbs up; idempotent second add keeps one user entry.
+    // Bob reacts with thumbs up; idempotent second add emits only one event.
     for rid in ["react-1", "react-2"] {
         send_text(
             &mut b,
@@ -397,11 +387,17 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
         )
         .await;
     }
-    let updated = next_of(&mut a, "MESSAGE_UPDATE").await["message"].clone();
-    let _ = next_of(&mut b, "MESSAGE_UPDATE").await;
+    let ev = next_chat_event(&mut a, "reactionSet").await;
+    let _ = next_chat_event(&mut b, "reactionSet").await;
     assert_eq!(
-        updated["reactions"],
-        json!([{ "emoji": "👍", "users": [&bob_id] }])
+        ev["event"],
+        json!({
+            "kind": "reactionSet",
+            "messageId": reply_id,
+            "userId": &bob_id,
+            "emoji": "👍",
+            "active": true
+        })
     );
 
     // Alice also reacts, then Bob removes his reaction.
@@ -415,12 +411,10 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
         .to_string(),
     )
     .await;
-    let updated = next_of(&mut b, "MESSAGE_UPDATE").await["message"].clone();
-    let _ = next_of(&mut a, "MESSAGE_UPDATE").await;
-    assert_eq!(
-        updated["reactions"],
-        json!([{ "emoji": "👍", "users": [&bob_id, &alice_id] }])
-    );
+    let ev = next_chat_event(&mut b, "reactionSet").await;
+    let _ = next_chat_event(&mut a, "reactionSet").await;
+    assert_eq!(ev["event"]["userId"], alice_id.as_str());
+    assert_eq!(ev["event"]["active"], true);
 
     send_text(
         &mut b,
@@ -432,11 +426,9 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
         .to_string(),
     )
     .await;
-    let updated = next_of(&mut a, "MESSAGE_UPDATE").await["message"].clone();
-    assert_eq!(
-        updated["reactions"],
-        json!([{ "emoji": "👍", "users": [&alice_id] }])
-    );
+    let ev = next_chat_event(&mut a, "reactionSet").await;
+    assert_eq!(ev["event"]["userId"], bob_id.as_str());
+    assert_eq!(ev["event"]["active"], false);
 
     // Deleting the original marks the reply quote as deleted and strips its content.
     send_text(
@@ -449,7 +441,7 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
         .to_string(),
     )
     .await;
-    let _ = next_of(&mut b, "MESSAGE_REMOVED").await;
+    let _ = next_chat_event(&mut b, "deleted").await;
 
     let page = get_auth(env.addr, "/api/v1/messages", &access(&bob_auth))
         .await
@@ -463,21 +455,6 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
     assert_eq!(
         stored["reactions"],
         json!([{ "emoji": "👍", "users": [&alice_id] }])
-    );
-
-    let changes = get_auth(
-        env.addr,
-        "/api/v1/messages/changes?after=0",
-        &access(&bob_auth),
-    )
-    .await
-    .json();
-    let updated = changes["updated"].as_array().unwrap();
-    assert!(
-        updated
-            .iter()
-            .any(|m| m["id"] == reply_id && m["reactions"][0]["emoji"] == "👍"),
-        "changes should carry reactions: {changes}"
     );
     assert!(env.shutdown().await.is_clean());
 }
@@ -494,15 +471,15 @@ async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
 
     let m1 = send_and_confirm(&mut a, "Deploying the rocket engine tonight").await;
     let m1_id = m1["id"].as_i64().unwrap();
-    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+    let _ = next_chat_event(&mut b, "created").await;
 
     let m2 = send_and_confirm(&mut b, "Rocket fuel looks nominal").await;
     let m2_id = m2["id"].as_i64().unwrap();
-    let _ = next_of(&mut a, "MESSAGE_CREATE").await;
+    let _ = next_chat_event(&mut a, "created").await;
 
     let m3 = send_and_confirm(&mut a, "See foo-bar (alpha) OR NOT *").await;
     let m3_id = m3["id"].as_i64().unwrap();
-    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+    let _ = next_chat_event(&mut b, "created").await;
 
     // Prefix match returns newest first and paginates with before=.
     let first = get_auth(
@@ -536,7 +513,7 @@ async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
         .to_string(),
     )
     .await;
-    let _ = next_of(&mut b, "MESSAGE_UPDATE").await;
+    let _ = next_chat_event(&mut b, "edited").await;
 
     let old_term = get_auth(env.addr, "/api/v1/messages/search?q=engine", &alice_token)
         .await
@@ -559,7 +536,7 @@ async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
         .to_string(),
     )
     .await;
-    let _ = next_of(&mut b, "MESSAGE_REMOVED").await;
+    let _ = next_chat_event(&mut b, "deleted").await;
 
     let after_del = get_auth(env.addr, "/api/v1/messages/search?q=turbine", &alice_token)
         .await
@@ -656,7 +633,7 @@ async fn emotes_sync_live_and_work_as_reactions() {
     // 7TV emotes work as message reactions using the `7tv:<id>` key.
     let msg = send_and_confirm(&mut a, "vibes :catJAM:").await;
     let msg_id = msg["id"].as_i64().unwrap();
-    let _ = next_of(&mut b, "MESSAGE_CREATE").await;
+    let _ = next_chat_event(&mut b, "created").await;
 
     send_text(
         &mut b,
@@ -672,11 +649,8 @@ async fn emotes_sync_live_and_work_as_reactions() {
         .to_string(),
     )
     .await;
-    let updated = next_of(&mut a, "MESSAGE_UPDATE").await;
-    assert_eq!(
-        updated["message"]["reactions"][0]["emoji"],
-        "7tv:01F6MQ33FG000FFJ97ZB8MWV52"
-    );
+    let updated = next_chat_event(&mut a, "reactionSet").await;
+    assert_eq!(updated["event"]["emoji"], "7tv:01F6MQ33FG000FFJ97ZB8MWV52");
 
     // Any Member can remove an emote; everyone receives EMOTE_REMOVED.
     let del = http(

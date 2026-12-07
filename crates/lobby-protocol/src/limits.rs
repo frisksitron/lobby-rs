@@ -7,9 +7,8 @@ pub const HISTORY_MAX: u8 = 100;
 pub const SEARCH_QUERY_MAX_CHARS: usize = 200;
 pub const SEARCH_DEFAULT: u8 = 25;
 pub const SEARCH_MAX: u8 = 50;
-/// The most `GET /api/v1/messages/changes` answers with. A client further behind starts its
-/// feed over.
-pub const CHANGES_MAX: u64 = 200;
+/// The most events `READY` carries in a delta catch-up. A client further behind gets a snapshot.
+pub const SYNC_DELTA_MAX: usize = 500;
 pub const ATTACHMENTS_MAX: usize = 10;
 pub const REACTION_EMOJI_MAX_BYTES: usize = 40;
 pub const REACTIONS_PER_MESSAGE_MAX: usize = 20;

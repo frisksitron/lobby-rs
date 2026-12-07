@@ -232,16 +232,6 @@ pub async fn get_auth(addr: SocketAddr, path: &str, token: &str) -> HttpResponse
     http(addr, "GET", path, &[("Authorization", bearer.as_str())], "").await
 }
 
-/// A connection of the test's own to the running server's database, to age a row.
-pub async fn sqlite(env: &TestServer) -> sqlx::SqliteConnection {
-    use sqlx::Connection as _;
-    let options =
-        sqlx::sqlite::SqliteConnectOptions::new().filename(env.data_dir().join("lobby.db"));
-    sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .unwrap()
-}
-
 /// The `SignedIn` of a Magic Code sign in, as the wire carries it.
 pub async fn sign_in(env: &TestServer, name: &str) -> Value {
     serde_json::to_value(env.sign_in(name).await).unwrap()
@@ -326,14 +316,26 @@ pub async fn expect_quiet(ws: &mut Ws, wait: Duration) {
     }
 }
 
+pub async fn next_chat_event(ws: &mut Ws, kind: &str) -> Value {
+    loop {
+        let frame = next_json(ws).await;
+        if frame["t"] == "CHAT_EVENT" && frame["d"]["event"]["kind"] == kind {
+            return frame["d"].clone();
+        }
+    }
+}
+
 pub async fn send_and_confirm(ws: &mut Ws, content: &str) -> Value {
     let rid = nonce();
     send_text(ws, &message_send(&rid, content)).await;
     loop {
         let frame = next_json(ws).await;
         match frame["t"].as_str() {
-            Some("MESSAGE_CREATE") if frame["d"]["message"]["nonce"] == rid.as_str() => {
-                return frame["d"]["message"].clone();
+            Some("CHAT_EVENT")
+                if frame["d"]["event"]["kind"] == "created"
+                    && frame["d"]["event"]["message"]["nonce"] == rid.as_str() =>
+            {
+                return frame["d"]["event"]["message"].clone();
             }
             Some("ERROR") if frame["d"]["rid"] == rid.as_str() => panic!("send refused: {frame}"),
             _ => {}

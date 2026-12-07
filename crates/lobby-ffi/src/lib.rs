@@ -18,8 +18,8 @@ use std::{
 };
 
 use lobby_client::{
-    Client, EmoteCache, HttpPolicy, LobbyOrigin, LobbyState, MediaCache, Paths, Persisted,
-    StateFile, TokenStore, TokenStoreError, Variant,
+    Client, ClientStore, EmoteCache, HttpPolicy, LobbyOrigin, MediaCache, Paths, TokenStore,
+    TokenStoreError, Variant,
 };
 use lobby_protocol::{BlobId, SessionTokens, SevenTvId};
 
@@ -106,42 +106,6 @@ pub struct MobileLobbyProbe {
     pub protocol_version: u32,
 }
 
-pub(crate) struct PersistedStore {
-    file: StateFile,
-    state: Mutex<(u64, Persisted)>,
-}
-
-impl PersistedStore {
-    fn load(paths: &Paths) -> Self {
-        let file = StateFile::new(paths);
-        let loaded = file.load();
-        Self {
-            file,
-            state: Mutex::new((0, loaded.state)),
-        }
-    }
-
-    pub(crate) fn update(&self, mutate: impl FnOnce(&mut Persisted)) -> Result<(), FfiError> {
-        let (generation, snapshot) = {
-            let mut guard = lock(&self.state);
-            guard.0 += 1;
-            mutate(&mut guard.1);
-            (guard.0, guard.1.clone())
-        };
-        let _ = self
-            .file
-            .write(generation, &snapshot)
-            .map_err(|e| FfiError::Persist {
-                detail: e.to_string(),
-            })?;
-        Ok(())
-    }
-
-    fn snapshot(&self) -> Persisted {
-        lock(&self.state).1.clone()
-    }
-}
-
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -156,8 +120,7 @@ pub struct LobbyCore {
     paths: Paths,
     emotes: EmoteCache,
     media_caches: Mutex<HashMap<LobbyOrigin, MediaCache>>,
-    last_states: Arc<Mutex<HashMap<LobbyOrigin, Arc<LobbyState>>>>,
-    persisted: Arc<PersistedStore>,
+    store: ClientStore,
     policy: HttpPolicy,
 }
 
@@ -181,13 +144,14 @@ impl LobbyCore {
                 detail: e.to_string(),
             }
         })?;
-        let persisted = Arc::new(PersistedStore::load(&paths));
+        let store = ClientStore::open(&paths).store;
         let policy = HttpPolicy::from_allow_http(allow_http);
-        let store: Arc<dyn TokenStore> = Arc::new(ForeignTokenStore(token_store));
-        let client =
-            Client::new(rt.handle().clone(), store, policy).map_err(|e| FfiError::Client {
+        let tokens: Arc<dyn TokenStore> = Arc::new(ForeignTokenStore(token_store));
+        let client = Client::new(rt.handle().clone(), tokens, policy)
+            .map_err(|e| FfiError::Client {
                 detail: e.to_string(),
-            })?;
+            })?
+            .with_store(store.clone());
         let emotes = client.emotes(&paths);
         Ok(Arc::new(Self {
             rt,
@@ -195,8 +159,7 @@ impl LobbyCore {
             paths,
             emotes,
             media_caches: Mutex::new(HashMap::new()),
-            last_states: Arc::new(Mutex::new(HashMap::new())),
-            persisted,
+            store,
             policy,
         }))
     }
@@ -206,8 +169,9 @@ impl LobbyCore {
     }
 
     pub fn saved_lobbies(&self) -> Vec<MobileLobby> {
-        self.persisted
-            .snapshot()
+        self.store
+            .load_persisted()
+            .unwrap_or_default()
             .lobbies
             .into_iter()
             .map(|lobby| MobileLobby {
@@ -220,8 +184,9 @@ impl LobbyCore {
     }
 
     pub fn last_active_origin(&self) -> Option<String> {
-        self.persisted
-            .snapshot()
+        self.store
+            .load_persisted()
+            .unwrap_or_default()
             .last_active
             .map(|origin| origin.as_str().to_owned())
     }
@@ -230,18 +195,21 @@ impl LobbyCore {
         let parsed = LobbyOrigin::parse(&origin, self.policy).map_err(|e| FfiError::Origin {
             detail: e.to_string(),
         })?;
-        lock(&self.last_states).remove(&parsed);
-        self.persisted.update(|state| {
-            state.remove(&parsed);
-        })
+        self.store
+            .remove_lobby(&parsed)
+            .map(|_| ())
+            .map_err(|e| FfiError::Persist {
+                detail: e.to_string(),
+            })
     }
 
     pub fn unsent_draft(&self, origin: String) -> String {
         let Ok(parsed) = LobbyOrigin::parse(&origin, self.policy) else {
             return String::new();
         };
-        self.persisted
-            .snapshot()
+        self.store
+            .load_persisted()
+            .unwrap_or_default()
             .unsent
             .get(&parsed)
             .cloned()
@@ -252,13 +220,7 @@ impl LobbyCore {
         let Ok(parsed) = LobbyOrigin::parse(&origin, self.policy) else {
             return;
         };
-        let _ = self.persisted.update(|state| {
-            if text.is_empty() {
-                state.unsent.remove(&parsed);
-            } else {
-                state.unsent.insert(parsed, text);
-            }
-        });
+        let _ = self.store.set_unsent(&parsed, &text);
     }
 
     pub fn has_session(&self, origin: String) -> Result<bool, FfiError> {
@@ -301,12 +263,7 @@ impl LobbyCore {
     }
 
     pub fn start_entry(&self, listener: Arc<dyn EntryListener>) -> Arc<MobileEntry> {
-        entry::start(
-            self.rt.handle(),
-            &self.client,
-            self.persisted.clone(),
-            listener,
-        )
+        entry::start(self.rt.handle(), &self.client, self.store.clone(), listener)
     }
 
     pub fn connect_lobby(
@@ -317,10 +274,7 @@ impl LobbyCore {
         let parsed = LobbyOrigin::parse(&origin, self.policy).map_err(|e| FfiError::Origin {
             detail: e.to_string(),
         })?;
-        let _ = self.persisted.update(|state| {
-            state.last_active = Some(parsed.clone());
-        });
-        let cached = lock(&self.last_states).get(&parsed).cloned();
+        let _ = self.store.set_last_active(Some(&parsed));
         let stored = self
             .rt
             .block_on(self.client.stored_session(&parsed))
@@ -330,11 +284,9 @@ impl LobbyCore {
         Ok(session::start(
             self.rt.handle(),
             &self.client,
-            self.persisted.clone(),
-            self.last_states.clone(),
+            self.store.clone(),
             parsed,
             stored,
-            cached,
             listener,
         ))
     }

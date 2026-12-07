@@ -31,7 +31,7 @@ max_unidentified_global = 500         # 0 = unlimited
 send_every = "200ms"                  # a Member's sends after a burst of five (http.rate_limits)
 
 [database]
-path = "./data/lobby.db"
+path = "./data/lobby.redb"
 
 [storage]
 blob_root = "./data/blobs"

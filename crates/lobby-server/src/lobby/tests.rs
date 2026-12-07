@@ -1,7 +1,7 @@
 use futures_util::FutureExt as _;
 use lobby_protocol::{
-    AuthorRef, InkBatch, InkPoint, MessageId, Quality, ShareStart, StrokeId, UnixMs, Username,
-    VoiceSessionId,
+    AuthorRef, ChatEvent, InkBatch, InkPoint, Message, MessageId, Quality, ShareStart, StrokeId,
+    UnixMs, Username, VoiceSessionId,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -37,13 +37,17 @@ impl TestConn {
     }
 }
 
-fn no_history() -> HistoryRead {
-    HistoryRead {
-        history: ReadyHistory::Latest(lobby_protocol::MessagePage {
-            messages: Vec::new(),
-            has_more: false,
-        }),
-        rev: 0,
+fn no_history(lobby: &Lobby) -> SyncRead {
+    let cursor = lobby.lock().cursor;
+    SyncRead {
+        cursor,
+        sync: ReadySync::Snapshot {
+            page: lobby_protocol::MessagePage {
+                messages: Vec::new(),
+                has_more: false,
+                cursor,
+            },
+        },
     }
 }
 
@@ -61,7 +65,7 @@ fn connect_as(lobby: &Lobby, user: &UserId, id: u64, queue: usize, presence: Pre
             user,
             Conn {
                 id: ConnId(id),
-                session: SessionId(id as i64),
+                session: SessionId(id),
                 tx,
                 ephemeral,
                 ink: ink.clone(),
@@ -69,7 +73,7 @@ fn connect_as(lobby: &Lobby, user: &UserId, id: u64, queue: usize, presence: Pre
                 auth_epoch: lobby.auth_epoch(),
             },
             presence,
-            no_history(),
+            no_history(lobby),
         )
         .unwrap();
     TestConn {
@@ -159,7 +163,7 @@ fn register_with(lobby: &Lobby, user: &UserId, id: u64, epoch: u64) -> Result<()
         user,
         Conn {
             id: ConnId(id),
-            session: SessionId(id as i64),
+            session: SessionId(id),
             tx,
             ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
             ink: InkQueue::new(INK_TEST_QUEUE),
@@ -167,7 +171,7 @@ fn register_with(lobby: &Lobby, user: &UserId, id: u64, epoch: u64) -> Result<()
             auth_epoch: epoch,
         },
         Presence::Online,
-        no_history(),
+        no_history(lobby),
     )
 }
 
@@ -360,9 +364,17 @@ fn message(seq: i64, author: &Profile) -> Message {
         nonce: format!("nonce-{seq}"),
         created_at: UnixMs(seq),
         edited_at: None,
-        rev: None,
         reply_to: None,
         reactions: Vec::new(),
+    }
+}
+
+fn chat_ev(seq: i64, author: &Profile) -> SequencedEvent {
+    SequencedEvent {
+        cursor: seq as u64,
+        event: ChatEvent::Created {
+            message: Box::new(message(seq, author)),
+        },
     }
 }
 
@@ -383,7 +395,7 @@ fn concurrent_broadcasts_reach_every_connection_in_one_order() {
             let lobby = lobby.clone();
             s.spawn(move || {
                 for i in 0..200 {
-                    lobby.broadcast_message(&message((t * 1000 + i + 1) as i64, author));
+                    lobby.broadcast_chat_event(chat_ev((t * 1000 + i + 1) as i64, author));
                 }
             });
         }
@@ -394,7 +406,10 @@ fn concurrent_broadcasts_reach_every_connection_in_one_order() {
             c.frames()
                 .into_iter()
                 .filter_map(|f| match f {
-                    ServerMsg::MessageCreate { message } => Some(message.id.get()),
+                    ServerMsg::ChatEvent(SequencedEvent {
+                        event: ChatEvent::Created { message },
+                        ..
+                    }) => Some(message.id.get()),
                     _ => None,
                 })
                 .collect()
@@ -489,14 +504,20 @@ fn a_flood_of_ink_at_a_stalled_watcher_drops_ink_and_never_kicks() {
     );
     assert_eq!(c.ink.try_pop(), None, "never back to the author");
 
-    lobby.broadcast_message(&message(1, &alice));
+    lobby.broadcast_chat_event(chat_ev(1, &alice));
     assert!(
         b.kick.kicked().now_or_never().is_none(),
         "ink never kicks the reader"
     );
     let reliable = b.frames();
     assert!(
-        matches!(reliable.as_slice(), [ServerMsg::MessageCreate { .. }]),
+        matches!(
+            reliable.as_slice(),
+            [ServerMsg::ChatEvent(SequencedEvent {
+                event: ChatEvent::Created { .. },
+                ..
+            })]
+        ),
         "Chat arrives and no ink rides the reliable queue: {reliable:?}"
     );
     assert_eq!(lobby.counts().in_voice, 3);
@@ -630,7 +651,7 @@ mod ready_fold {
                     }
                     Op::Message(i) => {
                         let seq = i64::try_from(next_conn).unwrap() + 10;
-                        lobby.broadcast_message(&message(seq, &people[i]));
+                        lobby.broadcast_chat_event(chat_ev(seq, &people[i]));
                     }
                 }
                 while let Some(cmd) = sfu.try_recv() {
@@ -648,4 +669,194 @@ mod ready_fold {
             prop_assert_eq!(view, truth);
         }
     }
+}
+
+#[test]
+fn register_tops_up_overlapping_events_for_both_snapshot_and_delta() {
+    let alice = profile("alice");
+    let bob = profile("bob");
+    let (lobby, _sfu) = test_lobby(&[alice.clone(), bob.clone()]);
+
+    // `test_lobby` seeds cursor = 7. Event 8 happens before DB read; event 9 happens between DB
+    // read (cursor 8) and register().
+    let ev1 = SequencedEvent {
+        cursor: 8,
+        event: ChatEvent::Deleted {
+            message_id: MessageId::new(1).unwrap(),
+        },
+    };
+    let ev2 = SequencedEvent {
+        cursor: 9,
+        event: ChatEvent::Deleted {
+            message_id: MessageId::new(2).unwrap(),
+        },
+    };
+    lobby.broadcast_chat_event(ev1.clone());
+    lobby.broadcast_chat_event(ev2.clone());
+
+    let register_with = |user: &UserId, id: u64, sync: SyncRead| -> Vec<ServerMsg> {
+        let (tx, mut rx) = mpsc::channel(16);
+        let kick = Kick::child_of(&CancellationToken::new());
+        let ink = InkQueue::new(INK_TEST_QUEUE);
+        let ephemeral = InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
+        lobby
+            .register(
+                user,
+                Conn {
+                    id: ConnId(id),
+                    session: SessionId(id),
+                    tx,
+                    ephemeral,
+                    ink,
+                    kick,
+                    auth_epoch: lobby.auth_epoch(),
+                },
+                Presence::Online,
+                sync,
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        while let Ok(f) = rx.try_recv() {
+            out.push(ServerMsg::decode(f.as_str()).unwrap());
+        }
+        out
+    };
+
+    // Delta read at cursor 8: event 9 is folded into READY's Delta (no extra live frame).
+    let delta_frames = register_with(
+        &alice.id,
+        1,
+        SyncRead {
+            cursor: 8,
+            sync: ReadySync::Delta { events: vec![ev1] },
+        },
+    );
+    assert_eq!(delta_frames.len(), 1);
+    let ServerMsg::Ready(r) = &delta_frames[0] else {
+        panic!("expected Ready");
+    };
+    assert_eq!(r.cursor, 9);
+    let ReadySync::Delta { events } = &r.sync else {
+        panic!("expected Delta");
+    };
+    assert_eq!(events.iter().map(|e| e.cursor).collect::<Vec<_>>(), [8, 9]);
+
+    // Snapshot read at cursor 8: READY carries Snapshot at cursor 8, followed immediately by ev2.
+    let snap_frames = register_with(
+        &bob.id,
+        2,
+        SyncRead {
+            cursor: 8,
+            sync: ReadySync::Snapshot {
+                page: lobby_protocol::MessagePage {
+                    messages: Vec::new(),
+                    has_more: false,
+                    cursor: 8,
+                },
+            },
+        },
+    );
+    assert_eq!(snap_frames.len(), 2);
+    assert!(matches!(
+        &snap_frames[0],
+        ServerMsg::Ready(r) if r.cursor == 8 && matches!(r.sync, ReadySync::Snapshot { .. })
+    ));
+    assert!(matches!(
+        &snap_frames[1],
+        ServerMsg::ChatEvent(e) if e.cursor == 9
+    ));
+}
+
+#[test]
+fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_text() {
+    use lobby_protocol::{AuthorRef, ChatEvent, Message, MessageId, ReadySync, SequencedEvent};
+
+    let alice = profile("alice");
+    let bob = profile("bob");
+    let (lobby, _inbox) = test_lobby(&[alice.clone(), bob.clone()]);
+
+    let mk_created = |cursor: u64, id: i64, content: &str| SequencedEvent {
+        cursor,
+        event: ChatEvent::Created {
+            message: Box::new(Message {
+                id: MessageId::new(id).unwrap(),
+                author: AuthorRef {
+                    id: alice.id.clone(),
+                    username: "alice".into(),
+                    avatar: None,
+                    deactivated: false,
+                },
+                content: content.into(),
+                attachments: Vec::new(),
+                reply_to: None,
+                reactions: Vec::new(),
+                nonce: format!("nonce-00000000000000{cursor}"),
+                created_at: UnixMs(cursor as i64 * 1000),
+                edited_at: None,
+            }),
+        },
+    };
+
+    // Broadcast a message at cursor 8, then delete it at cursor 9: recent_events must scrub the
+    // deleted Created text so a registering client topping up from cursor 7 never receives it.
+    lobby.broadcast_chat_event(mk_created(8, 1, "secret deleted text"));
+    lobby.broadcast_chat_event(SequencedEvent {
+        cursor: 9,
+        event: ChatEvent::Deleted {
+            message_id: MessageId::new(1).unwrap(),
+        },
+    });
+    let (tx, mut rx) = mpsc::channel(64);
+    let root = CancellationToken::new();
+    let kick = Kick::child_of(&root);
+    lobby
+        .register(
+            &alice.id,
+            Conn {
+                id: ConnId(1),
+                session: SessionId(1),
+                tx,
+                ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
+                ink: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
+                kick,
+                auth_epoch: lobby.auth_epoch(),
+            },
+            Presence::Online,
+            SyncRead {
+                cursor: 7,
+                sync: ReadySync::Delta { events: Vec::new() },
+            },
+        )
+        .unwrap();
+    let frame = rx.try_recv().unwrap();
+    assert!(
+        !frame.as_str().contains("secret deleted text"),
+        "deleted text leaked through recent_events top-up: {frame}"
+    );
+
+    // Overflow recent_events (> RECENT_EVENTS_MAX = 512) so cursor 9 is evicted; registering with
+    // a stale sync at cursor 9 must return RegisterError::SyncStale instead of silently gapping.
+    for i in 10u64..=550 {
+        lobby.broadcast_chat_event(mk_created(i, i as i64, "flood"));
+    }
+    let (tx, _rx) = mpsc::channel(64);
+    let kick = Kick::child_of(&root);
+    let res = lobby.register(
+        &bob.id,
+        Conn {
+            id: ConnId(2),
+            session: SessionId(2),
+            tx,
+            ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
+            ink: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
+            kick,
+            auth_epoch: lobby.auth_epoch(),
+        },
+        Presence::Online,
+        SyncRead {
+            cursor: 9,
+            sync: ReadySync::Delta { events: Vec::new() },
+        },
+    );
+    assert_eq!(res, Err(RegisterError::SyncStale));
 }

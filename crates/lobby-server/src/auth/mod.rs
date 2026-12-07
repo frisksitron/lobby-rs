@@ -66,7 +66,9 @@ impl From<AuthError> for ApiError {
 pub async fn authenticate(app: &App, token: &str) -> Result<Authenticated, AuthError> {
     let now = UnixMs::now();
     let access = tokens::digest(token);
-    let row = sessions::by_access_hash(&app.db, &access)
+    let row = app
+        .db
+        .read_async(move |db| sessions::by_access_hash(db, &access))
         .await?
         .ok_or(AuthError::InvalidToken)?;
     if row.access_expires_at <= now {

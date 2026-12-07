@@ -8,7 +8,7 @@ use std::{
 
 use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _, future::BoxFuture};
 use lobby_protocol::{
-    AccessToken, ClientFrame, ClientMsg, HeldHistory, Identify, Presence, Rid, ServerMsg, UnixMs,
+    AccessToken, ClientFrame, ClientMsg, Identify, Presence, Rid, ServerMsg, SyncCursor, UnixMs,
 };
 use tokio::{
     runtime::Handle,
@@ -142,8 +142,9 @@ pub(crate) struct Signals {
     pub(crate) retry: Notify,
     pub(crate) probe: Notify,
     pub(crate) presence: WantedPresence,
-    /// What the Session's feed holds, read by every first IDENTIFY so READY carries what follows.
-    pub(crate) held: std::sync::Mutex<Option<HeldHistory>>,
+    /// The Session's current chat sync cursor, sent on every first IDENTIFY so READY carries only
+    /// what follows.
+    pub(crate) sync: std::sync::Mutex<Option<SyncCursor>>,
     /// Ink waits here, not among the commands.
     pub(crate) ink: InkLane,
 }
@@ -190,13 +191,13 @@ impl Connection {
         api: Arc<ApiClient>,
         policy: ReconnectPolicy,
         events: mpsc::Sender<SessionEvent>,
-        held: Option<HeldHistory>,
+        sync: Option<SyncCursor>,
         watch_network: bool,
     ) -> Connection {
         let (cmds_tx, cmds_rx) = mpsc::channel(COMMAND_QUEUE);
         let cancel = CancellationToken::new();
         let signals = Arc::new(Signals {
-            held: std::sync::Mutex::new(held),
+            sync: std::sync::Mutex::new(sync),
             ..Signals::default()
         });
         let network = watch_network
@@ -297,8 +298,8 @@ impl Connection {
         self.signals.presence.set(presence);
     }
 
-    pub(crate) fn set_held(&self, held: Option<HeldHistory>) {
-        *self.signals.held.lock().expect("held history") = held;
+    pub(crate) fn set_sync(&self, sync: Option<SyncCursor>) {
+        *self.signals.sync.lock().expect("sync cursor") = sync;
     }
 
     /// Cancels the actor and resolves once it has closed the socket (with 1000, bounded at
@@ -593,7 +594,7 @@ impl Actor {
         let identify = Identify {
             token: token.clone(),
             presence: self.signals.presence.get(),
-            held: self.signals.held.lock().expect("held history").clone(),
+            sync: self.signals.sync.lock().expect("sync cursor").clone(),
         };
         let greeted = tokio::select! {
             biased;
@@ -782,12 +783,12 @@ impl Actor {
                             self.reidentify += 1;
                             let n = self.reidentify;
                             let rid: Rid = format!("{REIDENTIFY_PREFIX}{n}").parse().expect("valid rid");
-                            // The server reads presence and held history only on a socket's first
+                            // The server reads presence and sync cursor only on a socket's first
                             // IDENTIFY, so these are ignored.
                             let frame = ClientFrame::with_rid(rid, ClientMsg::Identify(Identify {
                                 token,
                                 presence: Presence::Online,
-                                held: None,
+                                sync: None,
                             }));
                             info!(access_expires_at = expires.0, "re-IDENTIFY after refresh");
                             if !self.write(ws, Message::text(frame.encode())).await? {

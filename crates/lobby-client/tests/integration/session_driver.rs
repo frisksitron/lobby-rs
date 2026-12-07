@@ -5,16 +5,16 @@
 use std::{sync::Arc, time::Duration};
 
 use lobby_client::{
-    AudioSource, COMMAND_DEADLINE, ChangeSync, ConnEvent, History, Intent, MediaConfig, MediaError,
-    Phase, SessionEvent, SessionHandle, Snapshot, UiEffect, Updates, VoicePhase,
+    AudioSource, COMMAND_DEADLINE, ConnEvent, History, Intent, MediaConfig, MediaError, Phase,
+    SessionEvent, SessionHandle, Snapshot, UiEffect, Updates, VoicePhase,
     ink::PenPoint,
     testing::{FakeBehavior, FakeConn, FakeLobby, frames, inspect, scripted_handle},
 };
 use lobby_protocol::{
-    ClientMsg, ErrorBody, ErrorCode, Message, MessageChanges, MessageId, MessagePage, Presence,
-    ReadyHistory, ServerMsg, ShareId, UnixMs,
+    ChatEvent, ClientMsg, ErrorBody, ErrorCode, Message, MessageId, MessagePage, Presence,
+    ReadySync, SequencedEvent, ServerMsg, ShareId, UnixMs,
 };
-use tokio::{sync::Notify, task::JoinHandle};
+use tokio::task::JoinHandle;
 
 /// Real waits that only a broken driver runs into.
 const WAIT: Duration = Duration::from_secs(5);
@@ -145,32 +145,26 @@ fn share() -> ShareId {
     ShareId::new(5).unwrap()
 }
 
-/// A READY whose history carries no Message: `after` for a client that holds the newest, else
-/// the feed starts over.
-fn ready(last_message_seq: u64, last_change_rev: u64, after: bool) -> ServerMsg {
+/// A READY carrying `sync` at `cursor`.
+fn ready(cursor: u64, sync: ReadySync) -> ServerMsg {
     let ServerMsg::Ready(mut ready) = frames::ready("mallory", &[("bob", Presence::Online)]) else {
         unreachable!("frames::ready is a READY")
     };
-    ready.last_message_seq = last_message_seq;
-    ready.last_change_rev = last_change_rev;
-    let empty = MessagePage {
-        messages: vec![],
-        has_more: false,
-    };
-    ready.history = if after {
-        ReadyHistory::After(empty)
-    } else {
-        ReadyHistory::Latest(empty)
-    };
+    ready.cursor = cursor;
+    ready.sync = sync;
     ServerMsg::Ready(ready)
 }
 
 fn bobs(id: i64, content: &str) -> Message {
     let nonce = format!("bob-nonce-{id:08}");
-    let ServerMsg::MessageCreate { message } = frames::message(id, "bob", content, &nonce) else {
-        unreachable!("frames::message is a MESSAGE_CREATE")
+    let ServerMsg::ChatEvent(SequencedEvent {
+        event: ChatEvent::Created { message },
+        ..
+    }) = frames::message(id, "bob", content, &nonce)
+    else {
+        unreachable!("frames::message is a CHAT_EVENT Created")
     };
-    message
+    *message
 }
 
 fn feed(s: &Snapshot) -> Vec<(i64, String)> {
@@ -178,27 +172,15 @@ fn feed(s: &Snapshot) -> Vec<(i64, String)> {
     chat.map(|m| (m.id.get(), m.content.clone())).collect()
 }
 
-/// mallory is away while bob edits one of his Messages and deletes another. Back, her feed shows
-/// the edit and not the deleted one, and the Lobby's newest page, read before the changes, does
-/// not undo them when she starts the feed over.
+/// mallory is away while bob edits one of his Messages and deletes another. Back, her READY
+/// delta brings the feed up to date, stale live events are ignored, and a later snapshot replaces
+/// cleanly.
 #[tokio::test]
 async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
+    let hi = bobs(1, "hi");
     let cat = bobs(2, "teh cat");
-    let fixed = Message {
-        content: "the cat".into(),
-        edited_at: Some(UnixMs(cat.created_at.0 + 5_000)),
-        rev: Some(1),
-        ..cat.clone()
-    };
-    let lobby = FakeLobby::start(FakeBehavior {
-        history: vec![bobs(1, "hi"), cat, bobs(3, "oops, wrong Lobby")],
-        changes: MessageChanges {
-            updated: vec![fixed],
-            removed: vec![MessageId::new(3).unwrap()],
-        },
-        ..FakeBehavior::default()
-    })
-    .await;
+    let oops = bobs(3, "oops, wrong Lobby");
+    let lobby = FakeLobby::start(FakeBehavior::default()).await;
     let (handle, updates, fake) = scripted_handle(&lobby);
     let mut d = Driven {
         handle,
@@ -208,99 +190,94 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
         fake,
         _lobby: lobby,
     };
-    d.fake.emit(ConnEvent::Msg(ready(3, 0, false)));
+    let initial = ReadySync::Snapshot {
+        page: MessagePage {
+            messages: vec![hi.clone(), cat.clone(), oops],
+            has_more: false,
+            cursor: 3,
+        },
+    };
+    d.fake.emit(ConnEvent::Msg(ready(3, initial)));
     d.fake.emit(ConnEvent::Phase(Phase::Connected));
     d.until("the newest page", |s| {
         s.state.history == History::Loaded && s.state.chat.len() == 3
     })
     .await;
-    let away = || ConnEvent::Phase(Phase::Connecting { attempt: 0 });
-    let gone = |s: &Snapshot| s.state.phase != Phase::Connected;
 
-    d.fake.emit(ConnEvent::Disconnected);
-    d.fake.emit(away());
-    d.until("away", gone).await;
-    d.fake.emit(ConnEvent::Msg(ready(3, 2, true)));
-    d.fake.emit(ConnEvent::Phase(Phase::Connected));
+    let delta = ReadySync::Delta {
+        events: vec![
+            SequencedEvent {
+                cursor: 4,
+                event: ChatEvent::Edited {
+                    message_id: MessageId::new(2).unwrap(),
+                    content: "the cat".into(),
+                    edited_at: UnixMs(cat.created_at.0 + 5_000),
+                },
+            },
+            SequencedEvent {
+                cursor: 5,
+                event: ChatEvent::Deleted {
+                    message_id: MessageId::new(3).unwrap(),
+                },
+            },
+        ],
+    };
+    d.back_with(ready(5, delta)).await;
     d.until("the edit and the delete caught up", |s| {
-        s.state.changes.sync() == ChangeSync::Synced(2)
+        s.state.phase == Phase::Connected && s.state.cursor == 5
     })
     .await;
     let right = [(1, "hi".to_owned()), (2, "the cat".to_owned())];
     assert_eq!(feed(&d.snapshot), right);
 
-    d.fake.emit(ConnEvent::Disconnected);
-    d.fake.emit(away());
-    d.until("away again", gone).await;
-    // Away long enough that the Lobby starts the feed over.
-    d.fake.emit(ConnEvent::Msg(ready(3, 2, false)));
-    d.fake.emit(ConnEvent::Phase(Phase::Connected));
-    d.until("the newest page again", |s| {
+    // Duplicate cursor 4 is ignored; newer cursor 6 applies.
+    d.fake
+        .emit(ConnEvent::Msg(ServerMsg::ChatEvent(SequencedEvent {
+            cursor: 4,
+            event: ChatEvent::Edited {
+                message_id: MessageId::new(2).unwrap(),
+                content: "stale".into(),
+                edited_at: UnixMs(cat.created_at.0 + 1_000),
+            },
+        })));
+    d.fake
+        .emit(ConnEvent::Msg(ServerMsg::ChatEvent(SequencedEvent {
+            cursor: 6,
+            event: ChatEvent::Edited {
+                message_id: MessageId::new(1).unwrap(),
+                content: "hi!".into(),
+                edited_at: UnixMs(hi.created_at.0 + 9_000),
+            },
+        })));
+    d.until("the live edit", |s| s.state.cursor == 6).await;
+    let updated = [(1, "hi!".to_owned()), (2, "the cat".to_owned())];
+    assert_eq!(feed(&d.snapshot), updated);
+
+    // Away long enough that the Lobby starts the feed over with a fresh snapshot.
+    let reset = ReadySync::Snapshot {
+        page: MessagePage {
+            messages: vec![
+                Message {
+                    content: "hi!".into(),
+                    edited_at: Some(UnixMs(hi.created_at.0 + 9_000)),
+                    ..hi
+                },
+                Message {
+                    content: "the cat".into(),
+                    edited_at: Some(UnixMs(cat.created_at.0 + 5_000)),
+                    ..cat
+                },
+            ],
+            has_more: false,
+            cursor: 6,
+        },
+    };
+    d.back_with(ready(6, reset)).await;
+    d.until("the newest snapshot", |s| {
         s.state.phase == Phase::Connected && s.state.history == History::Loaded
     })
     .await;
-    assert_eq!(feed(&d.snapshot), right, "the older page did not undo them");
-}
-
-/// mallory's catch-up on bob's fix fails, and he edits another Message while she is here. Her
-/// next READY still asks for the fix, which the live edit came after.
-#[tokio::test]
-async fn a_failed_catch_up_is_asked_again_after_a_live_edit() {
-    let (hi, cat) = (bobs(1, "hi"), bobs(2, "teh cat"));
-    let fixed = Message {
-        content: "the cat".into(),
-        edited_at: Some(UnixMs(cat.created_at.0 + 5_000)),
-        rev: Some(1),
-        ..cat.clone()
-    };
-    let gate = Arc::new(Notify::new());
-    let lobby = FakeLobby::start(FakeBehavior {
-        history: vec![hi.clone(), cat],
-        changes: MessageChanges {
-            updated: vec![fixed],
-            removed: vec![],
-        },
-        changes_failures: 1,
-        changes_gate: Some(gate.clone()),
-        ..FakeBehavior::default()
-    })
-    .await;
-    let (handle, updates, fake) = scripted_handle(&lobby);
-    let mut d = Driven {
-        handle,
-        updates,
-        snapshot: Arc::default(),
-        news: Vec::new(),
-        fake,
-        _lobby: lobby,
-    };
-    d.fake.emit(ConnEvent::Msg(ready(2, 0, false)));
-    d.fake.emit(ConnEvent::Phase(Phase::Connected));
-    d.until("the newest page", |s| {
-        s.state.history == History::Loaded && s.state.chat.len() == 2
-    })
-    .await;
-    let catching_up =
-        |s: &Snapshot| matches!(s.state.changes.sync(), ChangeSync::CatchingUp { .. });
-
-    d.back_with(ready(2, 1, true)).await;
-    d.until("catching up", catching_up).await;
-    gate.notify_one();
-    d.until("the catch-up failed", |s| !catching_up(s)).await;
-    let live = Message {
-        content: "hi!".into(),
-        edited_at: Some(UnixMs(hi.created_at.0 + 9_000)),
-        rev: Some(2),
-        ..hi
-    };
-    d.fake
-        .emit(ConnEvent::Msg(ServerMsg::MessageUpdate { message: live }));
-    d.until("the live edit", |s| feed(s)[0].1 == "hi!").await;
-
-    d.back_with(ready(2, 2, true)).await;
-    gate.notify_one();
-    let both = [(1, "hi!".to_owned()), (2, "the cat".to_owned())];
-    d.until("the fix caught up", |s| feed(s) == both).await;
+    assert_eq!(feed(&d.snapshot), updated);
 }
 
 #[tokio::test]

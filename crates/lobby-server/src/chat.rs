@@ -5,22 +5,18 @@ use axum::{
     extract::{Query, State, rejection::QueryRejection},
 };
 use lobby_protocol::{
-    HeldHistory, MessageChanges, MessageDelete, MessageEdit, MessagePage, MessageSend, ReactionSet,
-    ReadyHistory, Rid, UserId, content, limits,
-    routes::{ChangesQuery, HistoryQuery, SearchQuery},
+    MessageDelete, MessageEdit, MessagePage, MessageSend, ReactionSet, Rid, UserId, content,
+    limits,
+    routes::{HistoryQuery, SearchQuery},
 };
 use tokio::time::Instant;
 use tracing::debug;
 
 use crate::{
     auth::AuthUser,
-    db::{
-        DbError,
-        messages::{self, Page},
-    },
+    db::messages::{self, Page},
     domain::WriteError,
     error::ApiError,
-    lobby::HistoryRead,
     server::App,
     tiers::ConnId,
 };
@@ -90,35 +86,6 @@ pub async fn send(
     Ok(())
 }
 
-/// A client that missed more Messages than this gets the newest page in READY instead of what
-/// follows its newest one: the feed starts over rather than fill a long gap page by page.
-pub const BACKFILL_MAX: u64 = 500;
-
-/// The history READY carries for a client that holds `held`. Read before the registration, so a
-/// Message committed in between is the client's to fetch, below READY's `last_message_seq`, and
-/// an edit or a deletion is above the revision read with the page.
-pub async fn ready_history(app: &App, held: Option<&HeldHistory>) -> Result<HistoryRead, DbError> {
-    let (instance, last_seq) = app.lobby.history_point();
-    let after = held
-        .filter(|h| h.instance_id == instance)
-        .map(|h| h.newest)
-        .filter(|newest| last_seq.saturating_sub(newest.get() as u64) <= BACKFILL_MAX);
-    let (page, limit) = match after {
-        Some(newest) => (Page::After(newest), limits::HISTORY_MAX),
-        None => (Page::Latest, limits::HISTORY_DEFAULT),
-    };
-    let (messages, has_more, rev) = messages::page_at_rev(&app.db, page, limit).await?;
-    let page = MessagePage { messages, has_more };
-    let history = match after {
-        Some(_) => ReadyHistory::After(page),
-        None => ReadyHistory::Latest(page),
-    };
-    Ok(HistoryRead { history, rev })
-}
-
-/// Validates one `MESSAGE_EDIT` as a send's text is, and spends a send slot. Edited to nothing,
-/// a Message is refused even if it has attachments: Delete is for that. The terminal `ACK` is
-/// the caller's, after the `MESSAGE_UPDATE`.
 pub async fn edit(app: &App, user: &UserId, cmd: MessageEdit) -> Result<(), ChatError> {
     if cmd.content.chars().count() > limits::MESSAGE_MAX_CHARS {
         return Err(ChatError::TooLong);
@@ -179,34 +146,22 @@ pub async fn history(
             ));
         }
     };
-    let page = match (query.before, query.after) {
-        (Some(_), Some(_)) => {
-            return Err(ApiError::invalid_request("Use either 'before' or 'after'"));
-        }
-        (Some(before), None) => Page::Before(before),
-        (None, Some(after)) => Page::After(after),
-        (None, None) => Page::Latest,
+    let page = match query.before {
+        Some(before) => Page::Before(before),
+        None => Page::Latest,
     };
-    let (messages, has_more) = messages::page(&app.db, page, limit).await?;
-    debug!(user = %who.user, ?page, limit, returned = messages.len(), "history page");
-    Ok(Json(MessagePage { messages, has_more }))
-}
-
-pub async fn changes(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    query: Result<Query<ChangesQuery>, QueryRejection>,
-) -> Result<Json<MessageChanges>, ApiError> {
-    let Query(query) = query.map_err(|e| ApiError::invalid_request(e.body_text()))?;
-    let changes = messages::changes(&app.db, query.after).await?;
+    let result = app
+        .db
+        .read_async(move |db| messages::page(db, page, limit))
+        .await?;
     debug!(
         user = %who.user,
-        after = query.after,
-        updated = changes.updated.len(),
-        removed = changes.removed.len(),
-        "message changes"
+        ?page,
+        limit,
+        returned = result.messages.len(),
+        "history page"
     );
-    Ok(Json(changes))
+    Ok(Json(result))
 }
 
 pub async fn search(
@@ -215,7 +170,7 @@ pub async fn search(
     query: Result<Query<SearchQuery>, QueryRejection>,
 ) -> Result<Json<MessagePage>, ApiError> {
     let Query(query) = query.map_err(|e| ApiError::invalid_request(e.body_text()))?;
-    let trimmed = query.q.trim();
+    let trimmed = query.q.trim().to_owned();
     if trimmed.is_empty() {
         return Err(ApiError::invalid_request(
             "Query parameter 'q' must not be empty",
@@ -237,13 +192,17 @@ pub async fn search(
             )));
         }
     };
-    let (messages, has_more) =
-        messages::search(&app.db, trimmed, query.author.as_ref(), query.before, limit).await?;
+    let author = query.author;
+    let before = query.before;
+    let result = app
+        .db
+        .read_async(move |db| messages::search(db, &trimmed, author.as_ref(), before, limit))
+        .await?;
     debug!(
         user = %who.user,
-        returned = messages.len(),
-        has_more,
+        returned = result.messages.len(),
+        has_more = result.has_more,
         "message search"
     );
-    Ok(Json(MessagePage { messages, has_more }))
+    Ok(Json(result))
 }

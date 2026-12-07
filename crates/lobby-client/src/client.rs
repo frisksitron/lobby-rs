@@ -8,9 +8,9 @@ use tokio::{runtime::Handle, sync::mpsc};
 use tracing::{Instrument as _, info_span};
 
 use crate::{
-    ClientTask, Clock, Connection, EntryHandle, EntryUpdates, HttpPolicy, LobbyInfoError,
-    LobbyOrigin, LobbyState, Paths, ReconnectPolicy, SessionHandle, TokenStore, TokenStoreError,
-    Updates,
+    ClientStore, ClientTask, Clock, Connection, EntryHandle, EntryUpdates, HttpPolicy,
+    LobbyInfoError, LobbyOrigin, LobbyState, Paths, ReconnectPolicy, SessionHandle, TokenStore,
+    TokenStoreError, Updates,
     api::{self, ApiClient},
     connection::EVENT_QUEUE,
     emote_cache::EmoteCache,
@@ -70,6 +70,7 @@ pub struct Client {
     rt: Handle,
     http: reqwest::Client,
     keychain: Keychain,
+    store: ClientStore,
     policy: HttpPolicy,
     reconnect: ReconnectPolicy,
     clock: Arc<dyn Clock>,
@@ -101,11 +102,23 @@ impl Client {
             rt,
             http,
             keychain: Keychain::new(store),
+            store: ClientStore::in_memory(),
             policy,
             reconnect: ReconnectPolicy::default(),
             clock: Arc::new(RuntimeClock),
             watch_network: false,
         })
+    }
+
+    /// Binds this client to a persistent `lobby.redb` store so every Session hydrates cached
+    /// Lobbies immediately on cold start and persists chat updates atomically.
+    pub fn with_store(mut self, store: ClientStore) -> Client {
+        self.store = store;
+        self
+    }
+
+    pub fn store(&self) -> &ClientStore {
+        &self.store
     }
 
     /// Each Session's connection probes at once when the OS reports a network change (Windows and
@@ -241,36 +254,41 @@ impl Client {
     }
 
     /// The running session of a Lobby whose tokens are in the store, on this client's runtime:
-    /// Intents go in through the handle, snapshots and news come out of the updates. Dropping
-    /// the handle cancels everything the Session started.
+    /// hydrates immediately from `lobby.redb` if cached, then catches up over WebSocket.
     pub fn connect(&self, origin: &LobbyOrigin) -> (SessionHandle, Updates) {
-        self.start(self.api(origin), LobbyState::default())
+        self.start(self.api(origin))
     }
 
-    /// [`Client::connect`] with tokens already read, from what an earlier Session of the Lobby
-    /// left (`last`): its first snapshot shows that while it connects, and its READY carries what
-    /// followed, as after a reconnect.
-    pub fn resume(
-        &self,
-        stored: StoredSession,
-        last: Option<&LobbyState>,
-    ) -> (SessionHandle, Updates) {
-        let state = last.map(LobbyState::resumed).unwrap_or_default();
-        self.start(stored.api, state)
+    /// [`Client::connect`] with tokens already read: hydrates immediately from `lobby.redb` if
+    /// cached, and its READY carries only the delta since its persisted cursor.
+    pub fn resume(&self, stored: StoredSession) -> (SessionHandle, Updates) {
+        self.start(stored.api)
     }
 
-    fn start(&self, api: Arc<ApiClient>, state: LobbyState) -> (SessionHandle, Updates) {
+    fn start(&self, api: Arc<ApiClient>) -> (SessionHandle, Updates) {
+        let origin = api.origin().clone();
+        let state = match self.store.load_lobby_cache(&origin) {
+            Ok(Some(cached)) => LobbyState::from_cache(cached),
+            _ => LobbyState::default(),
+        };
         let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
         let conn = Connection::spawn(
             &self.rt,
             api.clone(),
             self.reconnect.clone(),
             events_tx.clone(),
-            state.held_history(),
+            state.sync_cursor(),
             self.watch_network,
         );
-        let origin = api.origin().clone();
-        let session = Session::new(origin, state, conn, self.rt.clone(), api, events_tx);
+        let session = Session::new(
+            origin,
+            state,
+            self.store.clone(),
+            conn,
+            self.rt.clone(),
+            api,
+            events_tx,
+        );
         drive(&self.rt, self.clock.clone(), session, events_rx)
     }
 
@@ -285,6 +303,7 @@ impl Client {
         Session::new(
             origin.clone(),
             LobbyState::default(),
+            self.store.clone(),
             conn,
             self.rt.clone(),
             self.api(origin),

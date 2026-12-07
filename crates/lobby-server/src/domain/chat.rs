@@ -6,7 +6,10 @@ use tracing::{debug, info};
 
 use super::{Domain, WriteError};
 use crate::{
-    db::messages::{self, Inserted, NotChanged, ReactionRefused},
+    db::{
+        DbError,
+        messages::{self, Inserted, NotChanged, ReactionRefused},
+    },
     tiers::ConnId,
 };
 
@@ -31,8 +34,8 @@ impl From<ReactionRefused> for WriteError {
 }
 
 impl Domain {
-    /// Stores the Message and sends `MESSAGE_CREATE` to everyone, or replays the one stored under
-    /// the same `nonce` to `conn` alone.
+    /// Stores the Message and broadcasts `CHAT_EVENT(Created)` to everyone, or replays the one
+    /// stored under the same `nonce` to `conn` alone.
     pub async fn send_message(
         &self,
         author: UserId,
@@ -43,41 +46,39 @@ impl Domain {
         reply_to: Option<MessageId>,
     ) -> Result<(), WriteError> {
         self.run(move |w| {
-            Box::pin(async move {
-                let stored = messages::insert(
-                    &mut w.conn,
-                    &author,
-                    &content,
-                    nonce.as_str(),
-                    &attachments,
-                    reply_to,
-                    UnixMs::now(),
-                )
-                .await?;
-                match stored {
-                    Inserted::New(message) => {
-                        w.lobby.broadcast_message(&message);
-                        debug!(id = message.id.get(), "message stored");
-                    }
-                    Inserted::Duplicate(message) => {
-                        info!(
-                            id = message.id.get(),
-                            "duplicate nonce: replayed to the sender"
-                        );
-                        w.lobby
-                            .reply_to(&author, conn, &ServerMsg::MessageCreate { message });
-                    }
-                    Inserted::Deleted => {
-                        info!("duplicate nonce of a deleted Message: acknowledged");
-                        w.lobby
-                            .reply_to(&author, conn, &ServerMsg::Ack(Ack::new(nonce)));
-                    }
-                    Inserted::AttachmentsUnavailable => return Err(WriteError::AttachmentInvalid),
-                    Inserted::AuthorRemoved => return Err(WriteError::Removed),
-                    Inserted::ReplyMissing => return Err(WriteError::MessageMissing),
+            let tx = w.db.write()?;
+            let stored = messages::insert(
+                &tx,
+                &author,
+                &content,
+                nonce.as_str(),
+                &attachments,
+                reply_to,
+                UnixMs::now(),
+            )?;
+            match stored {
+                Inserted::New(stored) => {
+                    tx.commit().map_err(DbError::from)?;
+                    let id = stored.message.id.get();
+                    w.lobby.broadcast_chat_event(stored.into_event());
+                    debug!(id, "message stored");
                 }
-                Ok(())
-            })
+                Inserted::Duplicate(stored) => {
+                    let id = stored.message.id.get();
+                    info!(id, "duplicate nonce: replayed to the sender");
+                    w.lobby
+                        .reply_to(&author, conn, &ServerMsg::ChatEvent(stored.into_event()));
+                }
+                Inserted::Deleted => {
+                    info!("duplicate nonce of a deleted Message: acknowledged");
+                    w.lobby
+                        .reply_to(&author, conn, &ServerMsg::Ack(Ack::new(nonce)));
+                }
+                Inserted::AttachmentsUnavailable => return Err(WriteError::AttachmentInvalid),
+                Inserted::AuthorRemoved => return Err(WriteError::Removed),
+                Inserted::ReplyMissing => return Err(WriteError::MessageMissing),
+            }
+            Ok(())
         })
         .await
     }
@@ -90,16 +91,13 @@ impl Domain {
         active: bool,
     ) -> Result<(), WriteError> {
         self.run(move |w| {
-            Box::pin(async move {
-                if let Some(message) =
-                    messages::set_reaction(&mut w.conn, &user, id, &emoji, active, UnixMs::now())
-                        .await??
-                {
-                    w.lobby.message_updated(&message);
-                    debug!(id = id.get(), %emoji, active, "reaction updated");
-                }
-                Ok(())
-            })
+            let tx = w.db.write()?;
+            if let Some(ev) = messages::set_reaction(&tx, &user, id, &emoji, active)?? {
+                tx.commit().map_err(DbError::from)?;
+                w.lobby.broadcast_chat_event(ev);
+                debug!(id = id.get(), %emoji, active, "reaction updated");
+            }
+            Ok(())
         })
         .await
     }
@@ -111,30 +109,29 @@ impl Domain {
         content: String,
     ) -> Result<(), WriteError> {
         self.run(move |w| {
-            Box::pin(async move {
-                let message =
-                    messages::edit(&mut w.conn, &author, id, &content, UnixMs::now()).await??;
-                w.lobby.message_updated(&message);
-                debug!(id = id.get(), "message edited");
-                Ok(())
-            })
+            let tx = w.db.write()?;
+            let ev = messages::edit(&tx, &author, id, &content, UnixMs::now())??;
+            tx.commit().map_err(DbError::from)?;
+            w.lobby.broadcast_chat_event(ev);
+            debug!(id = id.get(), "message edited");
+            Ok(())
         })
         .await
     }
 
-    /// Deletes the Message and its attachments and sends `MESSAGE_REMOVED` to everyone. The
-    /// attachments' files go after the commit.
+    /// Deletes the Message and its attachments and broadcasts `CHAT_EVENT(Deleted)` to everyone.
+    /// The attachments' files go after the commit.
     pub async fn delete_message(&self, author: UserId, id: MessageId) -> Result<(), WriteError> {
         self.run(move |w| {
-            Box::pin(async move {
-                let deleted = messages::delete(&mut w.conn, &author, id, UnixMs::now()).await??;
-                for f in deleted.files {
-                    w.blobs.discard(f);
-                }
-                w.lobby.message_removed(id, deleted.rev);
-                debug!(id = id.get(), "message deleted");
-                Ok(())
-            })
+            let tx = w.db.write()?;
+            let deleted = messages::delete(&tx, &author, id, UnixMs::now())??;
+            tx.commit().map_err(DbError::from)?;
+            for f in deleted.files {
+                w.blobs.discard(f);
+            }
+            w.lobby.broadcast_chat_event(deleted.event);
+            debug!(id = id.get(), "message deleted");
+            Ok(())
         })
         .await
     }

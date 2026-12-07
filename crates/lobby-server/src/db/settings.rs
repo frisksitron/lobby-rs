@@ -1,68 +1,60 @@
-//! The single-row `lobby_settings` table: the Lobby's owner and its icon. Write statements take
-//! the caller's `BEGIN IMMEDIATE` transaction.
-
-use std::str::FromStr;
+//! The single-row `lobby_settings` table: the Lobby's owner and its icon.
 
 use lobby_protocol::{BlobId, UnixMs, UserId};
-use sqlx::SqliteConnection;
+use redb::WriteTransaction;
 
-use super::DbError;
+use super::{
+    DbError,
+    codec::ReadTx,
+    schema::{LOBBY_SETTINGS, LobbySettingsRow, SETTINGS_KEY},
+};
 
-pub async fn owner(conn: &mut SqliteConnection) -> Result<Option<UserId>, DbError> {
-    let id: Option<String> = sqlx::query_scalar("SELECT owner_id FROM lobby_settings WHERE id = 1")
-        .fetch_one(conn)
-        .await?;
-    id.map(|id| UserId::from_str(&id).map_err(|e| DbError::Corrupt(e.to_string())))
-        .transpose()
+fn read_row(tx: &impl ReadTx) -> Result<LobbySettingsRow, DbError> {
+    LOBBY_SETTINGS
+        .get(tx, SETTINGS_KEY)?
+        .ok_or_else(|| DbError::Corrupt("missing lobby_settings row".into()))
+}
+
+pub fn owner(tx: &impl ReadTx) -> Result<Option<UserId>, DbError> {
+    Ok(read_row(tx)?.owner_id)
 }
 
 /// The first Member owns the Lobby they set up; a no-op once it has an owner.
-pub async fn set_first_owner(
-    conn: &mut SqliteConnection,
-    user: &UserId,
-    now: UnixMs,
-) -> Result<(), DbError> {
-    sqlx::query(
-        "UPDATE lobby_settings SET owner_id = ?1, updated_at = ?2 WHERE id = 1 AND owner_id IS NULL",
-    )
-    .bind(user.as_str())
-    .bind(now.0)
-    .execute(conn)
-    .await?;
+pub fn set_first_owner(tx: &WriteTransaction, user: &UserId, now: UnixMs) -> Result<(), DbError> {
+    let mut table = LOBBY_SETTINGS.open_write(tx)?;
+    let mut row = LOBBY_SETTINGS
+        .get_in(&table, SETTINGS_KEY)?
+        .ok_or_else(|| DbError::Corrupt("missing lobby_settings row".into()))?;
+    if row.owner_id.is_none() {
+        row.owner_id = Some(user.clone());
+        row.updated_at = now;
+        LOBBY_SETTINGS.insert_in(&mut table, SETTINGS_KEY, &row)?;
+    }
     Ok(())
 }
 
-pub async fn transfer_owner(
-    conn: &mut SqliteConnection,
-    to: &UserId,
-    now: UnixMs,
-) -> Result<(), DbError> {
-    sqlx::query("UPDATE lobby_settings SET owner_id = ?1, updated_at = ?2 WHERE id = 1")
-        .bind(to.as_str())
-        .bind(now.0)
-        .execute(conn)
-        .await?;
+pub fn transfer_owner(tx: &WriteTransaction, to: &UserId, now: UnixMs) -> Result<(), DbError> {
+    let mut table = LOBBY_SETTINGS.open_write(tx)?;
+    let mut row = LOBBY_SETTINGS
+        .get_in(&table, SETTINGS_KEY)?
+        .ok_or_else(|| DbError::Corrupt("missing lobby_settings row".into()))?;
+    row.owner_id = Some(to.clone());
+    row.updated_at = now;
+    LOBBY_SETTINGS.insert_in(&mut table, SETTINGS_KEY, &row)?;
     Ok(())
 }
 
-pub async fn icon(conn: &mut SqliteConnection) -> Result<Option<BlobId>, DbError> {
-    let id: Option<String> =
-        sqlx::query_scalar("SELECT icon_blob_id FROM lobby_settings WHERE id = 1")
-            .fetch_one(conn)
-            .await?;
-    id.map(|id| BlobId::from_str(&id).map_err(|e| DbError::Corrupt(e.to_string())))
-        .transpose()
+pub fn icon(tx: &impl ReadTx) -> Result<Option<BlobId>, DbError> {
+    Ok(read_row(tx)?.icon_blob_id)
 }
 
-pub async fn set_icon(
-    conn: &mut SqliteConnection,
-    icon: Option<&BlobId>,
-    now: UnixMs,
-) -> Result<(), DbError> {
-    sqlx::query("UPDATE lobby_settings SET icon_blob_id = ?1, updated_at = ?2 WHERE id = 1")
-        .bind(icon.map(BlobId::as_str))
-        .bind(now.0)
-        .execute(conn)
-        .await?;
+pub fn set_icon(tx: &WriteTransaction, icon: Option<&BlobId>, now: UnixMs) -> Result<(), DbError> {
+    let mut table = LOBBY_SETTINGS.open_write(tx)?;
+    let mut row = LOBBY_SETTINGS
+        .get_in(&table, SETTINGS_KEY)?
+        .ok_or_else(|| DbError::Corrupt("missing lobby_settings row".into()))?;
+    row.icon_blob_id = icon.cloned();
+    row.updated_at = now;
+    LOBBY_SETTINGS.insert_in(&mut table, SETTINGS_KEY, &row)?;
     Ok(())
 }

@@ -434,11 +434,7 @@ async fn a_blob_that_is_not_yours_expired_or_claimed_is_attachment_invalid() {
         .as_str()
         .unwrap()
         .to_owned();
-    sqlx::query("UPDATE blobs SET expires_at = 1 WHERE id = ?1")
-        .bind(&stale)
-        .execute(&mut sqlite(&env).await)
-        .await
-        .unwrap();
+    env.expire_blob(&stale).await;
 
     let refused = |label: &'static str, ids: Vec<String>| {
         let rid = nonce();
@@ -466,8 +462,11 @@ async fn a_blob_that_is_not_yours_expired_or_claimed_is_attachment_invalid() {
         &send_frame(&rid, "mine", std::slice::from_ref(&mine)),
     )
     .await;
-    let created = next_of(&mut ws, "MESSAGE_CREATE").await;
-    assert_eq!(created["message"]["id"], 1, "refused sends stored nothing");
+    let created = next_chat_event(&mut ws, "created").await;
+    assert_eq!(
+        created["event"]["message"]["id"], 1,
+        "refused sends stored nothing"
+    );
     tokio::time::sleep(std::time::Duration::from_millis(210)).await;
     send_text(
         &mut ws,
@@ -484,9 +483,12 @@ async fn a_blob_that_is_not_yours_expired_or_claimed_is_attachment_invalid() {
         &send_frame(&rid, "mine", std::slice::from_ref(&mine)),
     )
     .await;
-    let replay = next_of(&mut ws, "MESSAGE_CREATE").await;
-    assert_eq!(replay["message"]["id"], 1);
-    assert_eq!(replay["message"]["attachments"][0]["id"], mine.as_str());
+    let replay = next_chat_event(&mut ws, "created").await;
+    assert_eq!(replay["event"]["message"]["id"], 1);
+    assert_eq!(
+        replay["event"]["message"]["attachments"][0]["id"],
+        mine.as_str()
+    );
     assert!(env.shutdown().await.is_clean());
 }
 
@@ -505,8 +507,8 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
         .to_owned();
     let attach = std::slice::from_ref(&cat);
     send_text(&mut a, &send_frame(&nonce(), "teh cat", attach)).await;
-    let id = next_of(&mut a, "MESSAGE_CREATE").await["message"]["id"].clone();
-    next_of(&mut b, "MESSAGE_CREATE").await;
+    let id = next_chat_event(&mut a, "created").await["event"]["message"]["id"].clone();
+    next_chat_event(&mut b, "created").await;
     assert_eq!(
         blob_files(&env).await.len(),
         2,
@@ -534,54 +536,55 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
 
     send_text(&mut a, &edit("a1", "the cat")).await;
     let mine = next_json(&mut a).await;
-    assert_eq!(mine["t"], "MESSAGE_UPDATE", "the broadcast before the ACK");
+    assert_eq!(mine["t"], "CHAT_EVENT", "the broadcast before the ACK");
+    assert_eq!(mine["d"]["event"]["kind"], "edited");
     assert_eq!(next_of(&mut a, "ACK").await["rid"], "a1");
-    let seen = next_of(&mut b, "MESSAGE_UPDATE").await["message"].clone();
-    assert_eq!(seen["content"], "the cat");
-    assert!(
-        seen["editedAt"]
-            .as_i64()
-            .is_some_and(|t| t >= seen["createdAt"].as_i64().unwrap())
-    );
+    let seen_ev = next_chat_event(&mut b, "edited").await;
+    assert_eq!(seen_ev["cursor"], 2);
+    assert_eq!(seen_ev["event"]["messageId"], id);
+    assert_eq!(seen_ev["event"]["content"], "the cat");
+    let edited_at = seen_ev["event"]["editedAt"].as_i64().unwrap();
+    let page = get_auth(env.addr, "/api/v1/messages", &bob).await.json();
+    assert_eq!(page["messages"][0]["content"], "the cat");
+    assert_eq!(page["messages"][0]["editedAt"], edited_at);
     assert_eq!(
-        seen["attachments"][0]["id"],
+        page["messages"][0]["attachments"][0]["id"],
         cat.as_str(),
         "an edit keeps the attachments"
     );
-    let page = get_auth(env.addr, "/api/v1/messages", &bob).await.json();
-    assert_eq!(page["messages"][0]["content"], "the cat");
-    assert_eq!(page["messages"][0]["editedAt"], seen["editedAt"]);
-    assert_eq!(seen["rev"], 1);
-    let changes = |after: u64| {
-        let path = format!("/api/v1/messages/changes?after={after}");
-        let bob = bob.clone();
-        async move { get_auth(env.addr, &path, &bob).await.json() }
-    };
-    assert_eq!(changes(0).await, json!({"updated": [seen], "removed": []}));
 
     send_text(&mut a, &delete("a2")).await;
-    assert_eq!(next_json(&mut a).await["t"], "MESSAGE_REMOVED");
+    let del_mine = next_json(&mut a).await;
+    assert_eq!(del_mine["t"], "CHAT_EVENT");
+    assert_eq!(del_mine["d"]["event"]["kind"], "deleted");
     assert_eq!(next_of(&mut a, "ACK").await["rid"], "a2");
     assert_eq!(
-        next_of(&mut b, "MESSAGE_REMOVED").await,
-        json!({"messageId": id, "rev": 2})
+        next_chat_event(&mut b, "deleted").await,
+        json!({"cursor": 3, "event": {"kind": "deleted", "messageId": id}})
     );
     let page = get_auth(env.addr, "/api/v1/messages", &bob).await.json();
     assert_eq!(page["messages"], json!([]));
-    let back = json!({"updated": [], "removed": [id]});
-    assert_eq!(
-        changes(0).await,
-        back,
-        "a Member away since before the edit"
-    );
-    assert_eq!(changes(1).await, back, "a Member who heard the edit");
-    assert_eq!(changes(2).await, json!({"updated": [], "removed": []}));
-    let (_, ready) = identify(&env.ws_url(), &bob).await;
-    assert_eq!(ready["lastChangeRev"], 2);
-    assert_eq!(
-        ready["historyRev"], 2,
-        "read with the page, which shows the delete"
-    );
+
+    // Reconnecting with a cursor from before the edit receives only the delete: superseded
+    // content was scrubbed so deleted text never crosses the wire.
+    let (_, fresh_ready) = identify(&env.ws_url(), &bob).await;
+    let instance_id = fresh_ready["lobby"]["instanceId"].as_str().unwrap();
+    assert_eq!(fresh_ready["cursor"], 3);
+    assert_eq!(fresh_ready["sync"]["kind"], "snapshot");
+    let (_, delta_ready) = identify_with(
+        &env.ws_url(),
+        json!({
+            "token": &bob,
+            "presence": "online",
+            "sync": { "instanceId": instance_id, "cursor": 1 }
+        }),
+    )
+    .await;
+    assert_eq!(delta_ready["cursor"], 3);
+    assert_eq!(delta_ready["sync"]["kind"], "delta");
+    let evs = delta_ready["sync"]["events"].as_array().unwrap();
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0]["event"]["kind"], "deleted");
     assert_eq!(
         media(&env, "GET", &format!("/media/{cat}"), &[])
             .await
@@ -605,12 +608,12 @@ async fn a_send_retried_after_its_message_was_deleted_does_not_bring_it_back() {
     let (mut b, _) = identify(&env.ws_url(), &bob).await;
     let rid = nonce();
     send_text(&mut a, &message_send(&rid, "the wifi password is hunter2")).await;
-    let id = next_of(&mut a, "MESSAGE_CREATE").await["message"]["id"].clone();
-    next_of(&mut b, "MESSAGE_CREATE").await;
+    let id = next_chat_event(&mut a, "created").await["event"]["message"]["id"].clone();
+    next_chat_event(&mut b, "created").await;
     let delete = json!({"t": "MESSAGE_DELETE", "rid": "d1", "d": {"messageId": id}});
     send_text(&mut a, &delete.to_string()).await;
     assert_eq!(next_of(&mut a, "ACK").await["rid"], "d1");
-    next_of(&mut b, "MESSAGE_REMOVED").await;
+    next_chat_event(&mut b, "deleted").await;
 
     send_text(&mut a, &message_send(&rid, "the wifi password is hunter2")).await;
     let answer = next_json(&mut a).await;
@@ -621,7 +624,7 @@ async fn a_send_retried_after_its_message_was_deleted_does_not_bring_it_back() {
     );
     send_and_confirm(&mut a, "never mind").await;
     assert_eq!(
-        next_of(&mut b, "MESSAGE_CREATE").await["message"]["content"],
+        next_chat_event(&mut b, "created").await["event"]["message"]["content"],
         "never mind",
         "bob never hears the deleted one again"
     );

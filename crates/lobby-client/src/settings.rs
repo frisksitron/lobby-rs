@@ -691,15 +691,13 @@ mod tests {
             ..Settings::default()
         };
         let dir = tempfile::tempdir().unwrap();
-        let file = crate::StateFile::at(dir.path().join("state.json"));
-        let saved = Persisted {
-            settings: chosen.clone(),
-            ..Persisted::default()
-        };
-        assert!(file.write(1, &saved).unwrap());
-        let loaded = file.load();
-        assert!(loaded.problem.is_none());
-        assert_eq!(loaded.state.settings, chosen);
+        let paths = crate::Paths::resolve(None, Some(dir.path())).unwrap();
+        let store = crate::ClientStore::open(&paths).store;
+        store.set_settings(&chosen).unwrap();
+        drop(store);
+        let reopened = crate::ClientStore::open(&paths);
+        assert!(reopened.problem.is_none());
+        assert_eq!(reopened.store.load_persisted().unwrap().settings, chosen);
 
         let old = load(r#"{"lobbies": [], "settings": {"close_to_tray": false}}"#);
         assert_eq!(old.settings.input_device, DeviceChoice::SystemDefault);
@@ -831,11 +829,18 @@ mod tests {
         assert_eq!(state.settings.ui_scale, 100);
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state.json");
-        std::fs::write(&path, br#"{"lobbies": [], "settings": {"ui_scale": 173}}"#).unwrap();
-        let loaded = crate::StateFile::at(path).load();
-        assert!(loaded.problem.is_none());
-        assert_eq!(loaded.state.settings.ui_scale, 150);
+        let paths = crate::Paths::resolve(None, Some(dir.path())).unwrap();
+        std::fs::write(
+            paths.data_dir.join("state.json"),
+            br#"{"lobbies": [], "settings": {"ui_scale": 173}}"#,
+        )
+        .unwrap();
+        let opened = crate::ClientStore::open(&paths);
+        assert!(opened.problem.is_none());
+        assert_eq!(
+            opened.store.load_persisted().unwrap().settings.ui_scale,
+            150
+        );
 
         for value in [r#""big""#, "null", "[]", r#"{"x": 1}"#, "-3"] {
             let state = load(&format!(

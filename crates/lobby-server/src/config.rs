@@ -225,7 +225,7 @@ impl Default for Config {
                 send_every: Duration::from_millis(200),
             },
             database: DatabaseConfig {
-                path: "./data/lobby.db".into(),
+                path: "./data/lobby.redb".into(),
             },
             storage: StorageConfig {
                 blob_root: "./data/blobs".into(),
