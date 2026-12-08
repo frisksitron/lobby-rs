@@ -216,8 +216,15 @@ mod platform {
             })
             .collect();
         let me = std::process::id();
-        let windows =
-            Window::enumerate().map_err(|e| MediaError::Capture(format!("windows: {e}")))?;
+        // A transient Win32 `EnumWindows` failure (or non-interactive desktop) must not prevent
+        // sharing monitors that already enumerated cleanly.
+        let windows = match Window::enumerate() {
+            Ok(windows) => windows,
+            Err(error) => {
+                tracing::warn!(%error, "could not enumerate capturable windows");
+                Vec::new()
+            }
+        };
         let mut listed: Vec<ScreenSource> = windows
             .iter()
             .filter(|w| w.process_id().ok() != Some(me))
