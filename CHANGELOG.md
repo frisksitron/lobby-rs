@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 (2026-12-08)
+
+### Fixed
+
+- Keep monitors available if window enumeration fails
+- Free evicted images, prune stale caches, and simplify ink strokes
+
 ## 0.3.1 (2026-12-07)
 
 ### Improved
