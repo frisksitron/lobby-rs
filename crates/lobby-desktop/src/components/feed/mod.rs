@@ -13,11 +13,13 @@ mod rows;
 
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::BTreeMap,
     rc::Rc,
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use chrono::NaiveDate;
 use gpui_kit::{
@@ -193,7 +195,7 @@ pub struct Feed {
     spacer: Rc<Cell<f32>>,
     /// When each Message that came in while the feed followed its end arrived, by row key, until
     /// its row has risen into place.
-    arrivals: HashMap<SharedString, Instant>,
+    arrivals: FxHashMap<SharedString, Instant>,
     /// The Message jumped to from a reply quote or search result, while its highlight pulse fades.
     highlighted: Option<(MessageId, Instant)>,
     /// The rows or the window changed: the blank row grows back while the feed follows the tail,
@@ -230,14 +232,14 @@ impl Feed {
             emotes_cache: None,
             tail: None,
             synced: None,
-            cache: HashMap::new(),
+            cache: FxHashMap::default(),
             changes: Vec::new(),
             unseen,
             first_unseen,
             new_divider: None,
             seen_before,
             spacer: Rc::new(Cell::new(0.)),
-            arrivals: HashMap::new(),
+            arrivals: FxHashMap::default(),
             highlighted: None,
             refill: true,
             window_h: 0.,
@@ -496,7 +498,7 @@ impl Feed {
             &old[prefix..old.len() - suffix],
             &new[prefix..new.len() - suffix],
         );
-        let before: HashSet<&SharedString> = gone
+        let before: FxHashSet<&SharedString> = gone
             .iter()
             .filter_map(|r| r.as_message().map(|m| &m.key))
             .collect();
@@ -597,7 +599,7 @@ impl Feed {
         fresh: &[&MessageRow],
         now: Instant,
     ) {
-        let kept: HashSet<&SharedString> = came
+        let kept: FxHashSet<&SharedString> = came
             .iter()
             .filter_map(|r| r.as_message().map(|m| &m.key))
             .collect();
@@ -738,7 +740,7 @@ impl Feed {
         let spacer = self.spacer.clone();
         let load = on_load_older;
         let now = cx.background_executor().now();
-        let rising: HashMap<SharedString, f32> = self
+        let rising: FxHashMap<SharedString, f32> = self
             .arrivals
             .iter()
             .filter_map(|(key, at)| {
@@ -1442,7 +1444,7 @@ fn message_row(
     });
     let hover_actions = m.id.map(|id| {
         let key_str = m.key.clone();
-        let reacted_set: HashSet<&str> = m
+        let reacted_set: FxHashSet<&str> = m
             .reactions
             .iter()
             .filter(|r| r.reacted)

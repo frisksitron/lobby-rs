@@ -340,6 +340,8 @@ impl Shell {
         let leaving = errand.session.update(cx, |s, cx| s.leave_lobby(cx));
         self.after_leaving(leaving, cx);
         self.issues.update(cx, |c, cx| c.clear_lobby(&origin, cx));
+        self.kept.take(&origin);
+        self.icons.update(cx, |i, _| i.forget(&origin));
         self.lobbies.update(cx, |l, cx| l.remove(&origin, cx));
         cx.notify();
     }

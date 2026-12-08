@@ -4,11 +4,13 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     f32::consts::FRAC_1_SQRT_2,
     rc::Rc,
     time::Instant,
 };
+
+use rustc_hash::FxHashMap;
 
 use gpui_kit::{
     App, Bounds, CursorStyle, DispatchPhase, Hitbox, HitboxBehavior, Hsla, InteractiveElement as _,
@@ -78,6 +80,7 @@ pub struct InkStroke {
     pub author: SharedString,
     pub color: Hsla,
     pub opacity: f32,
+    pub lifted: bool,
     pub runs: Vec<Vec<Point<f32>>>,
     /// Still being drawn by someone else: their name rides at its tip.
     pub tagged: bool,
@@ -112,6 +115,7 @@ impl InkLayer {
                     author: author.map_or_else(|| s.author.to_string().into(), |a| a.name.clone()),
                     color: author.map_or(UNKNOWN_INK, |a| a.color),
                     opacity: s.opacity,
+                    lifted: s.lifted,
                     tagged: !s.lifted && self.me.as_ref() != Some(s.author) && !runs.is_empty(),
                     runs,
                 }
@@ -170,45 +174,153 @@ const INK_WIDTH_MAX: f32 = 7.;
 const INK_RIM: f32 = 1.;
 const RIM_ALPHA: f32 = 0.45;
 
-fn build_stroke_paths(stroke: &InkStroke, bounds: Bounds<Pixels>) -> (Vec<Path>, Vec<Path>) {
-    let width = (f32::from(bounds.size.width) * INK_WIDTH).clamp(INK_WIDTH_MIN, INK_WIDTH_MAX);
-    let rim_width = width + 2. * INK_RIM;
+/// Minimum screen-pixel step between kept intermediate points: suppresses sub-pixel clusters
+/// from 16-bit normalization and tip interpolation that otherwise flood GPUI's path cache.
+const MIN_POINT_STEP: f32 = 2.0;
+/// Maximum perpendicular error (in window pixels) when collapsing nearly-collinear points.
+const SIMPLIFY_TOLERANCE: f32 = 0.35;
+
+fn point_dist(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
+    let d = a - b;
+    f32::from(d.x).hypot(f32::from(d.y))
+}
+
+fn point_segment_dist_sq(p: Point<Pixels>, a: Point<Pixels>, b: Point<Pixels>) -> f32 {
+    let (px, py) = (f32::from(p.x), f32::from(p.y));
+    let (ax, ay) = (f32::from(a.x), f32::from(a.y));
+    let (dx, dy) = (f32::from(b.x) - ax, f32::from(b.y) - ay);
+    let len_sq = dx * dx + dy * dy;
+    let t = if len_sq > 0. {
+        (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0., 1.)
+    } else {
+        0.
+    };
+    let (ex, ey) = (px - (ax + dx * t), py - (ay + dy * t));
+    ex * ex + ey * ey
+}
+
+fn simplify_points(points: &[Point<Pixels>]) -> Vec<Point<Pixels>> {
+    if points.len() <= 2 {
+        return points.to_vec();
+    }
+    let mut filtered = Vec::with_capacity(points.len());
+    filtered.push(points[0]);
+    for &p in &points[1..points.len() - 1] {
+        if point_dist(p, *filtered.last().expect("pushed first")) >= MIN_POINT_STEP {
+            filtered.push(p);
+        }
+    }
+    filtered.push(points[points.len() - 1]);
+    if filtered.len() <= 2 {
+        return filtered;
+    }
+    let last = filtered.len() - 1;
+    let mut keep = vec![false; filtered.len()];
+    keep[0] = true;
+    keep[last] = true;
+    let tol_sq = SIMPLIFY_TOLERANCE * SIMPLIFY_TOLERANCE;
+    let mut stack = vec![(0usize, last)];
+    while let Some((start, end)) = stack.pop() {
+        if end <= start + 1 {
+            continue;
+        }
+        let (a, b) = (filtered[start], filtered[end]);
+        let mut best_idx = 0;
+        let mut best_sq = 0.0f32;
+        for (idx, &p) in filtered.iter().enumerate().take(end).skip(start + 1) {
+            let d = point_segment_dist_sq(p, a, b);
+            if d > best_sq {
+                best_sq = d;
+                best_idx = idx;
+            }
+        }
+        if best_sq > tol_sq {
+            keep[best_idx] = true;
+            stack.push((start, best_idx));
+            stack.push((best_idx, end));
+        }
+    }
+    filtered
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(p, kept)| kept.then_some(p))
+        .collect()
+}
+
+fn screen_runs(stroke: &InkStroke, bounds: Bounds<Pixels>) -> Vec<Vec<Point<Pixels>>> {
     let at = |p: &Point<f32>| {
         point(
             bounds.origin.x + bounds.size.width * p.x,
             bounds.origin.y + bounds.size.height * p.y,
         )
     };
-    let mut rim = Vec::with_capacity(stroke.runs.len());
-    let mut fill = Vec::with_capacity(stroke.runs.len());
-    let mut points = Vec::new();
-    for run in &stroke.runs {
-        points.clear();
-        points.extend(run.iter().map(at));
-        if let Some(path) = ink_path(&points, rim_width) {
+    let mut raw = Vec::new();
+    stroke
+        .runs
+        .iter()
+        .map(|run| {
+            raw.clear();
+            raw.extend(run.iter().map(at));
+            simplify_points(&raw)
+        })
+        .collect()
+}
+
+fn build_stroke_paths(
+    runs: &[Vec<Point<Pixels>>],
+    bounds: Bounds<Pixels>,
+) -> (Vec<Path>, Vec<Path>) {
+    let width = (f32::from(bounds.size.width) * INK_WIDTH).clamp(INK_WIDTH_MIN, INK_WIDTH_MAX);
+    let rim_width = width + 2. * INK_RIM;
+    let mut rim = Vec::with_capacity(runs.len());
+    let mut fill = Vec::with_capacity(runs.len());
+    for points in runs {
+        if let Some(path) = ink_path(points, rim_width) {
             rim.push(path);
         }
-        if let Some(path) = ink_path(&points, width) {
+        if let Some(path) = ink_path(points, width) {
             fill.push(path);
         }
     }
     (rim, fill)
 }
 
+fn reuse_cached_runs(cached: &CachedPaths, runs: &[Vec<Point<Pixels>>], lifted: bool) -> bool {
+    if cached.runs == runs {
+        return true;
+    }
+    if lifted || cached.runs.len() != runs.len() {
+        return false;
+    }
+    let Some(last_idx) = runs.len().checked_sub(1) else {
+        return true;
+    };
+    if cached.runs[..last_idx] != runs[..last_idx] {
+        return false;
+    }
+    let (old_run, new_run) = (&cached.runs[last_idx], &runs[last_idx]);
+    if old_run.len() != new_run.len() || old_run.is_empty() {
+        return false;
+    }
+    let tip = old_run.len() - 1;
+    old_run[..tip] == new_run[..tip] && point_dist(old_run[tip], new_run[tip]) < MIN_POINT_STEP
+}
+
 fn paint_stroke(
     stroke: &InkStroke,
     bounds: Bounds<Pixels>,
-    cache: &mut HashMap<StrokeKey, CachedPaths>,
+    cache: &mut FxHashMap<StrokeKey, CachedPaths>,
     window: &mut Window,
 ) {
+    let runs = screen_runs(stroke, bounds);
     let entry = cache.entry(stroke.key.clone());
     let cached = match entry {
         std::collections::hash_map::Entry::Occupied(mut o) => {
-            if o.get().bounds != bounds || o.get().runs != stroke.runs {
-                let (rim, fill) = build_stroke_paths(stroke, bounds);
+            if o.get().bounds != bounds || !reuse_cached_runs(o.get(), &runs, stroke.lifted) {
+                let (rim, fill) = build_stroke_paths(&runs, bounds);
                 o.insert(CachedPaths {
                     bounds,
-                    runs: stroke.runs.clone(),
+                    runs,
                     rim,
                     fill,
                 });
@@ -216,10 +328,10 @@ fn paint_stroke(
             o.into_mut()
         }
         std::collections::hash_map::Entry::Vacant(v) => {
-            let (rim, fill) = build_stroke_paths(stroke, bounds);
+            let (rim, fill) = build_stroke_paths(&runs, bounds);
             v.insert(CachedPaths {
                 bounds,
-                runs: stroke.runs.clone(),
+                runs,
                 rim,
                 fill,
             })
@@ -298,13 +410,20 @@ fn ink_path(points: &[Point<Pixels>], width: f32) -> Option<Path> {
 /// fading strokes do not re-tessellate on every animation frame.
 #[derive(Clone, Default)]
 pub struct InkTags {
-    tags: Rc<RefCell<HashMap<StrokeKey, Tag>>>,
-    paths: Rc<RefCell<HashMap<StrokeKey, CachedPaths>>>,
+    tags: Rc<RefCell<FxHashMap<StrokeKey, Tag>>>,
+    paths: Rc<RefCell<FxHashMap<StrokeKey, CachedPaths>>>,
+}
+
+impl InkTags {
+    pub fn clear(&self) {
+        self.tags.borrow_mut().clear();
+        self.paths.borrow_mut().clear();
+    }
 }
 
 struct CachedPaths {
     bounds: Bounds<Pixels>,
-    runs: Vec<Vec<Point<f32>>>,
+    runs: Vec<Vec<Point<Pixels>>>,
     rim: Vec<Path>,
     fill: Vec<Path>,
 }
@@ -594,6 +713,34 @@ mod tests {
         for scribble in [zigzag.collect::<Vec<_>>(), loops.collect()] {
             assert!(ink_path(&scribble, width).is_some());
         }
+    }
+
+    #[test]
+    fn sub_pixel_clusters_collapse_while_preserving_corners_and_endpoints() {
+        let straight: Vec<_> = (0..200)
+            .map(|i| point(px(10. + i as f32 * 0.4), px(20.)))
+            .collect();
+        let simplified = simplify_points(&straight);
+        assert_eq!(simplified, vec![straight[0], *straight.last().unwrap()]);
+
+        let corner = vec![
+            point(px(0.), px(0.)),
+            point(px(50.), px(0.)),
+            point(px(100.), px(0.)),
+            point(px(100.), px(50.)),
+            point(px(100.), px(100.)),
+        ];
+        assert_eq!(
+            simplify_points(&corner),
+            vec![
+                point(px(0.), px(0.)),
+                point(px(100.), px(0.)),
+                point(px(100.), px(100.)),
+            ]
+        );
+
+        let dot = vec![point(px(42.), px(17.))];
+        assert_eq!(simplify_points(&dot), dot);
     }
 
     const AREA: (f32, f32) = (400., 300.);

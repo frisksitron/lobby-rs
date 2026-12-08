@@ -1,17 +1,14 @@
 //! Decoded attachment images as GPU images: one byte-budgeted LRU keyed by blob and variant.
 //! Nothing frees an atlas tile by itself, so an image leaving the LRU is released with
-//! `drop_image`, at the next render of the Lobby view (`release`) or when this entity goes.
+//! `drop_image` immediately on eviction or when this entity goes.
 
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{rc::Rc, sync::Arc};
 
-use gpui_kit::{App, Context, Entity, ImageSource, RenderImage, Task, Window};
+use gpui_kit::{App, Context, Entity, ImageSource, RenderImage, Task};
 use image::{Frame, RgbaImage};
 use lobby_client::{DECODED_BUDGET_BYTES, DecodedImage, Lru, MediaCache, MediaCacheError, Variant};
 use lobby_protocol::BlobId;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 type Key = (BlobId, Variant);
 
@@ -45,9 +42,8 @@ pub fn picture(
 pub struct MediaImages {
     media: MediaCache,
     lru: Lru<Key, Arc<RenderImage>>,
-    loading: HashMap<Key, Task<()>>,
-    failed: HashSet<Key>,
-    evicted: Vec<Arc<RenderImage>>,
+    loading: FxHashMap<Key, Task<()>>,
+    failed: FxHashSet<Key>,
     released: usize,
 }
 
@@ -58,8 +54,7 @@ impl MediaImages {
 
     pub fn with_budget(media: MediaCache, budget: usize, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this: &mut MediaImages, cx| {
-            let held = this.lru.clear();
-            for image in this.evicted.drain(..).chain(held) {
+            for image in this.lru.clear() {
                 cx.drop_image(image, None);
             }
         })
@@ -67,9 +62,8 @@ impl MediaImages {
         Self {
             media,
             lru: Lru::new(budget),
-            loading: HashMap::new(),
-            failed: HashSet::new(),
-            evicted: Vec::new(),
+            loading: FxHashMap::default(),
+            failed: FxHashSet::default(),
             released: 0,
         }
     }
@@ -113,17 +107,6 @@ impl MediaImages {
         self.released
     }
 
-    pub fn has_evicted(&self) -> bool {
-        !self.evicted.is_empty()
-    }
-
-    pub fn release(&mut self, window: &mut Window) {
-        for image in self.evicted.drain(..) {
-            let _ = window.drop_image(image);
-            self.released += 1;
-        }
-    }
-
     fn arrived(
         &mut self,
         key: Key,
@@ -133,8 +116,10 @@ impl MediaImages {
         self.loading.remove(&key);
         match decoded.map(render_image) {
             Ok(Some((image, weight))) => {
-                let out = self.lru.insert(key, image, weight);
-                self.evicted.extend(out);
+                for evicted in self.lru.insert(key, image, weight) {
+                    cx.drop_image(evicted, None);
+                    self.released += 1;
+                }
             }
             Ok(None) => {
                 tracing::warn!(blob = %key.0, variant = ?key.1, "a decoded image of the wrong size");
@@ -179,9 +164,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn an_image_falling_out_of_the_budget_leaves_the_atlas_at_the_next_render(
-        cx: &mut TestAppContext,
-    ) {
+    fn an_image_falling_out_of_the_budget_leaves_the_atlas_immediately(cx: &mut TestAppContext) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
@@ -199,24 +182,17 @@ mod tests {
         let media = client.media(&origin, &paths);
         // Room for one 4x4 image (64 bytes), not two.
         let images = cx.new(|cx| MediaImages::with_budget(media, 100, cx));
+        let _window = cx.add_empty_window();
         images.update(cx, |m, cx| {
             m.arrived((blob(1), Variant::Preview), Ok(decoded(4)), cx);
+            assert_eq!(m.released(), 0);
             m.arrived((blob(2), Variant::Preview), Ok(decoded(4)), cx);
-        });
-        let window = cx.add_empty_window();
-        window.update(|window, cx| {
-            images.update(cx, |m, _| {
-                assert!(
-                    !m.shown(&blob(1), Variant::Preview),
-                    "the older one was evicted"
-                );
-                assert!(m.shown(&blob(2), Variant::Preview));
-                assert_eq!(m.released(), 0, "nothing is freed outside a render");
-                m.release(window);
-                assert_eq!(m.released(), 1, "the evicted image left the atlas");
-                m.release(window);
-                assert_eq!(m.released(), 1, "once");
-            });
+            assert!(
+                !m.shown(&blob(1), Variant::Preview),
+                "the older one was evicted"
+            );
+            assert!(m.shown(&blob(2), Variant::Preview));
+            assert_eq!(m.released(), 1, "the evicted image left the atlas at once");
         });
     }
 }

@@ -48,6 +48,10 @@ impl LobbyIcons {
             .get(origin)
             .is_some_and(|images| images.read(cx).shown(icon, Variant::Square))
     }
+
+    pub fn forget(&mut self, origin: &LobbyOrigin) {
+        self.by_origin.remove(origin);
+    }
 }
 
 pub fn icons_of(icons: Entity<LobbyIcons>) -> IconOf {

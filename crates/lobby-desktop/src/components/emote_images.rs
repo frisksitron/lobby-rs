@@ -7,12 +7,13 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Bounds, ContentMask, Context, Corners, Entity,
@@ -263,8 +264,8 @@ fn elapsed_ms() -> u64 {
 /// Lobby's main window is inactive or the OS reports idle (only that window paints emotes),
 /// holding the frame from pause time so unrelated repaints do not step frozen emotes.
 struct EmoteTickScheduler {
-    pending: HashMap<EntityId, Instant>,
-    paused: HashSet<EntityId>,
+    pending: FxHashMap<EntityId, Instant>,
+    paused: FxHashSet<EntityId>,
     timer: Option<(Instant, Task<()>)>,
     last_tick: Option<Instant>,
     window_active: bool,
@@ -275,8 +276,8 @@ struct EmoteTickScheduler {
 impl Default for EmoteTickScheduler {
     fn default() -> Self {
         Self {
-            pending: HashMap::new(),
-            paused: HashSet::new(),
+            pending: FxHashMap::default(),
+            paused: FxHashSet::default(),
             timer: None,
             last_tick: None,
             window_active: true,
@@ -446,8 +447,8 @@ struct RowSlots {
 #[derive(Default)]
 struct FeedEmoteState {
     pass: u64,
-    active_rows: HashSet<u64>,
-    by_row: HashMap<u64, RowSlots>,
+    active_rows: FxHashSet<u64>,
+    by_row: FxHashMap<u64, RowSlots>,
 }
 
 struct ActiveRowSink {
@@ -710,26 +711,23 @@ pub fn synced_emote_img(texture: EmoteTexture) -> AnyElement {
 pub struct EmoteImages {
     cache: EmoteCache,
     lru: Lru<SevenTvId, EmoteTexture>,
-    loading: HashMap<SevenTvId, Task<()>>,
-    failed: HashSet<SevenTvId>,
-    evicted: Vec<Arc<RenderImage>>,
+    loading: FxHashMap<SevenTvId, Task<()>>,
+    failed: FxHashSet<SevenTvId>,
 }
 
 impl EmoteImages {
     pub fn new(cache: EmoteCache, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this: &mut EmoteImages, cx| {
-            let held = this.lru.clear().into_iter().map(|t| t.frames.image);
-            for image in this.evicted.drain(..).chain(held) {
-                cx.drop_image(image, None);
+            for texture in this.lru.clear() {
+                cx.drop_image(texture.frames.image, None);
             }
         })
         .detach();
         Self {
             cache,
             lru: Lru::new(EMOTE_DECODED_BUDGET_BYTES),
-            loading: HashMap::new(),
-            failed: HashSet::new(),
-            evicted: Vec::new(),
+            loading: FxHashMap::default(),
+            failed: FxHashSet::default(),
         }
     }
 
@@ -771,16 +769,6 @@ impl EmoteImages {
         EmoteSlot::Loading
     }
 
-    pub fn has_evicted(&self) -> bool {
-        !self.evicted.is_empty()
-    }
-
-    pub fn release(&mut self, window: &mut Window) {
-        for image in self.evicted.drain(..) {
-            let _ = window.drop_image(image);
-        }
-    }
-
     fn arrived(
         &mut self,
         id: SevenTvId,
@@ -794,8 +782,9 @@ impl EmoteImages {
                     let frames = texture.frames.clone();
                     texture.view = Some(cx.new(|_| AnimatedEmoteView(frames)));
                 }
-                let out = self.lru.insert(id, texture, weight);
-                self.evicted.extend(out.into_iter().map(|t| t.frames.image));
+                for evicted in self.lru.insert(id, texture, weight) {
+                    cx.drop_image(evicted.frames.image, None);
+                }
             }
             Ok(None) => {
                 tracing::warn!(%id, "decoded 7TV emote had invalid frame dimensions");

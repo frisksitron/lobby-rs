@@ -38,6 +38,7 @@ anyhow.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+rustc-hash.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The OS idle time for idle presence and window placement; the version gpui-fast-windows already

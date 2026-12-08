@@ -100,6 +100,8 @@ impl Shell {
             let _ = task.await;
             in_window::update(&this, cx, |shell, window, cx| {
                 shell.signing_out = None;
+                shell.kept.take(&origin);
+                shell.icons.update(cx, |i, _| i.forget(&origin));
                 shell.lobbies.update(cx, |l, cx| l.remove(&origin, cx));
                 if shell.back_to.as_ref() == Some(&origin) {
                     shell.back_to = None;

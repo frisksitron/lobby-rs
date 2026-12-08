@@ -5,12 +5,10 @@
 //! glide continuously; long Voice jumps (>= 3 slots) lift and fade out over a short travel and
 //! settle into their destination slot, while displaced rows glide smoothly by +/-1 slot.
 
-use std::{
-    collections::{HashMap, HashSet},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use lobby_protocol::UserId;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::member_list::MemberGroups;
 use crate::components::member_row::{
@@ -150,7 +148,7 @@ pub struct MemberMotion {
     initialized: bool,
     box_h: Tween,
     box_outset: Tween,
-    rows: HashMap<UserId, RowTrack>,
+    rows: FxHashMap<UserId, RowTrack>,
 }
 
 impl MemberMotion {
@@ -159,7 +157,7 @@ impl MemberMotion {
             initialized: false,
             box_h: Tween::settled(0., now),
             box_outset: Tween::settled(0., now),
-            rows: HashMap::new(),
+            rows: FxHashMap::default(),
         }
     }
 
@@ -201,8 +199,9 @@ impl MemberMotion {
         }
 
         let slot_offset = usize::from(has_header);
-        let mut seen = HashSet::with_capacity(
+        let mut seen = FxHashSet::with_capacity_and_hasher(
             groups.in_voice.len() + groups.online.len() + groups.offline.len(),
+            Default::default(),
         );
         let ordered = groups
             .in_voice

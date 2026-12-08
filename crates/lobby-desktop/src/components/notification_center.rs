@@ -641,6 +641,10 @@ pub fn render_list(
                     .on_click(move |_, window, cx| clear(None, window, cx)),
             )
         });
+    heights
+        .0
+        .borrow_mut()
+        .retain(|key, _| decisions.iter().any(|d| d.id.as_str() == key));
     let waiting = (!decisions.is_empty()).then(|| {
         div()
             .id("decisions")

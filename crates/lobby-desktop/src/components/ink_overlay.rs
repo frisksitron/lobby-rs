@@ -212,6 +212,7 @@ impl Render for InkOverlay {
         let now = cx.background_executor().now();
         let mut painting = false;
         let mut panes = Vec::new();
+        let (mut has_whole, mut has_picture) = (false, false);
         for pane in &self.panes {
             let Some(bounds) = self.bounds(&pane.at, window) else {
                 continue;
@@ -219,8 +220,14 @@ impl Render for InkOverlay {
             let strokes = pane.layer.strokes(now);
             painting |= !strokes.is_empty();
             let tags = match pane.at {
-                PaneAt::Whole => &self.whole_tags,
-                PaneAt::Picture { .. } => &self.picture_tags,
+                PaneAt::Whole => {
+                    has_whole = true;
+                    &self.whole_tags
+                }
+                PaneAt::Picture { .. } => {
+                    has_picture = true;
+                    &self.picture_tags
+                }
             };
             let canvas = ink_canvas(strokes, bounds.size, None, Rc::default(), None, tags, cx);
             panes.push(
@@ -232,6 +239,12 @@ impl Render for InkOverlay {
                     .h(bounds.size.height)
                     .child(canvas),
             );
+        }
+        if !has_whole {
+            self.whole_tags.clear();
+        }
+        if !has_picture {
+            self.picture_tags.clear();
         }
         // Every frame while ink shows: the fade moves, and a watched picture may move with its
         // window, which this window hears nothing of.

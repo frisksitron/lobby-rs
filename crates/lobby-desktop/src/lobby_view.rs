@@ -1134,14 +1134,6 @@ impl LobbyView {
 
 impl Render for LobbyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // What left the decoded LRU is freed before any card asks for its image. Guard with a read
-        // so idle frames do not bump entity write generations and defeat retained splicing.
-        if self.images.read(cx).has_evicted() {
-            self.images.update(cx, |m, _| m.release(window));
-        }
-        if self.emotes.read(cx).has_evicted() {
-            self.emotes.update(cx, |m, _| m.release(window));
-        }
         self.paint_overlay(cx);
         let (width, height) = design_viewport(window);
         let scale = window_scale(window);

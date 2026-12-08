@@ -2,11 +2,13 @@
 //! day dividers and the New divider. The scroller view diffs them frame to frame.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     ops::{Bound, Range},
     rc::Rc,
     sync::{Arc, Weak},
 };
+
+use rustc_hash::FxHashMap;
 
 use chrono::NaiveDate;
 use gpui_kit::SharedString;
@@ -174,7 +176,7 @@ impl Converted {
 }
 
 /// Each Message's [`Converted`], by its id and when it was last edited.
-pub(super) type Conversions = HashMap<(MessageId, Option<UnixMs>), Converted>;
+pub(super) type Conversions = FxHashMap<(MessageId, Option<UnixMs>), Converted>;
 
 /// Grouping state right after the last confirmed Message, so live tail appends and pending-row
 /// updates rebuild only the tail instead of walking every loaded Message.
