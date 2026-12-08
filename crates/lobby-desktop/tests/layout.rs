@@ -1122,9 +1122,11 @@ fn tab_to(cx: &mut TestAppContext, o: &Opened, target: &str, max_steps: usize) {
 }
 
 #[gpui_kit::test]
-fn keyboard_tabbing_reaches_every_control_and_clears_focus_rings(cx: &mut TestAppContext) {
+fn keyboard_tabbing_reaches_wide_controls_member_cards_and_clears_focus_rings(
+    cx: &mut TestAppContext,
+) {
     cx.update(|cx| cx.set_reduce_motion(true));
-    let mut w = in_layout_lobby(cx);
+    let w = in_layout_lobby(cx);
     let o = &w.o;
     resize(cx, o, 680., 480.);
 
@@ -1243,6 +1245,65 @@ fn keyboard_tabbing_reaches_every_control_and_clears_focus_rings(cx: &mut TestAp
         "Escape returns focus to peer member row"
     );
 
+    // Clicking a member @mention in chat opens the compact info-only Member Card (name + member
+    // since, without volume slider or owner controls).
+    w.lobby
+        .emit(frames::message(1, "alice", "hey @bob", "m-mention"));
+    wait_for(cx, "the mention Message", |cx| {
+        dump(cx, &w.o)["lobby"]["feed"].as_array().unwrap().len() == 1
+    });
+    let mention = one(cx, &w.o, "mention-bob");
+    let pos = mention.center();
+    cx.update_window(w.o.window, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: pos,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: pos,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        element(cx, &w.o, "member-card").is_some(),
+        "clicking @bob opens the Member Card"
+    );
+    assert!(
+        element(cx, &w.o, "member-since").is_some(),
+        "compact mention card shows Member since"
+    );
+    assert!(
+        element(cx, &w.o, "member-make-owner").is_none(),
+        "compact mention card omits owner actions"
+    );
+    press(cx, &w.o, "escape");
+    assert!(
+        element(cx, &w.o, "member-card").is_none(),
+        "Escape closes the mention Member Card"
+    );
+}
+
+#[gpui_kit::test]
+fn keyboard_tabbing_opens_menus_voice_controls_and_narrow_members_sheet(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut w = in_layout_lobby(cx);
+    let o = &w.o;
+    resize(cx, o, 680., 480.);
+    let list = one(cx, o, "member-list");
+    let ring = px(3.);
+
     // Title-bar menus and popovers open via Enter and close via Escape.
     tab_to(cx, o, "notification-bell", 20);
     press(cx, o, "enter");
@@ -1349,6 +1410,14 @@ fn keyboard_tabbing_reaches_every_control_and_clears_focus_rings(cx: &mut TestAp
         Some("members-toggle"),
         "Escape returns focus to members-toggle"
     );
+}
+
+#[gpui_kit::test]
+fn keyboard_tabbing_navigates_settings_and_restores_focus(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let w = in_layout_lobby(cx);
+    let o = &w.o;
+    resize(cx, o, 480., 400.);
 
     // Settings opens via keyboard, exposes Back and section tabs to Tab, and closes on Escape.
     tab_to(cx, o, "settings-toggle", 20);
@@ -1400,55 +1469,5 @@ fn keyboard_tabbing_reaches_every_control_and_clears_focus_rings(cx: &mut TestAp
         focused_info(cx, o).map(|(id, _)| id).as_deref(),
         Some("input-state"),
         "mouse-driven Settings close returns focus to composer"
-    );
-
-    // Clicking a member @mention in chat opens the compact info-only Member Card (name + member
-    // since, without volume slider or owner controls).
-    resize(cx, o, 680., 480.);
-    w.lobby
-        .emit(frames::message(1, "alice", "hey @bob", "m-mention"));
-    wait_for(cx, "the mention Message", |cx| {
-        dump(cx, &w.o)["lobby"]["feed"].as_array().unwrap().len() == 1
-    });
-    let mention = one(cx, &w.o, "mention-bob");
-    let pos = mention.center();
-    cx.update_window(w.o.window, |_, window, cx| {
-        window.dispatch_event(
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position: pos,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
-        window.dispatch_event(
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position: pos,
-                click_count: 1,
-                ..Default::default()
-            }),
-            cx,
-        );
-    })
-    .unwrap();
-    cx.run_until_parked();
-    assert!(
-        element(cx, &w.o, "member-card").is_some(),
-        "clicking @bob opens the Member Card"
-    );
-    assert!(
-        element(cx, &w.o, "member-since").is_some(),
-        "compact mention card shows Member since"
-    );
-    assert!(
-        element(cx, &w.o, "member-make-owner").is_none(),
-        "compact mention card omits owner actions"
-    );
-    press(cx, &w.o, "escape");
-    assert!(
-        element(cx, &w.o, "member-card").is_none(),
-        "Escape closes the mention Member Card"
     );
 }
