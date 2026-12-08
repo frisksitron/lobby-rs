@@ -287,46 +287,43 @@ impl RenderOnce for CodeInput {
         let value: Vec<char> = state.value().chars().collect();
         let cursor = value.len().min(len.saturating_sub(1));
         let wrong = self.wrong.is_some();
-        let cells: Vec<_> = (0..len)
-            .map(|ix| {
-                let c = value.get(ix).copied();
-                let here = focused && ix == cursor && !wrong;
-                let border = if wrong {
-                    danger
-                } else if here {
-                    ring
-                } else {
-                    input
-                };
-                let state = self.state.clone();
-                div()
-                    .id(("code-cell", ix))
-                    .size(u(CELL))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(radius)
-                    .border_1()
-                    .border_color(border)
-                    .bg(bg)
-                    .text_color(if wrong { danger } else { fg })
-                    .text_xl()
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .when(here, |d| d.shadow_xs())
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        state.read(cx).focus_handle(cx).focus(window, cx)
-                    })
-                    .map(|d| match c {
-                        Some(c) => d.child(c.to_string()),
-                        None => d.when(here && blink, |d| {
-                            d.child(div().h(u(20.)).w_0().border_l_2().border_color(caret))
-                        }),
-                    })
-                    .into_any_element()
-            })
-            .collect();
         let half = len.div_ceil(2);
-        let mut cells = cells.into_iter();
+        let mut cells = (0..len).map(|ix| {
+            let c = value.get(ix).copied();
+            let here = focused && ix == cursor && !wrong;
+            let border = if wrong {
+                danger
+            } else if here {
+                ring
+            } else {
+                input
+            };
+            let state = self.state.clone();
+            div()
+                .id(("code-cell", ix))
+                .size(u(CELL))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(radius)
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .text_color(if wrong { danger } else { fg })
+                .text_xl()
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .when(here, |d| d.shadow_xs())
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    state.read(cx).focus_handle(cx).focus(window, cx)
+                })
+                .map(|d| match c {
+                    Some(c) => d.child(c.to_string()),
+                    None => d.when(here && blink, |d| {
+                        d.child(div().h(u(20.)).w_0().border_l_2().border_color(caret))
+                    }),
+                })
+                .into_any_element()
+        });
         let group = |n: usize, cells: &mut dyn Iterator<Item = gpui_kit::AnyElement>| {
             div().flex().gap(u(CELL_GAP)).children(cells.take(n))
         };

@@ -16,6 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 markdown.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 rand = { workspace = true, optional = true }
 
 [dev-dependencies]

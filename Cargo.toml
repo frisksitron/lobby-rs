@@ -121,6 +121,11 @@ rustix = { version = "=1.1.6", features = ["event"] }
 # runs on here, and `blocking` makes the service a thread of its own.
 ksni = { version = "=0.3.8", default-features = false, features = ["async-io", "blocking"] }
 
+# Zeroize secret newtypes (`lobby-protocol`) on drop; already in the graph via rustls.
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+# Fast non-cryptographic hashing for internal desktop caches; already built by gpui.
+rustc-hash = "=2.1.4"
+
 # str0m's RustCrypto backend without aws-lc: see vendor/str0m-rust-crypto/Cargo.toml.
 # GPUI's test scheduler without its lock-order deadlock: see vendor/gpui-fast-scheduler/Cargo.toml.
 [patch.crates-io]
@@ -129,10 +134,17 @@ gpui-fast-scheduler = { path = "vendor/gpui-fast-scheduler" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
-unused_qualifications = "warn"
+unused_qualifications = "deny"
 
 [workspace.lints.clippy]
 await_holding_lock = "deny"
+large_futures = "deny"
+needless_collect = "deny"
+unnecessary_to_owned = "deny"
+inefficient_to_string = "deny"
+mutex_atomic = "deny"
+dbg_macro = "deny"
+todo = "deny"
 
 # The shipped app and server: one optimisation unit across every crate.
 [profile.release]

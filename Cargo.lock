@@ -5141,6 +5141,7 @@ dependencies = [
  "lobby-protocol",
  "lobby-server",
  "raw-window-handle",
+ "rustc-hash 2.1.4",
  "rustix",
  "serde",
  "serde_json",
@@ -5186,6 +5187,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

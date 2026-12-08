@@ -1,9 +1,10 @@
-//! Secret newtypes: transparent on the wire, `***` in `Debug`, so no derived
-//! `Debug` of a DTO can leak one into a log.
+//! Secret newtypes: transparent on the wire, `***` in `Debug`, and zeroized on drop so no
+//! derived `Debug` or freed heap block leaks credentials.
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use zeroize::Zeroize as _;
 
 use crate::ValueError;
 
@@ -21,6 +22,12 @@ macro_rules! opaque_secret {
 
             pub fn expose(&self) -> &str {
                 &self.0
+            }
+        }
+
+        impl Drop for $name {
+            fn drop(&mut self) {
+                self.0.zeroize();
             }
         }
 
@@ -60,25 +67,37 @@ opaque_secret!(
     SmtpPassword
 );
 
-/// Exactly 8 ASCII digits. A secret: `Debug` prints `***`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+/// Exactly 8 ASCII digits. A secret: `Debug` prints `***` and drop zeroizes the buffer.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub struct MagicCode(String);
 
 impl MagicCode {
     pub const LEN: usize = 8;
 
     pub fn new(code: impl Into<String>) -> Result<Self, ValueError> {
-        let code: String = code.into().trim().to_owned();
-        if code.is_empty() {
+        let mut raw = code.into();
+        let trimmed = raw.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.chars().count() == Self::LEN
+            && trimmed.bytes().all(|b| b.is_ascii_digit());
+        if trimmed.is_empty() {
+            raw.zeroize();
             return Err(ValueError::Invalid("code is required"));
         }
-        if code.chars().count() != Self::LEN {
+        if trimmed.chars().count() != Self::LEN {
+            raw.zeroize();
             return Err(ValueError::Invalid("invalid code length"));
         }
-        if !code.bytes().all(|b| b.is_ascii_digit()) {
+        if !valid {
+            raw.zeroize();
             return Err(ValueError::Invalid("code must contain only digits"));
         }
+        if trimmed.len() == raw.len() {
+            return Ok(Self(raw));
+        }
+        let code = trimmed.to_owned();
+        raw.zeroize();
         Ok(Self(code))
     }
 
@@ -87,16 +106,22 @@ impl MagicCode {
     }
 }
 
+impl Drop for MagicCode {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Serialize for MagicCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
 impl TryFrom<String> for MagicCode {
     type Error = ValueError;
     fn try_from(s: String) -> Result<Self, ValueError> {
         Self::new(s)
-    }
-}
-
-impl From<MagicCode> for String {
-    fn from(c: MagicCode) -> String {
-        c.0
     }
 }
 

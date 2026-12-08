@@ -928,7 +928,6 @@ fn report(
     let of = |f: fn(&Timed) -> f64| spread(found.iter().map(f));
     let stats: Vec<&lobby_client::VoiceStats> = seconds.iter().flatten().collect();
     let in_ms = |d: Option<Duration>| d.map(ms);
-    let gaps: Vec<f64> = blocks.windows(2).map(|w| ms(w[1].at - w[0].at)).collect();
     json!({
         "dsp": args.dsp.name(),
         "heard_by": if args.monitor { "alice, her own monitor" } else { "bob" },
@@ -965,7 +964,7 @@ fn report(
             "rtcp_jitter_ms": spread(stats.iter().filter_map(|s| in_ms(s.jitter))),
             "rtt_ms": spread(stats.iter().filter_map(|s| in_ms(s.rtt))),
             "loss_in_tenths_percent": spread(stats.iter().filter_map(|s| s.loss_in.map(f64::from))),
-            "sink_block_gap_ms": spread(gaps.into_iter()),
+            "sink_block_gap_ms": spread(blocks.windows(2).map(|w| ms(w[1].at - w[0].at))),
         },
         "server_shutdown_clean": clean,
     })

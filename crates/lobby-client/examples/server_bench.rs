@@ -936,7 +936,16 @@ async fn run_voice(args: VoiceArgs) -> Result<(), String> {
         let stagger = Duration::from_millis(args.join_stagger_ms * ix as u64);
         handles.push(tokio::spawn(async move {
             tokio::time::sleep(stagger).await;
-            voice_peer_task(ix, url, entry.token, is_talker, opus_bytes, counters, stop).await;
+            Box::pin(voice_peer_task(
+                ix,
+                url,
+                entry.token,
+                is_talker,
+                opus_bytes,
+                counters,
+                stop,
+            ))
+            .await;
         }));
     }
 
@@ -1327,7 +1336,7 @@ async fn run_share(args: ShareArgs) -> Result<(), String> {
         let stagger = Duration::from_millis(args.join_stagger_ms * ix as u64);
         handles.push(tokio::spawn(async move {
             tokio::time::sleep(stagger).await;
-            share_peer_task(ix, url, entry.token, role, counters, stop).await;
+            Box::pin(share_peer_task(ix, url, entry.token, role, counters, stop)).await;
         }));
     }
 
@@ -1357,14 +1366,14 @@ async fn run_share(args: ShareArgs) -> Result<(), String> {
         let stagger = Duration::from_millis(args.join_stagger_ms * w_ix as u64);
         handles.push(tokio::spawn(async move {
             tokio::time::sleep(stagger).await;
-            share_peer_task(
+            Box::pin(share_peer_task(
                 ix,
                 url,
                 entry.token,
                 ShareRole::Watcher { target },
                 counters,
                 stop,
-            )
+            ))
             .await;
         }));
     }

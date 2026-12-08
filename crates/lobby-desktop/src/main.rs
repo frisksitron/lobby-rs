@@ -39,6 +39,7 @@ fn main() -> anyhow::Result<()> {
     let env = HostEnv::from_env()?;
     let paths = Paths::resolve(env.instance_id.as_deref(), env.user_data_dir.as_deref())?;
     logging::init(&paths.logs_dir())?;
+    logging::install_panic_hook();
     info!(version = env!("CARGO_PKG_VERSION"), data_dir = %paths.data_dir.display(), "starting");
 
     // Built first: anything that registers with a reactor needs it. Handed to GPUI as a global.

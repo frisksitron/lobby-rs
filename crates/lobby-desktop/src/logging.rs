@@ -73,6 +73,29 @@ pub fn flush_and_drop() {
     drop(guard);
 }
 
+/// Logs panics with location and backtrace to the tracing subscriber and flushes the log file
+/// before chaining to the previous hook. Windowed release builds have no console stderr, so
+/// crashes would otherwise disappear silently.
+pub fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("panic");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!(%location, %message, %backtrace, "panic");
+        flush_and_drop();
+        prev(info);
+    }));
+}
+
 /// Drops a known-harmless GPUI record that would make ERROR lines meaningless: debug builds probe
 /// the DXGI debug layer at every start and, without the Graphics Tools optional feature, log
 /// `0x887A002D` at ERROR. The WARN right after it already states the outcome.
