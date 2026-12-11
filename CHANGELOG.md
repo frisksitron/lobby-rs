@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2 (2026-12-11)
+
+### New
+
+- Show full-bleed banners, open emotes as a popover, and unify popup look and motion
+
+### Fixed
+
+- Prevent radio switch label shift and widen section spacing
+
 ## 0.4.1 (2026-12-11)
 
 ### New

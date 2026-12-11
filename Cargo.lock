@@ -5131,7 +5131,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "lobby-client"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "chrono",
  "ciborium",
@@ -5179,7 +5179,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-desktop"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5215,7 +5215,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-ffi"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "jni",
  "lobby-client",
@@ -5232,7 +5232,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-protocol"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "insta",
  "lobby-protocol",
@@ -5246,7 +5246,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-push"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -5268,7 +5268,7 @@ dependencies = [
 
 [[package]]
 name = "lobby-server"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -11245,7 +11245,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "keyring",
  "lobby-server",
