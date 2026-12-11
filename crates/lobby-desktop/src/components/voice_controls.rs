@@ -1,15 +1,16 @@
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, ClickEvent, ElementId, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _,
-    Window,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent, ElementId,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
+    Styled as _, TestSupportExt as _, Window,
     assets::IconName,
-    base::{Transition, transition},
-    div,
+    base::{ElementExt as _, POPUP_PRIORITY, Positioner, Transition, transition},
+    canvas, deferred, div, point,
     prelude::FluentBuilder as _,
     relative,
 };
+use lobby_client::copy;
 
 use super::member_row::{
     COMPACT_ROW_GAP, COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD, VOICE_SWAP_SHIFT, VOICE_TRANSITION,
@@ -19,8 +20,11 @@ use super::tokens::{AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE};
 use super::voice_bar::{VoiceCall, VoiceFace, share_start_enabled};
 use super::{ShareControl, VoiceBarActions, Waits, auth::ClickHandler};
 use crate::kit::ActiveTheme as _;
-use crate::scale::u;
-use crate::ui::{self, Spinner};
+use crate::scale::{device, u};
+use crate::ui::{
+    self, Spinner,
+    motion::{Reveal, Side},
+};
 
 const CONTROLS_GAP: f32 = 2.;
 const LEAVE_PILL_W: f32 = 78.;
@@ -28,6 +32,18 @@ const JOIN_HOVER_FADE: Duration = Duration::from_millis(120);
 const NUDGE_RING_INSET: f32 = 2.;
 const NUDGE_DURATION: Duration = Duration::from_millis(2400);
 const NUDGE_BREATHS: f32 = 3.;
+const HINT_RING_INSET: f32 = -3.;
+const HINT_PULSE: Duration = Duration::from_millis(1800);
+const CALLOUT_W: f32 = 244.;
+const CALLOUT_PAD: f32 = 12.;
+const CALLOUT_RADIUS: f32 = ui::overlay_radius(ui::BORDER + CALLOUT_PAD);
+const CALLOUT_GAP: f32 = 10.;
+const CALLOUT_MARGIN: f32 = 8.;
+const BEAK_LEN: f32 = 7.;
+const BEAK_SPAN: f32 = 14.;
+const BEAK_OFFSET: f32 = 24.;
+
+pub(crate) type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 fn leave_pill_width(active: f32) -> f32 {
     ui::BAR_CONTROL_H + (LEAVE_PILL_W - ui::BAR_CONTROL_H) * active
@@ -107,6 +123,7 @@ pub(crate) fn voice_list_row(
     motion_key: impl Into<ElementId>,
     face: VoiceFace,
     actions: &VoiceBarActions,
+    share_hint: Option<DismissHandler>,
     radius: f32,
     window: &mut Window,
     cx: &mut App,
@@ -280,7 +297,7 @@ pub(crate) fn voice_list_row(
         .when(active < 1., |d| d.opacity(active))
         .child(mute_slot(mute, nudges, cx))
         .child(deafen)
-        .child(share);
+        .child(share_slot(share, share_hint, window, cx));
     div()
         .id("voice-controls")
         .debug_selector(|| "voice-controls".into())
@@ -503,4 +520,225 @@ fn mute_slot(mute: ui::Button, nudges: u32, cx: &App) -> impl IntoElement {
         .flex_shrink_0()
         .child(mute)
         .children(ring)
+}
+
+fn share_slot(
+    share: ui::Button,
+    hint: Option<DismissHandler>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let stop_bounds = window
+        .use_keyed_state("share-stop-bounds", cx, |_, _| {
+            Rc::new(Cell::new(None::<Bounds<Pixels>>))
+        })
+        .read(cx)
+        .clone();
+    let show_hint = hint.is_some();
+    let reveal = Reveal::new("share-stop-hint", show_hint, window, cx);
+    let ring = show_hint.then(|| {
+        let base = div()
+            .absolute()
+            .inset(u(HINT_RING_INSET))
+            .rounded_full()
+            .border_2()
+            .border_color(cx.theme().ring);
+        if cx.reduce_motion() {
+            base.into_any_element()
+        } else {
+            base.with_animation(
+                "share-hint-pulse",
+                Animation::new(HINT_PULSE).repeat(),
+                |ring, delta| {
+                    let pulse = (delta * std::f32::consts::PI).sin();
+                    ring.opacity(0.25 + 0.75 * pulse)
+                },
+            )
+            .into_any_element()
+        }
+    });
+    let callout = (reveal.is_drawn())
+        .then(|| stop_bounds.get())
+        .flatten()
+        .map(|bounds| share_callout(bounds, reveal, hint, window, cx));
+    div()
+        .id("share-slot")
+        .relative()
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .on_prepaint(move |bounds, _, _| stop_bounds.set(Some(bounds)))
+        .child(share)
+        .children(ring)
+        .children(callout)
+}
+
+fn share_callout(
+    bounds: Bounds<Pixels>,
+    reveal: Reveal,
+    on_dismiss: Option<DismissHandler>,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (fill, fg, rim) = (
+        theme.primary,
+        theme.primary_foreground,
+        theme.ring.opacity(0.7),
+    );
+    let margin = device(CALLOUT_MARGIN, window);
+    let place_right = window.viewport_size().width - bounds.right()
+        >= device(CALLOUT_W + BEAK_LEN + CALLOUT_GAP + CALLOUT_MARGIN, window);
+    let (at, side, callout) = if place_right {
+        let at = point(
+            bounds.right() + device(CALLOUT_GAP, window),
+            bounds.center().y - device(BEAK_OFFSET, window),
+        );
+        let beak = beak_canvas(true, fill, rim, window)
+            .absolute()
+            .left(u(-BEAK_LEN))
+            .top(u(BEAK_OFFSET - BEAK_SPAN / 2.))
+            .w(u(BEAK_LEN))
+            .h(u(BEAK_SPAN));
+        let card = callout_card(fill, fg, rim, on_dismiss);
+        (at, Side::Left, div().relative().child(card).child(beak))
+    } else {
+        let at = point(
+            (bounds.center().x - device(CALLOUT_W / 2., window)).max(margin),
+            bounds.bottom() + device(CALLOUT_GAP, window),
+        );
+        let beak_x = (bounds.center().x - at.x - device(BEAK_SPAN / 2., window))
+            .max(device(CALLOUT_RADIUS, window));
+        let beak = beak_canvas(false, fill, rim, window)
+            .absolute()
+            .top(u(-BEAK_LEN))
+            .left(beak_x)
+            .w(u(BEAK_SPAN))
+            .h(u(BEAK_LEN));
+        let card = callout_card(fill, fg, rim, on_dismiss);
+        (at, Side::Top, div().relative().child(card).child(beak))
+    };
+    deferred(
+        Positioner::corner(Anchor::TopLeft, at)
+            .margin(margin)
+            .occlude()
+            .child(reveal.apply(callout, side)),
+    )
+    .with_priority(POPUP_PRIORITY)
+    .into_any_element()
+}
+
+fn callout_card(
+    fill: gpui_kit::Hsla,
+    fg: gpui_kit::Hsla,
+    rim: gpui_kit::Hsla,
+    on_dismiss: Option<DismissHandler>,
+) -> impl IntoElement {
+    let dismiss = ui::Button::new("share-hint-dismiss")
+        .debug_selector(|| "share-hint-dismiss".into())
+        .size(ui::Size::Bar)
+        .bg(fg)
+        .text_color(fill)
+        .hover_bg(fg.opacity(0.9))
+        .hover_fg(fill)
+        .active_bg(fg.opacity(0.82))
+        .label(copy::GOT_IT)
+        .when_some(on_dismiss, |btn, dismiss| {
+            btn.on_click(move |_, window, cx| dismiss(window, cx))
+        });
+    div()
+        .id("share-stop-hint")
+        .debug_selector(|| "share-stop-hint".into())
+        .w(u(CALLOUT_W))
+        .p(u(CALLOUT_PAD))
+        .rounded(u(CALLOUT_RADIUS))
+        .bg(fill)
+        .border_1()
+        .border_color(rim)
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(u(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(u(6.))
+                .child(
+                    ui::Icon::new(IconName::ScreenShare)
+                        .size(u(ui::ICON_SM))
+                        .text_color(fg)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .text_size(u(BODY_TEXT_SIZE))
+                        .line_height(u(BODY_LINE_HEIGHT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(copy::SHARE_STILL_RUNNING_TITLE),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .line_height(u(17.))
+                .text_color(fg.opacity(0.9))
+                .child(copy::SHARE_STILL_RUNNING_BODY),
+        )
+        .child(div().flex().justify_end().child(dismiss))
+        .test_support()
+}
+
+/// Paints the callout's directional pointer triangle, overlapping the card border so there is no
+/// seam between the beak and the card.
+fn beak_canvas(
+    points_left: bool,
+    fill: gpui_kit::Hsla,
+    rim: gpui_kit::Hsla,
+    window: &Window,
+) -> gpui_kit::Canvas<()> {
+    let overlap = device(1.5, window);
+    let edge = device(1., window);
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, (), window, _| {
+            let [tip, a, b, a_in, b_in] = if points_left {
+                let x_base = bounds.right() + overlap;
+                [
+                    point(bounds.left(), bounds.center().y),
+                    point(bounds.right(), bounds.top()),
+                    point(bounds.right(), bounds.bottom()),
+                    point(x_base, bounds.top()),
+                    point(x_base, bounds.bottom()),
+                ]
+            } else {
+                let y_base = bounds.bottom() + overlap;
+                [
+                    point(bounds.center().x, bounds.top()),
+                    point(bounds.left(), bounds.bottom()),
+                    point(bounds.right(), bounds.bottom()),
+                    point(bounds.left(), y_base),
+                    point(bounds.right(), y_base),
+                ]
+            };
+            let mut body = PathBuilder::fill();
+            body.move_to(tip);
+            body.line_to(a);
+            body.line_to(a_in);
+            body.line_to(b_in);
+            body.line_to(b);
+            body.close();
+            if let Ok(path) = body.build() {
+                window.paint_path(path, fill);
+            }
+            let mut stroke = PathBuilder::stroke(edge);
+            stroke.move_to(a);
+            stroke.line_to(tip);
+            stroke.line_to(b);
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, rim);
+            }
+        },
+    )
 }

@@ -202,6 +202,8 @@ pub struct MemberList {
     /// The Lobby view shows this Member's own share, which the state does not know: their row
     /// says Watching.
     own_shown: bool,
+    /// Guided-tour callout on Stop sharing, shown the first time the Member closes their preview.
+    pub(super) share_hint: bool,
     last_session: Option<MemberSessionKey>,
     cached_groups: Option<MemberGroups>,
     _subscriptions: Vec<Subscription>,
@@ -306,6 +308,7 @@ impl MemberList {
             volume,
             motion: MemberMotion::new(cx.background_executor().now()),
             own_shown: false,
+            share_hint: false,
             last_session,
             cached_groups: None,
             _subscriptions: subscriptions,
@@ -320,6 +323,20 @@ impl MemberList {
         if self.own_shown != own_shown {
             self.own_shown = own_shown;
             self.cached_groups = None;
+            cx.notify();
+        }
+    }
+
+    pub fn show_share_hint(&mut self, cx: &mut Context<Self>) {
+        if !self.share_hint {
+            self.share_hint = true;
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_share_hint(&mut self, cx: &mut Context<Self>) {
+        if self.share_hint {
+            self.share_hint = false;
             cx.notify();
         }
     }

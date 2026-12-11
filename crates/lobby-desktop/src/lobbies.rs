@@ -322,6 +322,30 @@ impl Lobbies {
         }
     }
 
+    pub fn tray_notice_shown(&self) -> bool {
+        self.state.tray_notice_shown
+    }
+
+    pub fn mark_tray_notice_shown(&mut self, cx: &mut Context<Self>) {
+        if !self.state.tray_notice_shown {
+            self.state.tray_notice_shown = true;
+            self.mark_dirty();
+            self.save_now(cx);
+        }
+    }
+
+    pub fn share_preview_hint_shown(&self) -> bool {
+        self.state.share_preview_hint_shown
+    }
+
+    pub fn mark_share_preview_hint_shown(&mut self, cx: &mut Context<Self>) {
+        if !self.state.share_preview_hint_shown {
+            self.state.share_preview_hint_shown = true;
+            self.mark_dirty();
+            self.save_now(cx);
+        }
+    }
+
     /// The one way a setting changes: what the Shell shows follows the event, and `lobby.redb`
     /// commits on the background executor after [`SAVE_DEBOUNCE`] (coalescing slider drags).
     pub fn update_settings(&mut self, edit: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {

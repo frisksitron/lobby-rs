@@ -29,6 +29,7 @@ struct OsToastTag;
 pub enum OsToastKind {
     Message,
     AskToJoin,
+    System,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +174,26 @@ pub(crate) fn access_requested(
         move |window, cx| {
             let _ = shell.update(cx, |shell, cx| shell.show_window(cx));
             let _ = view.update(cx, |v, cx| v.set_center_open(true, window, cx));
+        },
+        window,
+        cx,
+    );
+}
+
+/// The first time the window closes to the tray: tells the person Lobby is still running in the
+/// background. Clicking the notification brings the window back.
+pub(crate) fn hidden_to_tray(window: &mut Window, cx: &mut Context<Shell>) {
+    let toast = OsToast {
+        tag: "tray/running".to_owned(),
+        title: copy::TRAY_RUNNING_TITLE.to_owned(),
+        body: copy::TRAY_RUNNING_BODY.to_owned(),
+        kind: OsToastKind::System,
+    };
+    let shell = cx.weak_entity();
+    post(
+        toast,
+        move |_, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.show_window(cx));
         },
         window,
         cx,

@@ -152,6 +152,7 @@ pub fn compose(toast: &Toast, caps: Capabilities, replaces_id: u32, icon: &str) 
         category: match toast.kind {
             OsToastKind::Message => "im.received",
             OsToastKind::AskToJoin => "im",
+            OsToastKind::System => "",
         },
         suppress_sound: SUPPRESS_SOUND,
     }

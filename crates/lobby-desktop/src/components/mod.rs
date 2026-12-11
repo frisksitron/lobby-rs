@@ -72,8 +72,8 @@ pub use banner::{banner_rim, right_fade_banner};
 pub use banner_dialog::{BannerDialog, BannerTarget, open_banner_dialog};
 pub use bar_button::BarButton;
 pub use code_input::{CodeInput, CodeTyped, CodeTyping};
-pub use composer::FormatBar;
 pub(crate) use composer::{COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, composer_key};
+pub use composer::{ComposerBanner, FormatBar};
 pub use connection_notice::{
     ConnectionAction, ConnectionNotice, ConnectionTone, connection_notice, tone_color,
 };

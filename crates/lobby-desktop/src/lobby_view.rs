@@ -529,6 +529,7 @@ impl LobbyView {
                 s.share.watch.is_none()
             }
         });
+        let sharing = s.share.sharing.is_some();
         let voice_ok = voice_active(s);
         let connected = s.phase == Phase::Connected;
         let placeholder = composer_placeholder(&self.lobby_name(cx));
@@ -536,6 +537,9 @@ impl LobbyView {
         let waits = [s.voice.unmute_after, s.voice.join_after];
         if ended {
             self.release_viewer(window, cx);
+        }
+        if !sharing {
+            self.members.update(cx, |m, cx| m.dismiss_share_hint(cx));
         }
         if !voice_ok {
             self.close_picker(window, cx);

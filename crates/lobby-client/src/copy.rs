@@ -88,7 +88,8 @@ pub const COPY_MESSAGE: &str = "Copy Message";
 pub const EDIT_MESSAGE: &str = "Edit";
 pub const DELETE_MESSAGE: &str = "Delete";
 pub const EDITED: &str = "edited";
-pub const EDITING_MESSAGE: &str = "Editing your Message. Enter saves, Esc cancels.";
+pub const EDITING_MESSAGE: &str = "Editing Message";
+pub const EDITING_HINT: &str = "Enter saves, Esc cancels";
 pub const CHANGE_EMPTY: &str = "A Message needs words. Delete it instead.";
 pub const CHANGE_NOT_CONFIRMED: &str = "The Lobby didn't confirm it. Try again.";
 pub const CUT: &str = "Cut";
@@ -681,6 +682,14 @@ pub const NOTIFICATIONS: &str = "Notifications";
 pub const NOTIFICATIONS_MENTIONS: &str = "Mentions & replies";
 pub const NOTIFICATIONS_ALL: &str = "All Messages";
 pub const NOTIFICATIONS_MUTED: &str = "Muted";
+
+pub const TRAY_RUNNING_TITLE: &str = "Lobby is still running";
+pub const TRAY_RUNNING_BODY: &str = "Click the tray icon to reopen it, or right-click to quit.";
+
+pub const SHARE_STILL_RUNNING_TITLE: &str = "Still sharing your screen";
+pub const SHARE_STILL_RUNNING_BODY: &str =
+    "Closing the preview doesn't stop sharing. Click this button to stop.";
+pub const GOT_IT: &str = "Got it";
 
 pub fn asks_to_join(name: &str) -> String {
     format!("{name} asks to join")

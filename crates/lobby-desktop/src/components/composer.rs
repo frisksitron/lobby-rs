@@ -3,8 +3,9 @@
 //! `lobby_client::compose`.
 
 use gpui_kit::{
-    Anchor, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    Styled as _, TestSupportExt as _, Window, assets::IconName, div, prelude::FluentBuilder as _,
+    Anchor, AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, assets::IconName, div,
+    prelude::FluentBuilder as _,
 };
 use lobby_client::compose::Format;
 
@@ -29,6 +30,97 @@ pub(crate) fn composer_key(button: ui::Button, width: f32) -> ui::Button {
             crate::scale::CONTROL_RADIUS,
             COMPOSER_KEY_INSET,
         )))
+}
+
+/// The quiet strip across the top of the composer while replying to or editing a Message.
+#[derive(IntoElement)]
+pub struct ComposerBanner {
+    id: &'static str,
+    cancel_id: &'static str,
+    cancel_label: &'static str,
+    cancel_tooltip: &'static str,
+    title: SharedString,
+    detail: AnyElement,
+    top_pad: f32,
+    on_cancel: Callback<()>,
+}
+
+impl ComposerBanner {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        id: &'static str,
+        title: impl Into<SharedString>,
+        detail: impl IntoElement,
+        cancel_id: &'static str,
+        cancel_label: &'static str,
+        cancel_tooltip: &'static str,
+        top_pad: f32,
+        on_cancel: Callback<()>,
+    ) -> Self {
+        Self {
+            id,
+            cancel_id,
+            cancel_label,
+            cancel_tooltip,
+            title: title.into(),
+            detail: detail.into_any_element(),
+            top_pad,
+            on_cancel,
+        }
+    }
+}
+
+impl RenderOnce for ComposerBanner {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let fg = cx.theme().foreground;
+        let radius = ui::nested_radius(crate::scale::CONTROL_RADIUS, COMPOSER_KEY_INSET);
+        let id = self.id;
+        let cancel_id = self.cancel_id;
+        let on_cancel = self.on_cancel;
+        div().pt(u(self.top_pad)).w_full().child(
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .pl(u(8.))
+                .pr(u(4.))
+                .py(u(3.))
+                .rounded(u(radius))
+                .bg(fg.opacity(0.05))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(u(8.))
+                .min_w_0()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(6.))
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(self.title),
+                        )
+                        .child(self.detail),
+                )
+                .child(
+                    ui::Button::new(cancel_id)
+                        .debug_selector(move || cancel_id.into())
+                        .size(ui::Size::Bar)
+                        .icon(IconName::X)
+                        .accessibility_label(self.cancel_label)
+                        .tooltip(self.cancel_tooltip)
+                        .on_click(move |_, window, cx| on_cancel((), window, cx)),
+                )
+                .test_support(),
+        )
+    }
 }
 
 pub fn format_icon(format: Format) -> IconName {

@@ -182,6 +182,26 @@ impl Shell {
         (self.window_host)(self.native, host::WindowCommand::Hide, cx);
         #[cfg(target_os = "linux")]
         self.hide_window(cx);
+        if !self.lobbies.read(cx).tray_notice_shown() {
+            let window = self.window;
+            let shell = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        if shell.quit != QuitState::Running
+                            || !shell.hidden_to_tray
+                            || shell.lobbies.read(cx).tray_notice_shown()
+                        {
+                            return;
+                        }
+                        shell
+                            .lobbies
+                            .update(cx, |l, cx| l.mark_tray_notice_shown(cx));
+                        crate::os_toasts::hidden_to_tray(window, cx);
+                    });
+                });
+            });
+        }
         cx.notify();
     }
 

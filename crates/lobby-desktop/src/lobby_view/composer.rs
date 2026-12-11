@@ -12,7 +12,7 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Corners,
-    DragMoveEvent, Entity, EventEmitter, ExternalPaths, Focusable as _, FontWeight, ImageFormat,
+    DragMoveEvent, Entity, EventEmitter, ExternalPaths, Focusable as _, ImageFormat,
     InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     assets::IconName,
@@ -36,8 +36,9 @@ use crate::scale::{u, window_scale};
 use crate::ui::Surface;
 use crate::{
     components::{
-        BODY_TEXT_SIZE, BORDER, COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, EmoteImages,
-        EmotePictureOf, EmoteSlot, FormatBar, MediaImages, REPLY_EMOTE_HEIGHT, composer_key,
+        BODY_TEXT_SIZE, BORDER, COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, ComposerBanner,
+        EmoteImages, EmotePictureOf, EmoteSlot, FormatBar, MediaImages, REPLY_EMOTE_HEIGHT,
+        composer_key,
         context_menu::{menu_frame, menu_item},
         draft_strip, emote_box, emote_menu, emote_pictures, mention_chip, mention_menu,
         render_emote_snippet, snippet_parts, synced_emote_img,
@@ -1322,27 +1323,30 @@ impl Render for ComposerView {
             .focus_handle(cx)
             .contains_focused(window, cx);
         let theme = cx.theme();
-        let (ring, muted, fg, accent) = (
-            theme.ring,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.primary,
-        );
+        let (ring, muted) = (theme.ring, theme.muted_foreground);
         let corners = Corners::all(crate::scale::CONTROL_RADIUS);
         let pad = COMPOSER_KEY_INSET - BORDER / window_scale(window);
         // The attachments waiting to go are not part of the edit: they show again after it.
         let hint = if self.editing.is_some() {
+            let detail = div()
+                .min_w_0()
+                .flex_1()
+                .text_xs()
+                .text_color(muted)
+                .truncate()
+                .child(copy::EDITING_HINT);
             Some(
-                div()
-                    .id("composer-editing")
-                    .debug_selector(|| "composer-editing".into())
-                    .pt(u(6.))
-                    .text_xs()
-                    .text_color(muted)
-                    .truncate()
-                    .child(copy::EDITING_MESSAGE)
-                    .test_support()
-                    .into_any_element(),
+                ComposerBanner::new(
+                    "composer-editing",
+                    copy::EDITING_MESSAGE,
+                    detail,
+                    "composer-edit-cancel",
+                    "Cancel edit",
+                    "Cancel edit (Esc)",
+                    pad,
+                    forward(cx, |v: &mut Self, (), window, cx| v.leave_edit(window, cx)),
+                )
+                .into_any_element(),
             )
         } else {
             self.replying.as_ref().map(|r| {
@@ -1361,56 +1365,17 @@ impl Render for ComposerView {
                 let emotes = emote_pictures(self.emotes.clone());
                 let preview =
                     render_emote_snippet(&parts, Some(&emotes), REPLY_EMOTE_HEIGHT, muted, cx);
-                let radius = ui::nested_radius(crate::scale::CONTROL_RADIUS, COMPOSER_KEY_INSET);
-                div()
-                    .pt(u(pad))
-                    .w_full()
-                    .child(
-                        div()
-                            .id("composer-replying")
-                            .debug_selector(|| "composer-replying".into())
-                            .pl(u(8.))
-                            .pr(u(4.))
-                            .py(u(3.))
-                            .rounded(u(radius))
-                            .border_l_2()
-                            .border_color(accent)
-                            .bg(fg.opacity(0.05))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(u(8.))
-                            .min_w_0()
-                            .w_full()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(6.))
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(fg)
-                                            .child(r.author.clone()),
-                                    )
-                                    .child(preview),
-                            )
-                            .child(
-                                ui::Button::new("composer-reply-cancel")
-                                    .debug_selector(|| "composer-reply-cancel".into())
-                                    .size(ui::Size::Bar)
-                                    .icon(IconName::X)
-                                    .accessibility_label("Cancel reply")
-                                    .tooltip("Cancel reply (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_reply(cx))),
-                            )
-                            .test_support(),
-                    )
-                    .into_any_element()
+                ComposerBanner::new(
+                    "composer-replying",
+                    r.author.clone(),
+                    preview,
+                    "composer-reply-cancel",
+                    "Cancel reply",
+                    "Cancel reply (Esc)",
+                    pad,
+                    forward(cx, |v: &mut Self, (), _, cx| v.cancel_reply(cx)),
+                )
+                .into_any_element()
             })
         };
         let strip = (!drafts.is_empty() && self.editing.is_none()).then(|| {

@@ -354,6 +354,12 @@ impl MemberList {
             ));
         }
         if let Some(face) = self.list_voice.clone() {
+            let share_hint = self.share_hint.then(|| {
+                let members = cx.weak_entity();
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    let _ = members.update(cx, |m, cx| m.dismiss_share_hint(cx));
+                }) as Rc<dyn Fn(&mut Window, &mut App)>
+            });
             stage = stage.child(
                 div()
                     .absolute()
@@ -365,6 +371,7 @@ impl MemberList {
                         "voice-list",
                         face,
                         &self.voice_actions,
+                        share_hint,
                         radius,
                         window,
                         cx,

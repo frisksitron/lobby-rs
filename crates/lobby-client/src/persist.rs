@@ -42,6 +42,12 @@ pub struct Persisted {
     /// Per-Lobby notification level on this device. Absent means [`NotificationLevel::Mentions`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub notifications: BTreeMap<LobbyOrigin, NotificationLevel>,
+    /// Whether the first-time system notification about closing to the tray has been shown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tray_notice_shown: bool,
+    /// Whether the first-time callout after closing one's own Screen Share preview has been shown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share_preview_hint_shown: bool,
 }
 
 /// The window's normal (not maximized) rectangle in logical pixels, as GPUI reports it, with

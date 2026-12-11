@@ -350,6 +350,7 @@ impl LobbyView {
 
     /// The own share's view closes once the Session says the share is over.
     pub fn stop_share(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.members.update(cx, |m, cx| m.dismiss_share_hint(cx));
         self.session
             .update(cx, |s, cx| s.dispatch(Intent::StopShare, cx));
         cx.notify();
@@ -407,6 +408,9 @@ impl LobbyView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if own {
+            self.members.update(cx, |m, cx| m.dismiss_share_hint(cx));
+        }
         let fullscreen = self.viewing.is_fullscreen();
         self.release_viewer(window, cx);
         let shown = Shown {
@@ -424,9 +428,20 @@ impl LobbyView {
 
     /// Closing a view stops a watch; one's own share goes on.
     pub fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let closed_own_share = self.viewing.shown().is_some_and(|s| s.own)
+            && self
+                .session
+                .read(cx)
+                .state()
+                .is_some_and(|s| s.share.sharing.is_some());
         self.session
             .update(cx, |s, cx| s.dispatch(Intent::Unwatch, cx));
         self.release_viewer(window, cx);
+        if closed_own_share && !self.lobbies.read(cx).share_preview_hint_shown() {
+            self.lobbies
+                .update(cx, |l, cx| l.mark_share_preview_hint_shown(cx));
+            self.members.update(cx, |m, cx| m.show_share_hint(cx));
+        }
         cx.notify();
     }
 
