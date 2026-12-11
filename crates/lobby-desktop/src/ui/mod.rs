@@ -12,6 +12,7 @@ mod focus;
 mod icon;
 mod key;
 pub mod motion;
+mod radio_switch;
 mod separator;
 mod size;
 mod skeleton;
@@ -29,6 +30,7 @@ pub use empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, 
 pub use field::Field;
 pub use focus::ring as focus_ring;
 pub use icon::Icon;
+pub use radio_switch::RadioSwitch;
 pub use separator::Separator;
 pub use size::{
     BAR_CONTROL_H, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, DOCK_HEIGHT, FIELD_H, ICON_MD, ICON_SM,

@@ -249,35 +249,14 @@ impl SearchableListItem for CompressorChoice {
     }
 }
 
-/// A line of the input mode select: Voice activity or Push to talk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InputModeChoice(pub InputMode);
-
-impl InputModeChoice {
-    const ALL: [Self; 2] = [Self(InputMode::VoiceActivity), Self(InputMode::PushToTalk)];
-}
-
-impl SearchableListItem for InputModeChoice {
-    type Value = InputModeChoice;
-
-    fn title(&self) -> SharedString {
-        self.0.label().into()
-    }
-
-    fn value(&self) -> &InputModeChoice {
-        self
-    }
-}
-
 /// A clean-up step's select, listing `T`.
 type Choices<T> = SelectState<SearchableVec<T>>;
 
 /// The section's controls that keep a state of their own: the microphone's input level slider in
-/// whole percent, and the selects for input mode, noise suppression and the compressor.
+/// whole percent, and the selects for noise suppression and the compressor.
 #[derive(Clone)]
 pub struct VoiceControls {
     gain: Entity<SliderState>,
-    input_mode: Entity<Choices<InputModeChoice>>,
     noise: Entity<Choices<NoiseChoice>>,
     compressor: Entity<Choices<CompressorChoice>>,
 }
@@ -291,12 +270,10 @@ impl VoiceControls {
                 .step(1.)
                 .default_value(gain_percent)
         });
-        let input_mode = SearchableVec::new(InputModeChoice::ALL);
         let noise = SearchableVec::new(NoiseChoice::all());
         let compressor = SearchableVec::new(CompressorChoice::ALL);
         Self {
             gain,
-            input_mode: cx.new(|cx| SelectState::new(input_mode, None, window, cx)),
             noise: cx.new(|cx| SelectState::new(noise, None, window, cx)),
             compressor: cx.new(|cx| SelectState::new(compressor, None, window, cx)),
         }
@@ -375,14 +352,6 @@ impl VoiceSettingsView {
                     this.change(VoiceChange::Gain(value.start() / PERCENT_MAX), cx);
                 }
             }),
-            cx.subscribe(
-                &controls.input_mode,
-                |this, _, ev: &SelectEvent<SearchableVec<InputModeChoice>>, cx| {
-                    if let SelectEvent::Confirm(Some(choice)) = ev {
-                        this.change(VoiceChange::InputMode(choice.0), cx);
-                    }
-                },
-            ),
             cx.subscribe(
                 &controls.noise,
                 |this, _, ev: &SelectEvent<SearchableVec<NoiseChoice>>, cx| {
@@ -918,14 +887,22 @@ where
 
 impl RenderOnce for VoiceSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let input_mode = self.choice_select(
-            "input-mode",
-            "Input mode",
-            &self.controls.input_mode,
-            InputModeChoice(self.input_mode),
-            window,
-            cx,
-        );
+        let on_input_mode = self.on_change.clone();
+        let input_mode = ui::RadioSwitch::new("input-mode", self.input_mode)
+            .accessibility_label("Input mode")
+            .option(
+                "input-mode-voice",
+                InputMode::VoiceActivity.label(),
+                InputMode::VoiceActivity,
+            )
+            .option(
+                "input-mode-ptt",
+                InputMode::PushToTalk.label(),
+                InputMode::PushToTalk,
+            )
+            .on_change(move |mode, window, cx| {
+                on_input_mode(VoiceChange::InputMode(mode), window, cx);
+            });
         let noise = self.choice_select(
             "noise-suppression",
             copy::NOISE_SUPPRESSION,

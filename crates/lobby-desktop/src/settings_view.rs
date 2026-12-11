@@ -74,15 +74,17 @@ const SCROLL_SPY_THRESHOLD: f32 = 80.;
 enum SettingsSection {
     Profile,
     Voice,
+    Notifications,
     Window,
     Keys,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Profile,
         Self::Voice,
+        Self::Notifications,
         Self::Window,
         Self::Keys,
         Self::Updates,
@@ -92,9 +94,10 @@ impl SettingsSection {
         match self {
             Self::Profile => 0,
             Self::Voice => 1,
-            Self::Window => 2,
-            Self::Keys => 3,
-            Self::Updates => 4,
+            Self::Notifications => 2,
+            Self::Window => 3,
+            Self::Keys => 4,
+            Self::Updates => 5,
         }
     }
 
@@ -102,6 +105,7 @@ impl SettingsSection {
         match self {
             Self::Profile => "settings-tab-profile",
             Self::Voice => "settings-tab-voice",
+            Self::Notifications => "settings-tab-notifications",
             Self::Window => "settings-tab-window",
             Self::Keys => "settings-tab-keys",
             Self::Updates => "settings-tab-updates",
@@ -112,6 +116,7 @@ impl SettingsSection {
         match self {
             Self::Profile => "Profile",
             Self::Voice => "Voice",
+            Self::Notifications => copy::NOTIFICATIONS,
             Self::Window => "Window",
             Self::Keys => "Keys",
             Self::Updates => copy::UPDATES,
@@ -122,6 +127,7 @@ impl SettingsSection {
         match self {
             Self::Profile => IconName::User,
             Self::Voice => IconName::Mic,
+            Self::Notifications => IconName::Bell,
             Self::Window => IconName::AppWindow,
             Self::Keys => IconName::KeyRound,
             Self::Updates => IconName::RefreshCw,
@@ -157,7 +163,7 @@ pub struct SettingsView {
     /// Section highlighted in the side navigation and jumped to on click.
     active: SettingsSection,
     /// Painted vertical positions of each section wrapper, used to scroll directly to a tab.
-    section_tops: Rc<RefCell<[Pixels; 5]>>,
+    section_tops: Rc<RefCell<[Pixels; SettingsSection::ALL.len()]>>,
     /// Last scroll Y seen by scroll-spy, and whether the current scroll came from a tab click.
     last_scroll_y: Rc<Cell<f32>>,
     just_jumped: Rc<Cell<bool>>,
@@ -200,7 +206,7 @@ impl SettingsView {
             _updates_seen,
             scroll: ScrollHandle::new(),
             active,
-            section_tops: Rc::new(RefCell::new([Pixels::ZERO; 5])),
+            section_tops: Rc::new(RefCell::new([Pixels::ZERO; SettingsSection::ALL.len()])),
             last_scroll_y: Rc::new(Cell::new(0.)),
             just_jumped: Rc::new(Cell::new(false)),
             recording: None,
@@ -220,7 +226,12 @@ impl SettingsView {
             self.images = images;
             self.profile = None;
             self.voice = None;
-            if self.session.is_none() && self.active == SettingsSection::Profile {
+            if self.session.is_none()
+                && matches!(
+                    self.active,
+                    SettingsSection::Profile | SettingsSection::Notifications
+                )
+            {
                 self.active = SettingsSection::Voice;
             }
         }
@@ -489,8 +500,43 @@ impl SettingsView {
         Some(section("Keys", group("Global Voice hotkeys", rows, cx), cx).into_any_element())
     }
 
-    /// Size, Close to tray where the window has a tray to keep running in, and per-Lobby
-    /// notification level on this computer.
+    /// Per-Lobby desktop notification level on this computer.
+    fn notifications_section(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let origin = self.session.as_ref()?.read(cx).origin()?.clone();
+        let current = self.lobbies.read(cx).notification_level(&origin);
+        let live_name = self
+            .session
+            .as_ref()
+            .and_then(|s| s.read(cx).state())
+            .and_then(|s| s.lobby.as_ref())
+            .map(|l| l.name.clone());
+        let lobby_name = self
+            .lobbies
+            .read(cx)
+            .display_name(&origin, live_name.as_deref());
+        let lobbies = self.lobbies.clone();
+        let switch = ui::RadioSwitch::new("notifications-level", current)
+            .accessibility_label(copy::NOTIFICATIONS)
+            .option(
+                "notif-mentions",
+                copy::NOTIFICATIONS_MENTIONS,
+                NotificationLevel::Mentions,
+            )
+            .option("notif-all", copy::NOTIFICATIONS_ALL, NotificationLevel::All)
+            .option(
+                "notif-muted",
+                copy::NOTIFICATIONS_MUTED,
+                NotificationLevel::Muted,
+            )
+            .on_change(move |level, _, cx| {
+                lobbies.update(cx, |l, cx| {
+                    l.set_notification_level(&origin, level, cx);
+                });
+            });
+        Some(section(copy::NOTIFICATIONS, row(lobby_name, switch, cx), cx).into_any_element())
+    }
+
+    /// Size, and Close to tray where the window has a tray to keep running in.
     fn window_section(&self, cx: &Context<Self>) -> impl IntoElement {
         let settings = self.lobbies.read(cx).settings();
         let (ui_scale, close_to_tray) = (settings.ui_scale, settings.close_to_tray);
@@ -512,60 +558,6 @@ impl SettingsView {
                 cx,
             )
         });
-        let notifications_row = self
-            .session
-            .as_ref()
-            .and_then(|s| s.read(cx).origin().cloned())
-            .map(|origin| {
-                let current = self.lobbies.read(cx).notification_level(&origin);
-                let live_name = self
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.read(cx).state())
-                    .and_then(|s| s.lobby.as_ref())
-                    .map(|l| l.name.clone());
-                let lobby_name = self
-                    .lobbies
-                    .read(cx)
-                    .display_name(&origin, live_name.as_deref());
-                let choices = [
-                    (
-                        "notif-mentions",
-                        copy::NOTIFICATIONS_MENTIONS,
-                        NotificationLevel::Mentions,
-                    ),
-                    ("notif-all", copy::NOTIFICATIONS_ALL, NotificationLevel::All),
-                    (
-                        "notif-muted",
-                        copy::NOTIFICATIONS_MUTED,
-                        NotificationLevel::Muted,
-                    ),
-                ];
-                let buttons = div().flex().flex_wrap().items_center().gap(u(6.)).children(
-                    choices.into_iter().map(|(id, label, level)| {
-                        let lobbies = self.lobbies.clone();
-                        let origin = origin.clone();
-                        let selected = current == level;
-                        ui::Button::new(id)
-                            .debug_selector(move || id.into())
-                            .variant(ui::Variant::Other)
-                            .size(ui::Size::Page)
-                            .selected(selected)
-                            .toggled(selected)
-                            .label(label)
-                            .on_click(move |_, _, cx| {
-                                lobbies.update(cx, |l, cx| {
-                                    l.set_notification_level(&origin, level, cx);
-                                });
-                            })
-                    }),
-                );
-                row(
-                    format!("{} ({lobby_name})", copy::NOTIFICATIONS),
-                    buttons,
-                    cx,
-                )
-            });
         section(
             "Window",
             div()
@@ -573,8 +565,7 @@ impl SettingsView {
                 .flex_col()
                 .gap(u(ROW_GAP))
                 .child(row("Size", size_stepper(ui_scale), cx))
-                .children(tray_row)
-                .children(notifications_row),
+                .children(tray_row),
             cx,
         )
     }
@@ -704,7 +695,7 @@ pub(crate) fn row(
                 .text_color(cx.theme().foreground)
                 .child(label.into()),
         )
-        .child(div().flex_shrink_0().child(control))
+        .child(div().flex_shrink_0().max_w_full().child(control))
 }
 
 impl Render for SettingsView {
@@ -724,6 +715,8 @@ impl Render for SettingsView {
         let bottom_pad = (viewport_h - 160.).max(SECTION_GAP);
         let theme = cx.theme();
         let (border, fg, muted) = (theme.border, theme.foreground, theme.muted_foreground);
+        let notifications_section = self.notifications_section(cx);
+        let has_notifications = notifications_section.is_some();
         let window_section = self.window_section(cx);
         let keys_section = self.keys_section(cx);
         let has_keys = keys_section.is_some();
@@ -751,6 +744,7 @@ impl Render for SettingsView {
             .into_iter()
             .filter(|section| match section {
                 SettingsSection::Profile => has_profile,
+                SettingsSection::Notifications => has_notifications,
                 SettingsSection::Keys => has_keys,
                 _ => true,
             })
@@ -814,6 +808,9 @@ impl Render for SettingsView {
                                     d.child(section_box(SettingsSection::Profile, block))
                                 })
                                 .child(section_box(SettingsSection::Voice, voice_block))
+                                .when_some(notifications_section, |d, content| {
+                                    d.child(section_box(SettingsSection::Notifications, content))
+                                })
                                 .child(section_box(
                                     SettingsSection::Window,
                                     window_section.into_any_element(),

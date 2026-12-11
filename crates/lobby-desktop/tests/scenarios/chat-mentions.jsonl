@@ -31,7 +31,7 @@
 {"expect": {"path": "/lobby/os_toasts", "len": 1}}
 // Switching this Lobby to All Messages in Settings lets ordinary Messages toast beside the mention.
 {"on": "b", "click": "settings-toggle"}
-{"click": "settings-tab-window"}
+{"click": "settings-tab-notifications"}
 {"wait": {"visible": "notif-all"}}
 {"click": "notif-all"}
 {"click": "settings-back"}

@@ -1436,6 +1436,7 @@ fn keyboard_tabbing_navigates_settings_and_restores_focus(cx: &mut TestAppContex
         "settings-back",
         "settings-tab-profile",
         "settings-tab-voice",
+        "settings-tab-notifications",
         "settings-tab-window",
         #[cfg(windows)]
         "settings-tab-keys",
