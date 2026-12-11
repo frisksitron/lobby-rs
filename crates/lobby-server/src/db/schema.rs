@@ -1,8 +1,8 @@
 //! Every `redb` table and stored CBOR row in `lobby-server`.
 
 use lobby_protocol::{
-    AccessRequestId, BlobId, ChatEvent, Email, EmoteName, LobbyInstanceId, MessageId, Reaction,
-    SevenTvId, UnixMs, UserId, Username,
+    AccessRequestId, BlobId, ChatEvent, Email, EmoteName, LobbyInstanceId, MessageId,
+    NotificationLevel, Reaction, SevenTvId, UnixMs, UserId, Username,
 };
 use redb::{TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,8 @@ pub const MESSAGES: TypedTable<i64, MessageRow> = TypedTable::new("messages");
 pub const MESSAGES_BY_NONCE: TableDefinition<'static, (&str, &str), i64> =
     TableDefinition::new("messages_by_nonce");
 pub const CHAT_EVENTS: TypedTable<u64, ChatEvent> = TypedTable::new("chat_events");
+pub const PUSH_SUBSCRIPTIONS: TypedTable<(&str, &str), PushSubscriptionRow> =
+    TypedTable::new("push_subscriptions");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LobbySettingsRow {
@@ -203,6 +205,19 @@ pub struct MessageRow {
     pub reactions: Vec<Reaction>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushSubscriptionRow {
+    pub user_id: UserId,
+    pub device_id: String,
+    #[serde(default)]
+    pub session_id: Option<u64>,
+    pub endpoint: String,
+    pub token: String,
+    #[serde(default)]
+    pub level: NotificationLevel,
+    pub updated_at: UnixMs,
+}
+
 /// Opens every table once inside an initializing transaction so read transactions never see
 /// `TableDoesNotExist`.
 pub fn ensure_tables(tx: &WriteTransaction) -> Result<(), DbError> {
@@ -228,6 +243,7 @@ pub fn ensure_tables(tx: &WriteTransaction) -> Result<(), DbError> {
     let _ = MESSAGES.open_write(tx)?;
     let _ = tx.open_table(MESSAGES_BY_NONCE)?;
     let _ = CHAT_EVENTS.open_write(tx)?;
+    let _ = PUSH_SUBSCRIPTIONS.open_write(tx)?;
     Ok(())
 }
 

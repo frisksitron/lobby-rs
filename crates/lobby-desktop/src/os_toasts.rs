@@ -59,14 +59,20 @@ pub(crate) fn message_arrived(
         return;
     };
     let session = session.read(cx);
-    let mine = session
-        .state()
-        .and_then(|s| s.me.as_ref())
-        .is_some_and(|me| *me == message.author.id);
+    let me = session.state().and_then(|s| s.me.as_ref());
+    let mine = me.is_some_and(|me| *me == message.author.id);
     let mentioned = session.state().is_some_and(|s| {
         s.my_username()
             .is_some_and(|me| MessageText::of_in(&message.content, &s.mention_names()).mentions(me))
     });
+    let replied_to_me = me.is_some_and(|me| {
+        message
+            .reply_to
+            .as_deref()
+            .and_then(|r| r.author.as_ref())
+            .is_some_and(|a| a.id == *me)
+    });
+    let level = shell.lobbies.read(cx).notification_level(origin);
     let moment = Moment {
         mine,
         window_active: window.is_window_active(),
@@ -74,6 +80,9 @@ pub(crate) fn message_arrived(
         dnd: session.dnd(),
         center_open: view.read(cx).center_open,
         mentioned,
+        replied_to_me,
+        is_access_request: false,
+        level,
         feed_hidden: shell.settings.is_some() || view.read(cx).viewing.is_fullscreen(),
     };
     if !should_os_toast(moment) {
@@ -83,11 +92,17 @@ pub(crate) fn message_arrived(
     let lobby = view.read(cx).lobby_name(cx);
     let lobby = many.then_some(lobby.as_str()).filter(|n| !n.is_empty());
     let author = &message.author.username;
-    // A mention keeps its own toast, so the author's next Message does not replace it.
+    // A mention or direct reply keeps its own toast so the author's next Message does not
+    // replace it.
     let (tag, title) = if mentioned {
         (
             format!("mention/{origin}/{}", message.id.get()),
             copy::mention_toast_title(author, lobby),
+        )
+    } else if replied_to_me {
+        (
+            format!("reply/{origin}/{}", message.id.get()),
+            copy::reply_toast_title(author, lobby),
         )
     } else {
         (
@@ -130,6 +145,7 @@ pub(crate) fn access_requested(
     else {
         return;
     };
+    let level = shell.lobbies.read(cx).notification_level(origin);
     let moment = Moment {
         mine: false,
         window_active: window.is_window_active(),
@@ -137,6 +153,9 @@ pub(crate) fn access_requested(
         dnd: session.read(cx).dnd(),
         center_open: view.read(cx).center_open,
         mentioned: false,
+        replied_to_me: false,
+        is_access_request: true,
+        level,
         feed_hidden: false,
     };
     if !should_os_toast(moment) {
@@ -238,7 +257,11 @@ pub fn retract(tag: &str, window: &mut Window, cx: &mut App) {
 #[cfg(target_os = "linux")]
 pub fn seen_messages(origin: &LobbyOrigin, cx: &mut App) {
     linux::retract_prefixes(
-        &[format!("message/{origin}/"), format!("mention/{origin}/")],
+        &[
+            format!("message/{origin}/"),
+            format!("mention/{origin}/"),
+            format!("reply/{origin}/"),
+        ],
         cx,
     );
 }

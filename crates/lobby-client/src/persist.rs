@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
 };
 
-use lobby_protocol::{BlobId, LobbyInfo, LobbyInstanceId, MessageId};
+use lobby_protocol::{BlobId, LobbyInfo, LobbyInstanceId, MessageId, NotificationLevel};
 use serde::{Deserialize, Serialize};
 
 use crate::{Issue, IssueKind, LobbyOrigin, Settings, copy};
@@ -39,6 +39,9 @@ pub struct Persisted {
     /// arrived since on the next start or switch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seen: BTreeMap<LobbyOrigin, MessageId>,
+    /// Per-Lobby notification level on this device. Absent means [`NotificationLevel::Mentions`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notifications: BTreeMap<LobbyOrigin, NotificationLevel>,
 }
 
 /// The window's normal (not maximized) rectangle in logical pixels, as GPUI reports it, with
@@ -115,6 +118,27 @@ impl Persisted {
         self.lobbies.iter().find(|l| &l.origin == origin)
     }
 
+    pub fn notification_level(&self, origin: &LobbyOrigin) -> NotificationLevel {
+        self.notifications.get(origin).copied().unwrap_or_default()
+    }
+
+    /// Sets this device's notification level for `origin`. Returns `true` when it changed.
+    pub fn set_notification_level(
+        &mut self,
+        origin: &LobbyOrigin,
+        level: NotificationLevel,
+    ) -> bool {
+        if self.notification_level(origin) == level {
+            return false;
+        }
+        if level == NotificationLevel::default() {
+            self.notifications.remove(origin);
+        } else {
+            self.notifications.insert(origin.clone(), level);
+        }
+        true
+    }
+
     /// A Lobby the Member left: it is no longer on this device, and not where it restarts.
     /// `false` if it was not saved.
     pub fn remove(&mut self, origin: &LobbyOrigin) -> bool {
@@ -122,6 +146,7 @@ impl Persisted {
         self.lobbies.retain(|l| &l.origin != origin);
         self.unsent.remove(origin);
         self.seen.remove(origin);
+        self.notifications.remove(origin);
         if self.last_active.as_ref() == Some(origin) {
             self.last_active = None;
         }

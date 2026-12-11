@@ -8,7 +8,7 @@ use tracing::info;
 
 use super::{Domain, WriteError};
 use crate::{
-    db::{DbError, admission, sessions, settings, users},
+    db::{DbError, admission, push, sessions, settings, users},
     lobby::Lobby,
 };
 
@@ -121,6 +121,7 @@ fn end_membership(
         return Err(WriteError::NotAMember);
     }
     let ended = sessions::delete_all(&tx, user)?;
+    let _ = push::delete_for_user(&tx, user)?;
     admission::delete_waits_for(&tx, user)?;
     tx.commit().map_err(DbError::from)?;
     Ok((ended, lobby.member_removed(user)))

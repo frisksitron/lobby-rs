@@ -60,9 +60,18 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 lettre = { version = "=0.11.25", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls", "rustls-no-provider", "webpki-roots"] }
 # The one rustls crypto provider: post-quantum X25519MLKEM768 with no C toolchain.
 rustls-graviola = "=0.4.6"
-# For reqwest/tungstenite's rustls config and the tests' STARTTLS SMTP sink.
+# Underlying crypto library of rustls-graviola, used directly by `lobby-push` for RS256 JWTs.
+graviola = "=0.4.6"
+# For reqwest/tungstenite's rustls config, outbound push POSTs and the tests' STARTTLS SMTP sink.
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["logging", "tls12"] }
 rustls-pki-types = "=1.16.0"
+# Already in the graph through axum; used directly by `lobby-server` for outbound push POSTs
+# without pulling reqwest into the server.
+bytes = "=1.12.2"
+http = "=1.6.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.0", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
 # Android HTTPS uses webpki-roots (the version tokio-tungstenite already builds), avoiding JNI
 # verifier setup for reqwest.
 webpki-roots = "=1.0.12"

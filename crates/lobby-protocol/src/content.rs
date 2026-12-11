@@ -1,6 +1,8 @@
 //! Message content: Markdown as the Member typed it, in one dialect that the server validates
 //! and every client parses the same way.
 
+use std::collections::HashSet;
+
 use markdown::{Constructs, ParseOptions, mdast::Node};
 
 use crate::limits::MESSAGE_NESTING_MAX;
@@ -102,6 +104,63 @@ fn depth_exceeds(node: &Node, max: usize) -> bool {
         }
     }
     false
+}
+
+/// Lowercase `@name` mentions in `content` that appear in `allowed` (also lowercase), skipping
+/// code spans, code blocks, links and images, matching the client's Markdown normaliser.
+pub fn mentioned_names(content: &str, allowed: &HashSet<String>) -> HashSet<String> {
+    if allowed.is_empty() || !content.contains('@') {
+        return HashSet::new();
+    }
+    let Ok(root) = parse(content) else {
+        return HashSet::new();
+    };
+    let mut found = HashSet::new();
+    collect_mentions(&root, allowed, &mut found);
+    found
+}
+
+fn collect_mentions(node: &Node, allowed: &HashSet<String>, out: &mut HashSet<String>) {
+    match node {
+        Node::Code(_)
+        | Node::InlineCode(_)
+        | Node::Link(_)
+        | Node::LinkReference(_)
+        | Node::Image(_)
+        | Node::ImageReference(_)
+        | Node::Definition(_) => {}
+        Node::Text(t) => scan_mentions(&t.value, allowed, out),
+        other => {
+            for child in other.children().into_iter().flatten() {
+                collect_mentions(child, allowed, out);
+            }
+        }
+    }
+}
+
+fn scan_mentions(value: &str, allowed: &HashSet<String>, out: &mut HashSet<String>) {
+    let mut after = 0;
+    while let Some(at) = value[after..].find('@').map(|i| i + after) {
+        after = at + 1;
+        let boundary = value[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_mention_char(c));
+        let name_len = value[after..]
+            .find(|c| !is_mention_char(c))
+            .unwrap_or(value.len() - after);
+        if boundary && name_len > 0 {
+            let lower = value[after..after + name_len].to_lowercase();
+            if allowed.contains(&lower) {
+                out.insert(lower);
+                after += name_len;
+            }
+        }
+    }
+}
+
+fn is_mention_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
 #[cfg(test)]

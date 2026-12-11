@@ -5168,6 +5168,7 @@ dependencies = [
  "lobby-client",
  "lobby-protocol",
  "ndk-context",
+ "rand 0.10.4",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -5191,15 +5192,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "lobby-push"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "graviola",
+ "lobby-protocol",
+ "reqwest",
+ "rustls-graviola",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "lobby-server"
 version = "0.3.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "bytes",
  "ciborium",
  "figment",
  "futures-util",
+ "http",
+ "http-body-util",
  "humantime-serde",
+ "hyper",
+ "hyper-util",
  "image",
  "ipnet",
  "lettre",
@@ -5226,6 +5254,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tungstenite 0.29.0",
+ "url",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use lobby_client::{LobbyState, MemoryTokenStore, VoicePhase, testing::test_client};
-use lobby_protocol::UserId;
+use lobby_client::{LobbyState, MemoryTokenStore, Phase, VoicePhase, testing::test_client};
+use lobby_protocol::{UserId, VoiceEndReason};
 use lobby_server::testing::TestServer;
 
 use super::support::{
@@ -111,5 +111,59 @@ async fn two_members_hear_each_other_mute_and_leave() {
     check_invariants(&server, &mut [&mut a, &mut b]).await;
     a.shutdown().await;
     b.shutdown().await;
+    assert!(server.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn joining_voice_on_a_second_device_moves_the_call_cleanly() {
+    let server = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
+    let origin = origin(&server);
+    let (store_a, store_b) = (MemoryTokenStore::new(), MemoryTokenStore::new());
+    let mut first = Member::sign_in(&test_client(&store_a), &origin, "alice", &server.mail)
+        .await
+        .unwrap();
+    let mut second = Member::sign_in(&test_client(&store_b), &origin, "alice", &server.mail)
+        .await
+        .unwrap();
+
+    let (media_a, _) = tone_with_capture(440.0);
+    let (media_b, _) = tone_with_capture(660.0);
+    first.join_voice(media_a).await.unwrap();
+    until(
+        &mut first,
+        &mut second,
+        "first active in Voice",
+        |s1, s2| active(s1, "alice") && voice_of(s2, "alice").is_some_and(|v| !v.joining),
+    )
+    .await;
+    assert_eq!(second.state().voice.phase, VoicePhase::Idle);
+    assert_eq!(server.server.counts().in_voice, 1);
+
+    // Joining on the second device moves Voice cleanly and keeps the first connected.
+    second.join_voice(media_b).await.unwrap();
+    until(
+        &mut first,
+        &mut second,
+        "voice moved to second device",
+        |s1, s2| {
+            s1.phase == Phase::Connected
+                && s1.voice.phase == VoicePhase::Idle
+                && matches!(s2.voice.phase, VoicePhase::InVoice { .. })
+                && active(s2, "alice")
+        },
+    )
+    .await;
+    assert!(first.voice_media_addr().await.is_none());
+    assert!(
+        first
+            .voice_ended()
+            .await
+            .iter()
+            .any(|e| e.reason == VoiceEndReason::Replaced)
+    );
+    assert_eq!(server.server.counts().in_voice, 1);
+
+    first.shutdown().await;
+    second.shutdown().await;
     assert!(server.shutdown().await.is_clean());
 }

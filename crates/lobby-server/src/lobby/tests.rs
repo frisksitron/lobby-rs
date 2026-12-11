@@ -52,10 +52,17 @@ fn no_history(lobby: &Lobby) -> SyncRead {
 }
 
 fn connect(lobby: &Lobby, user: &UserId, id: u64, queue: usize) -> TestConn {
-    connect_as(lobby, user, id, queue, Presence::Online)
+    connect_session(lobby, user, id, id, queue, Presence::Online)
 }
 
-fn connect_as(lobby: &Lobby, user: &UserId, id: u64, queue: usize, presence: Presence) -> TestConn {
+fn connect_session(
+    lobby: &Lobby,
+    user: &UserId,
+    id: u64,
+    session: u64,
+    queue: usize,
+    presence: Presence,
+) -> TestConn {
     let (tx, rx) = mpsc::channel(queue);
     let kick = Kick::child_of(&CancellationToken::new());
     let ink = InkQueue::new(INK_TEST_QUEUE);
@@ -65,7 +72,7 @@ fn connect_as(lobby: &Lobby, user: &UserId, id: u64, queue: usize, presence: Pre
             user,
             Conn {
                 id: ConnId(id),
-                session: SessionId(id),
+                session: SessionId(session),
                 tx,
                 ephemeral,
                 ink: ink.clone(),
@@ -124,11 +131,12 @@ fn voice_of(frames: &[ServerMsg], name: &str) -> Vec<Option<lobby_protocol::Voic
 fn a_replaced_connection_gets_voice_ended_before_4009_and_the_new_one_stays() {
     let (alice, bob) = (profile("alice"), profile("bob"));
     let (lobby, mut sfu) = test_lobby(&[alice.clone(), bob.clone()]);
-    let mut b = connect(&lobby, &bob.id, 1, 64);
+    let mut b = connect_session(&lobby, &bob.id, 1, 1, 64, Presence::Online);
     b.frames();
     let vsid = join_voice(&lobby, &bob.id, &b, &mut sfu);
     b.frames();
-    let mut b2 = connect(&lobby, &bob.id, 2, 64);
+    // Reconnecting with the same session replaces the older socket.
+    let mut b2 = connect_session(&lobby, &bob.id, 2, 1, 64, Presence::Online);
     let old = b.frames();
     assert!(
         matches!(old.last(), Some(ServerMsg::VoiceEnded(e)) if e.reason == VoiceEndReason::Replaced && e.voice_session_id == vsid),
@@ -155,6 +163,110 @@ fn a_replaced_connection_gets_voice_ended_before_4009_and_the_new_one_stays() {
     let _ = join_voice(&lobby, &bob.id, &b2, &mut sfu);
     lobby.unregister(&bob.id, b.id);
     assert_eq!(lobby.counts().in_voice, 1);
+}
+
+#[test]
+fn distinct_sessions_stay_connected_aggregate_presence_and_transfer_voice() {
+    let (alice, bob) = (profile("alice"), profile("bob"));
+    let (lobby, mut sfu) = test_lobby(&[alice.clone(), bob.clone()]);
+    let mut watcher = connect(&lobby, &alice.id, 10, 64);
+    let mut phone = connect_session(&lobby, &bob.id, 1, 1, 64, Presence::Idle);
+    let mut desktop = connect_session(&lobby, &bob.id, 2, 2, 64, Presence::Online);
+    assert!(phone.kick.kicked().now_or_never().is_none());
+    assert!(desktop.kick.kicked().now_or_never().is_none());
+    assert_eq!(
+        lobby.counts(),
+        Counts {
+            members: 2,
+            connections: 3,
+            online: 2,
+            in_voice: 0,
+        }
+    );
+    let last_presence = |frames: &[ServerMsg]| {
+        frames.iter().rev().find_map(|f| match f {
+            ServerMsg::MemberUpsert { member } if member.id == bob.id => Some(member.presence),
+            _ => None,
+        })
+    };
+    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Online));
+
+    // DND on either device wins; clearing it falls back to the highest remaining presence.
+    assert!(lobby.set_presence(&bob.id, phone.id, Presence::Dnd));
+    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Dnd));
+    assert!(lobby.set_presence(&bob.id, phone.id, Presence::Idle));
+    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Online));
+    // Going Idle on Desktop while Phone is already Idle moves the aggregate to Idle.
+    assert!(lobby.set_presence(&bob.id, desktop.id, Presence::Idle));
+    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Idle));
+    assert!(lobby.set_presence(&bob.id, desktop.id, Presence::Online));
+    watcher.frames();
+
+    // Joining Voice on Desktop while Phone is in Voice moves Voice cleanly without kicking Phone.
+    let vsid1 = join_voice(&lobby, &bob.id, &phone, &mut sfu);
+    phone.frames();
+    desktop.frames();
+    lobby.voice(
+        &bob.id,
+        desktop.id,
+        Some("j2".parse().unwrap()),
+        VoiceCommand::Join {
+            muted: false,
+            deafened: false,
+        },
+        Instant::now(),
+    );
+    assert_eq!(
+        sfu.try_recv(),
+        Some(SfuCmd {
+            user: bob.id.clone(),
+            vsid: vsid1,
+            op: SfuOp::Leave,
+        })
+    );
+    let Some(SfuCmd {
+        vsid: vsid2,
+        op: SfuOp::Join { .. },
+        ..
+    }) = sfu.try_recv()
+    else {
+        panic!("expected SFU Join for desktop after Phone's Leave");
+    };
+    lobby.on_sfu_event(
+        SfuEvent {
+            user: bob.id.clone(),
+            vsid: vsid2,
+            kind: SfuEventKind::Connected,
+        },
+        Instant::now(),
+    );
+    assert_ne!(vsid1, vsid2);
+    assert!(phone.kick.kicked().now_or_never().is_none());
+    let phone_frames = phone.frames();
+    assert!(
+        phone_frames.iter().any(|f| matches!(
+            f,
+            ServerMsg::VoiceEnded(e)
+                if e.voice_session_id == vsid1 && e.reason == VoiceEndReason::Replaced
+        )),
+        "{phone_frames:?}"
+    );
+    assert_eq!(lobby.counts().in_voice, 1);
+
+    // Kicking only Phone's session leaves Desktop connected and in Voice.
+    watcher.frames();
+    lobby.kick_session(SessionId(1));
+    assert!(phone.kick.kicked().now_or_never().is_some());
+    assert!(desktop.kick.kicked().now_or_never().is_none());
+    lobby.unregister(&bob.id, phone.id);
+    assert_eq!(lobby.counts().connections, 2);
+    assert_eq!(lobby.counts().in_voice, 1);
+    assert!(watcher.frames().is_empty(), "bob stayed online on desktop");
+
+    // Unregistering Desktop ends Voice and finally takes Bob offline.
+    lobby.unregister(&bob.id, desktop.id);
+    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Offline));
+    assert_eq!(lobby.counts().in_voice, 0);
 }
 
 fn register_with(lobby: &Lobby, user: &UserId, id: u64, epoch: u64) -> Result<(), RegisterError> {
@@ -610,28 +722,40 @@ mod ready_fold {
             let mut watch = connect(&lobby, &observer.id, 1000, 4096);
             let mut view = BTreeMap::new();
             fold(&mut view, watch.frames());
-            let mut conns: HashMap<usize, TestConn> = HashMap::new();
+            let mut conns: HashMap<(usize, u64), TestConn> = HashMap::new();
             let mut vsids: HashMap<usize, VoiceSessionId> = HashMap::new();
             let mut next_conn = 1;
             let now = Instant::now();
             for op in ops {
+                // Alternate between two device sessions per Member so multi-device presence
+                // aggregation and Voice transfer obey the READY-fold law too.
+                let dev = (next_conn % 2) + 1;
                 match op {
                     Op::Connect(i) => {
                         next_conn += 1;
-                        conns.insert(i, connect(&lobby, &people[i].id, next_conn, 4096));
+                        let session = (i as u64) * 2 + dev;
+                        let c = connect_session(
+                            &lobby,
+                            &people[i].id,
+                            next_conn,
+                            session,
+                            4096,
+                            Presence::Online,
+                        );
+                        conns.insert((i, dev), c);
                     }
                     Op::Disconnect(i) => {
-                        if let Some(c) = conns.remove(&i) {
+                        if let Some(c) = conns.remove(&(i, dev)) {
                             lobby.unregister(&people[i].id, c.id);
                         }
                     }
                     Op::Presence(i, p) => {
-                        if let Some(c) = conns.get(&i) {
+                        if let Some(c) = conns.get(&(i, dev)) {
                             lobby.set_presence(&people[i].id, c.id, p);
                         }
                     }
                     Op::Join(i) | Op::Mute(i, _) | Op::Leave(i) => {
-                        let Some(c) = conns.get(&i) else { continue };
+                        let Some(c) = conns.get(&(i, dev)) else { continue };
                         let cmd = match op {
                             Op::Join(_) => VoiceCommand::Join { muted: false, deafened: false },
                             Op::Mute(_, m) => VoiceCommand::SetState { muted: m, deafened: false },

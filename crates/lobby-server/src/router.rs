@@ -27,7 +27,7 @@ use crate::{
     client_ip::{self, ClientIp},
     emotes,
     error::ApiError,
-    landing, media, members,
+    landing, media, members, push,
     server::App,
     uploads, ws,
 };
@@ -108,12 +108,30 @@ fn table() -> Vec<Route> {
             patch(members::rename).delete(members::leave),
         ),
         // Scrolling back pages quickly, and friends share one NAT.
-        route(Json, routes::MESSAGES, PerWindow(300), get(chat::history)),
+        route(
+            Json,
+            routes::MESSAGES,
+            PerWindow(300),
+            get(chat::history).post(chat::send_rest),
+        ),
+        route(Json, routes::MESSAGE, PerWindow(300), get(chat::get_one)),
         route(
             Json,
             routes::MESSAGE_SEARCH,
             PerWindow(60),
             get(chat::search),
+        ),
+        route(
+            Json,
+            routes::PUSH_SUBSCRIPTION,
+            PerWindow(60),
+            put(push::upsert),
+        ),
+        route(
+            Json,
+            routes::PUSH_SUBSCRIPTION_DEVICE,
+            PerWindow(60),
+            delete(push::delete),
         ),
         route(Json, routes::VOUCH, PerWindow(5), post(members::vouch)),
         route(Json, routes::DECLINE, PerWindow(5), post(members::decline)),

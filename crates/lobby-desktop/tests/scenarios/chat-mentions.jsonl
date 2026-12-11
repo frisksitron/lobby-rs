@@ -24,7 +24,17 @@
 {"type": "look"}
 {"press": "enter"}
 {"on": "b", "wait": {"path": "/lobby/os_toasts", "contains": {"title": "alice mentioned you", "body": "hey @bob look"}}, "timeout_ms": 2000}
-// An ordinary Message gets its own toast and leaves the mention's alone.
+// By default (Mentions & replies), an ordinary Message stays quiet in OS toasts.
+{"on": "a", "type": "quiet message", "into": "composer"}
+{"press": "enter"}
+{"on": "b", "wait": {"path": "/lobby/feed", "contains": {"author": "alice", "text": "quiet message"}}, "timeout_ms": 2000}
+{"expect": {"path": "/lobby/os_toasts", "len": 1}}
+// Switching this Lobby to All Messages in Settings lets ordinary Messages toast beside the mention.
+{"on": "b", "click": "settings-toggle"}
+{"click": "settings-tab-window"}
+{"wait": {"visible": "notif-all"}}
+{"click": "notif-all"}
+{"click": "settings-back"}
 {"on": "a", "type": "just chatting", "into": "composer"}
 {"press": "enter"}
 {"on": "b", "wait": {"path": "/lobby/os_toasts", "contains": {"title": "alice", "body": "just chatting"}}, "timeout_ms": 2000}

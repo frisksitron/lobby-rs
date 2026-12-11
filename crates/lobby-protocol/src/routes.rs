@@ -24,7 +24,10 @@ pub const USERS_ME: &str = api!("/users/me");
 pub const USERS_ME_AVATAR: &str = api!("/users/me/avatar");
 pub const LOBBY_ICON: &str = api!("/lobby/icon");
 pub const MESSAGES: &str = api!("/messages");
+pub const MESSAGE: &str = api!("/messages/{id}");
 pub const MESSAGE_SEARCH: &str = api!("/messages/search");
+pub const PUSH_SUBSCRIPTION: &str = api!("/push/subscription");
+pub const PUSH_SUBSCRIPTION_DEVICE: &str = api!("/push/subscription/{device_id}");
 pub const VOUCH: &str = api!("/access-requests/{id}/vouch");
 pub const DECLINE: &str = api!("/access-requests/{id}/decline");
 pub const REMOVE_MEMBER: &str = api!("/members/{id}/remove");
@@ -61,6 +64,14 @@ pub fn media_preview(id: &BlobId) -> String {
 
 pub fn emote(name: &EmoteName) -> String {
     EMOTE.replace("{name}", name.as_str())
+}
+
+pub fn message(id: MessageId) -> String {
+    with_id(MESSAGE, &id.get().to_string())
+}
+
+pub fn push_subscription(device_id: &str) -> String {
+    PUSH_SUBSCRIPTION_DEVICE.replace("{device_id}", device_id)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

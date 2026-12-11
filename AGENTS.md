@@ -29,8 +29,8 @@ is no separate spec, and the Rust types in `lobby-protocol` are the wire contrac
 
 `cargo xtask check-deps` enforces these.
 
-- gpui appears only in `lobby-desktop`. axum appears only in `lobby-server`. `redb` appears only in
-  `lobby-server` and `lobby-client`; `sqlx` must not appear.
+- gpui appears only in `lobby-desktop`. axum appears only in `lobby-server` and `lobby-push`.
+  `redb` appears only in `lobby-server` and `lobby-client`; `sqlx` must not appear.
 - `lobby-protocol` has no tokio, no reqwest and no IO. The server never depends on reqwest or cpal.
 - rustls-graviola is the only rustls provider: `ring`, `aws-lc-rs` and `aws-lc-sys` must not appear.
 - Exact versions are pinned in the root `Cargo.toml`. Change a pin only on purpose.

@@ -190,7 +190,7 @@ pub fn window_minimized(window: &str) -> String {
     format!("{window} is minimized. Restore it, then share it.")
 }
 
-const VOICE_ENDED_REPLACED: &str = "You signed in on another device.";
+const VOICE_ENDED_REPLACED: &str = "Voice moved to another device.";
 
 pub const CONNECTION_LOST: &str = "Connection lost";
 /// A Lobby switched back to: its feed is the one it showed when it was left.
@@ -669,6 +669,19 @@ pub fn mention_toast_title(author: &str, lobby: Option<&str>) -> String {
     }
 }
 
+/// The title of the toast for a direct reply to this Member's Message.
+pub fn reply_toast_title(author: &str, lobby: Option<&str>) -> String {
+    match lobby {
+        Some(lobby) => format!("{author} replied to you in {lobby}"),
+        None => format!("{author} replied to you"),
+    }
+}
+
+pub const NOTIFICATIONS: &str = "Notifications";
+pub const NOTIFICATIONS_MENTIONS: &str = "Mentions & replies";
+pub const NOTIFICATIONS_ALL: &str = "All Messages";
+pub const NOTIFICATIONS_MUTED: &str = "Muted";
+
 pub fn asks_to_join(name: &str) -> String {
     format!("{name} asks to join")
 }
@@ -748,7 +761,6 @@ pub fn voice_ended(reason: VoiceEndReason) -> &'static str {
         VoiceEndReason::Timeout => VOICE_TIMED_OUT,
         VoiceEndReason::Failed => VOICE_CONNECTION_FAILED,
         VoiceEndReason::ConnectionLost => "The connection was lost. Rejoin when ready.",
-        // The newer device may never have joined Voice: say only what is known.
         VoiceEndReason::Replaced => VOICE_ENDED_REPLACED,
         VoiceEndReason::Kicked => "Your session was ended.",
         VoiceEndReason::Shutdown => "The Lobby is restarting. Rejoin when it is back.",

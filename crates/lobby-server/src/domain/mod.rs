@@ -15,6 +15,7 @@ mod emotes;
 mod error;
 mod files;
 mod members;
+mod push;
 mod sessions;
 
 use std::{panic::AssertUnwindSafe, sync::Arc};
@@ -34,6 +35,7 @@ pub(crate) use self::{
 };
 use crate::{
     blobs::BlobStore, config::Config, db::Db, limits::CodeSends, lobby::Lobby, mail::Mailer,
+    push::Pusher,
 };
 
 /// What a write works with: the database handle and what it notifies after commit.
@@ -44,6 +46,7 @@ pub(crate) struct Writer {
     pub cfg: Arc<Config>,
     pub code_sends: Arc<CodeSends>,
     pub mailer: Mailer,
+    pub pusher: Pusher,
 }
 
 /// Accepted writes in flight, anyone's, past which a write asked for without a session (a Magic

@@ -1,7 +1,7 @@
 //! When a Message or a Decision is worth an operating-system toast, and the words in it. Pure:
 //! the desktop reads its window and Do Not Disturb into a [`Moment`] and posts what this says.
 
-use lobby_protocol::Message;
+use lobby_protocol::{Message, NotificationLevel};
 
 use crate::{copy, message_text::MessageText};
 
@@ -20,18 +20,35 @@ pub struct Moment {
     pub center_open: bool,
     /// The Message names this Member, with `@name` or `@everyone`.
     pub mentioned: bool,
+    /// The Message replies directly to one of this Member's Messages.
+    pub replied_to_me: bool,
+    /// An Ask to Join request rather than a chat Message.
+    pub is_access_request: bool,
+    /// Per-Lobby notification level on this device.
+    pub level: NotificationLevel,
     /// The window is in front but not on the chat: Settings, or a Screen Share filling it.
     pub feed_hidden: bool,
 }
 
 /// A toast is for what the person cannot see: the window is behind others or hidden to the tray.
-/// A mention is also for when the window is in front but the chat is not on it. Do Not Disturb
-/// silences it, and so does an open Center.
+/// A mention or direct reply also interrupts when the window is in front but the chat is hidden.
+/// Under [`NotificationLevel::Mentions`] (the default), only mentions, direct replies and Ask to
+/// Join requests alert; [`NotificationLevel::All`] alerts on every Message;
+/// [`NotificationLevel::Muted`], Do Not Disturb and an open Center silence everything.
 pub fn should_os_toast(m: Moment) -> bool {
-    !m.mine
-        && !m.dnd
-        && !m.center_open
-        && (!m.window_active || m.hidden_to_tray || (m.mentioned && m.feed_hidden))
+    if m.mine || m.dnd || m.center_open || m.level == NotificationLevel::Muted {
+        return false;
+    }
+    let direct = m.mentioned || m.replied_to_me;
+    let eligible = match m.level {
+        NotificationLevel::Mentions => direct || m.is_access_request,
+        NotificationLevel::All => true,
+        NotificationLevel::Muted => false,
+    };
+    if !eligible {
+        return false;
+    }
+    !m.window_active || m.hidden_to_tray || (direct && m.feed_hidden)
 }
 
 /// The Message's plain text on one line, cut to [`BODY_MAX_CHARS`], or what it carries.
@@ -55,26 +72,91 @@ mod tests {
     use super::*;
     use crate::testing::frames;
 
-    const QUIET: Moment = Moment {
+    const QUIET_ALL: Moment = Moment {
         mine: false,
         window_active: false,
         hidden_to_tray: false,
         dnd: false,
         center_open: false,
         mentioned: false,
+        replied_to_me: false,
+        is_access_request: false,
+        level: NotificationLevel::All,
         feed_hidden: false,
+    };
+
+    const QUIET_MENTIONS: Moment = Moment {
+        level: NotificationLevel::Mentions,
+        ..QUIET_ALL
     };
 
     #[test]
     fn the_rule_over_every_input() {
         let cases = [
-            ("behind other windows", QUIET, true),
+            ("all: behind other windows", QUIET_ALL, true),
+            (
+                "mentions (default): plain message behind windows is silent",
+                QUIET_MENTIONS,
+                false,
+            ),
+            (
+                "mentions (default): mentioned behind windows alerts",
+                Moment {
+                    mentioned: true,
+                    ..QUIET_MENTIONS
+                },
+                true,
+            ),
+            (
+                "mentions (default): direct reply behind windows alerts",
+                Moment {
+                    replied_to_me: true,
+                    ..QUIET_MENTIONS
+                },
+                true,
+            ),
+            (
+                "mentions (default): direct reply while on Settings alerts",
+                Moment {
+                    window_active: true,
+                    feed_hidden: true,
+                    replied_to_me: true,
+                    ..QUIET_MENTIONS
+                },
+                true,
+            ),
+            (
+                "mentions (default): ask to join behind windows alerts",
+                Moment {
+                    is_access_request: true,
+                    ..QUIET_MENTIONS
+                },
+                true,
+            ),
+            (
+                "muted: mention behind windows is silent",
+                Moment {
+                    mentioned: true,
+                    level: NotificationLevel::Muted,
+                    ..QUIET_MENTIONS
+                },
+                false,
+            ),
+            (
+                "muted: ask to join behind windows is silent",
+                Moment {
+                    is_access_request: true,
+                    level: NotificationLevel::Muted,
+                    ..QUIET_MENTIONS
+                },
+                false,
+            ),
             (
                 "hidden to the tray, though GPUI says active",
                 Moment {
                     window_active: true,
                     hidden_to_tray: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 true,
             ),
@@ -82,7 +164,7 @@ mod tests {
                 "the window is in front",
                 Moment {
                     window_active: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 false,
             ),
@@ -90,16 +172,26 @@ mod tests {
                 "my own",
                 Moment {
                     mine: true,
-                    ..QUIET
+                    mentioned: true,
+                    ..QUIET_ALL
                 },
                 false,
             ),
-            ("Do Not Disturb", Moment { dnd: true, ..QUIET }, false),
+            (
+                "Do Not Disturb",
+                Moment {
+                    dnd: true,
+                    mentioned: true,
+                    ..QUIET_ALL
+                },
+                false,
+            ),
             (
                 "the Center is open",
                 Moment {
                     center_open: true,
-                    ..QUIET
+                    mentioned: true,
+                    ..QUIET_ALL
                 },
                 false,
             ),
@@ -108,7 +200,7 @@ mod tests {
                 Moment {
                     hidden_to_tray: true,
                     dnd: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 false,
             ),
@@ -117,7 +209,7 @@ mod tests {
                 Moment {
                     window_active: true,
                     mentioned: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 false,
             ),
@@ -126,7 +218,7 @@ mod tests {
                 Moment {
                     window_active: true,
                     feed_hidden: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 false,
             ),
@@ -136,7 +228,7 @@ mod tests {
                     window_active: true,
                     feed_hidden: true,
                     mentioned: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 true,
             ),
@@ -147,7 +239,7 @@ mod tests {
                     feed_hidden: true,
                     mentioned: true,
                     dnd: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 false,
             ),
@@ -158,7 +250,7 @@ mod tests {
                     feed_hidden: true,
                     mentioned: true,
                     center_open: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 false,
             ),
@@ -169,7 +261,7 @@ mod tests {
                     feed_hidden: true,
                     mentioned: true,
                     mine: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 false,
             ),
@@ -177,7 +269,7 @@ mod tests {
                 "mentioned behind other windows",
                 Moment {
                     mentioned: true,
-                    ..QUIET
+                    ..QUIET_ALL
                 },
                 true,
             ),

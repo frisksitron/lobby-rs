@@ -3,16 +3,18 @@
 //! change and the events describing it happen in one critical section, which keeps READY consistent
 //! with what follows.
 
+mod conns;
 mod ink;
 mod kick;
 
 pub use self::{
+    conns::Conn,
     ink::{EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, INK_QUEUE_BATCHES, InkQueue},
     kick::{CloseReason, Kick},
 };
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -20,8 +22,9 @@ use std::{
 use axum::extract::ws::Utf8Bytes;
 use lobby_protocol::{
     AccessRequest, AccessRequestId, AccessRequestOutcome, AccessRequestRemoved, BlobId, Emote,
-    EmoteName, LobbyInfo, Member, MemberRemoved, Presence, Ready, ReadySync, Rid, SequencedEvent,
-    ServerMsg, TypingStart, UnixMs, UserId, Username, VoiceEndReason, VoiceSpeaking,
+    EmoteName, LobbyInfo, LobbyInstanceId, Member, MemberRemoved, Presence, Ready, ReadySync, Rid,
+    SequencedEvent, ServerMsg, TypingStart, UnixMs, UserId, Username, VoiceEndReason,
+    VoiceSpeaking,
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -29,6 +32,7 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
+use self::conns::ConnPool;
 pub use crate::db::messages::SyncRead;
 use crate::{
     config::VoiceConfig,
@@ -65,20 +69,6 @@ pub struct Seed {
     pub cursor: u64,
     /// `ws.send_every`.
     pub send_every: Duration,
-}
-
-pub struct Conn {
-    pub id: ConnId,
-    pub session: SessionId,
-    pub tx: mpsc::Sender<Utf8Bytes>,
-    /// Ephemeral hints (`TYPING_START`): drops oldest when full, never kicks the connection.
-    pub ephemeral: InkQueue,
-    /// Ink only: it drops when full, so it never kicks the connection.
-    pub ink: InkQueue,
-    pub kick: Kick,
-    /// [`Lobby::auth_epoch`] read before the session's auth lookup: a revocation after it
-    /// refuses the registration, which the lookup could not see.
-    pub auth_epoch: u64,
 }
 
 /// A session (sign-out, refresh reuse) or every session of a User (sign out everywhere, removal)
@@ -122,7 +112,7 @@ impl MemberRow {
 struct LobbyState {
     info: LobbyInfo,
     members: BTreeMap<UserId, MemberRow>,
-    conns: HashMap<UserId, Conn>,
+    conns: ConnPool,
     access_requests: BTreeMap<AccessRequestId, AccessRequest>,
     emotes: BTreeMap<String, Emote>,
     revocations: VecDeque<Revocation>,
@@ -181,7 +171,7 @@ impl Lobby {
             inner: Arc::new(Mutex::new(LobbyState {
                 info: seed.info,
                 members,
-                conns: HashMap::new(),
+                conns: ConnPool::default(),
                 access_requests,
                 emotes,
                 revocations: VecDeque::new(),
@@ -207,6 +197,18 @@ impl Lobby {
         self.lock().info.clone()
     }
 
+    /// Snapshot of the Lobby instance id and every active Member's id, username and live presence
+    /// for push dispatch, read in one lock acquisition.
+    pub fn push_context(&self) -> (LobbyInstanceId, Vec<(UserId, Username, Presence)>) {
+        let state = self.lock();
+        let recipients = state
+            .members
+            .values()
+            .map(|m| (m.profile.id.clone(), m.profile.username.clone(), m.presence))
+            .collect();
+        (state.info.instance_id.clone(), recipients)
+    }
+
     pub fn upsert_emote(&self, emote: Emote) {
         let mut state = self.lock();
         state
@@ -221,10 +223,11 @@ impl Lobby {
         state.fan_out(&ServerMsg::EmoteRemoved { name: name.clone() });
     }
 
-    /// Registers `conn` as `user`'s one connection and enqueues its READY, in one critical section.
-    /// Any chat events committed between `sync` and this lock are attached atomically (appended to
-    /// `Delta` or queued immediately after `READY` for `Snapshot`), so no event can fall between
-    /// READY and the live stream.
+    /// Registers `conn` as one of `user`'s active connections and enqueues its READY, in one
+    /// critical section. A newer connection for the same session replaces the older one; distinct
+    /// sessions stay connected together across devices. Any chat events committed between `sync`
+    /// and this lock are attached atomically (appended to `Delta` or queued immediately after
+    /// `READY` for `Snapshot`), so no event can fall between READY and the live stream.
     pub fn register(
         &self,
         user: &UserId,
@@ -242,15 +245,37 @@ impl Lobby {
         if state.cursor > sync.cursor && sync.cursor < state.recent_floor {
             return Err(RegisterError::SyncStale);
         }
-        if let Some(old) = state.conns.get(user).map(|c| c.id) {
-            info!(%user, old = old.0, new = conn.id.0, "connection replaced");
+        if let Some((old_id, same_session)) = state.conns.eviction_target(user, conn.session) {
+            if same_session {
+                info!(
+                    %user,
+                    old = old_id.0,
+                    new = conn.id.0,
+                    session = conn.session.0,
+                    "connection replaced"
+                );
+            } else {
+                info!(
+                    %user,
+                    old = old_id.0,
+                    new = conn.id.0,
+                    "oldest connection evicted at per-member cap"
+                );
+            }
             // The old connection's Voice ends first, so its VOICE_ENDED goes out before 4009.
-            state.conn_gone(user, old, VoiceEndReason::Replaced, Instant::now());
-            if let Some(old) = state.conns.remove(user) {
-                old.kick.kick(CloseReason::Replaced);
+            state.conn_gone(user, old_id, VoiceEndReason::Replaced, Instant::now());
+            if let Some(old) = state.conns.remove(user, old_id) {
+                old.conn.kick.kick(CloseReason::Replaced);
             }
         }
-        let _ = state.set_presence(user, presence);
+        // Re-check after fan-out in case a slow/closed sibling conn of `user` was evicted during
+        // broadcast and recomputed `row.presence` without the incoming connection.
+        loop {
+            let next_presence = state.conns.effective_presence_with(user, presence);
+            if !state.set_presence(user, next_presence) {
+                break;
+            }
+        }
         let mut trailing = Vec::new();
         if state.cursor > sync.cursor {
             for ev in &state.recent_events {
@@ -286,29 +311,33 @@ impl Lobby {
         }
         if !delivered {
             conn.kick.kick(CloseReason::SlowConsumer);
-            let _ = state.set_presence(user, Presence::Offline);
+            let _ = state.recompute_presence(user);
             return Ok(());
         }
-        state.conns.insert(user.clone(), conn);
+        state.conns.insert(user.clone(), conn, presence);
         Ok(())
     }
 
-    /// A no-op unless `conn` is still `user`'s active connection: a replaced connection's cleanup
-    /// never takes the newer one offline.
+    /// A no-op unless `conn` is still registered for `user`: a replaced connection's cleanup
+    /// never takes another device offline.
     pub fn unregister(&self, user: &UserId, conn: ConnId) {
         let mut state = self.lock();
-        if state.conn(user, conn).is_some() {
-            state.drop_conn(user, VoiceEndReason::ConnectionLost);
+        if state.conns.get(user, conn).is_some() {
+            state.drop_conn(user, conn, VoiceEndReason::ConnectionLost);
         }
     }
 
-    /// `true` if presence changed, which is the only case that broadcasts.
+    /// `true` if the Member's effective presence changed, which is the only case that broadcasts.
     pub fn set_presence(&self, user: &UserId, conn: ConnId, presence: Presence) -> bool {
         let mut state = self.lock();
-        if !presence.is_settable() || state.conn(user, conn).is_none() {
+        if !presence.is_settable() {
             return false;
         }
-        state.set_presence(user, presence)
+        let Some(live) = state.conns.get_mut(user, conn) else {
+            return false;
+        };
+        live.presence = presence;
+        state.recompute_presence(user)
     }
 
     /// Read this before an auth lookup and hand it to [`Lobby::register`] or
@@ -330,8 +359,8 @@ impl Lobby {
         if state.revoked_since(auth_epoch, session, user) {
             return false;
         }
-        if let Some(c) = state.conns.get_mut(user).filter(|c| c.id == conn) {
-            c.session = session;
+        if let Some(c) = state.conns.get_mut(user, conn) {
+            c.conn.session = session;
         }
         true
     }
@@ -364,14 +393,18 @@ impl Lobby {
     pub fn member_removed(&self, user: &UserId) -> bool {
         let mut state = self.lock();
         state.revoke_and_end_voice(Revoked::User(user.clone()));
-        let conn = state.conns.remove(user);
+        let conns = state.conns.remove_user(user);
         if state.members.remove(user).is_some() {
             info!(%user, "member removed");
             state.fan_out(&ServerMsg::MemberRemoved(MemberRemoved {
                 user_id: user.clone(),
             }));
         }
-        conn.map(|c| c.kick.kick(CloseReason::Removed)).is_some()
+        let had_conns = !conns.is_empty();
+        for c in conns {
+            c.conn.kick.kick(CloseReason::Removed);
+        }
+        had_conns
     }
 
     /// `LOBBY_UPDATE` to everyone. Called while the committing writer is held, so commit order is
@@ -465,7 +498,7 @@ impl Lobby {
     ) {
         let moved_closer = {
             let mut state = self.lock();
-            if state.conn(user, conn).is_none() {
+            if state.conns.get(user, conn).is_none() {
                 debug!(%user, conn = conn.0, "voice command from a connection that is gone");
                 return;
             }
@@ -547,12 +580,11 @@ impl Lobby {
             .encode(),
         );
         let state = self.lock();
-        if state.conn(user, conn).is_none() {
+        if state.conns.get(user, conn).is_none() {
             return;
         }
         let now = Instant::now();
-        for (other, c) in state.conns.iter().filter(|(u, _)| *u != user) {
-            let _ = other;
+        for (_, c) in state.conns.iter().filter(|(u, _)| *u != user) {
             c.ephemeral.push(frame.clone(), now);
         }
     }
@@ -658,14 +690,15 @@ impl LobbyState {
         };
         for (user, conn) in self.revoke_and_end_voice(what) {
             info!(%user, conn = conn.0, ?why, "{kind} kicked");
-            if let Some(c) = self.conns.get(&user) {
+            if let Some(c) = self.conns.get(&user, conn) {
                 c.kick.kick(why);
             }
         }
     }
 
-    fn conn(&self, user: &UserId, conn: ConnId) -> Option<&Conn> {
-        self.conns.get(user).filter(|c| c.id == conn)
+    fn recompute_presence(&mut self, user: &UserId) -> bool {
+        let next = self.conns.effective_presence(user);
+        self.set_presence(user, next)
     }
 
     fn member_joined(&mut self, profile: Profile) {
@@ -723,17 +756,18 @@ impl LobbyState {
         self.voice_step(gone, now);
     }
 
-    fn drop_conn(&mut self, user: &UserId, reason: VoiceEndReason) {
-        let Some(conn) = self.conns.remove(user) else {
+    fn drop_conn(&mut self, user: &UserId, conn: ConnId, reason: VoiceEndReason) {
+        let Some(live) = self.conns.remove(user, conn) else {
             return;
         };
-        self.conn_gone(user, conn.id, reason, Instant::now());
+        self.conn_gone(user, live.conn.id, reason, Instant::now());
         if self.draining {
+            let next = self.conns.effective_presence(user);
             if let Some(row) = self.members.get_mut(user) {
-                row.presence = Presence::Offline;
+                row.presence = next;
             }
         } else {
-            let _ = self.set_presence(user, Presence::Offline);
+            let _ = self.recompute_presence(user);
         }
     }
 
@@ -775,7 +809,7 @@ impl LobbyState {
                     let frame = Utf8Bytes::from(ServerMsg::Ink(relay).encode());
                     let now = Instant::now();
                     for (user, conn) in to {
-                        if let Some(c) = self.conn(&user, conn) {
+                        if let Some(c) = self.conns.get(&user, conn) {
                             c.ink.push(frame.clone(), now);
                         }
                     }
@@ -807,24 +841,27 @@ impl LobbyState {
                     Err(mpsc::error::TrySendError::Full(_)) => {
                         warn!(%user, conn = conn.id.0, "slow consumer");
                         conn.kick.kick(CloseReason::SlowConsumer);
-                        gone.push(user.clone());
+                        gone.push((user.clone(), conn.id));
                     }
-                    Err(mpsc::error::TrySendError::Closed(_)) => gone.push(user.clone()),
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        gone.push((user.clone(), conn.id));
+                    }
                 }
             }
             if gone.is_empty() {
                 continue;
             }
             let now = Instant::now();
-            for user in gone {
-                let Some(conn) = self.conns.remove(&user) else {
+            for (user, conn_id) in gone {
+                let Some(live) = self.conns.remove(&user, conn_id) else {
                     continue;
                 };
-                self.conn_gone(&user, conn.id, VoiceEndReason::ConnectionLost, now);
+                self.conn_gone(&user, live.conn.id, VoiceEndReason::ConnectionLost, now);
+                let next = self.conns.effective_presence(&user);
                 if let Some(row) = self.members.get_mut(&user)
-                    && row.presence != Presence::Offline
+                    && row.presence != next
                 {
-                    row.presence = Presence::Offline;
+                    row.presence = next;
                     if !self.draining {
                         let member = row.profile.member(row.presence, self.voice.view(&user));
                         let f = Utf8Bytes::from(ServerMsg::MemberUpsert { member }.encode());
@@ -836,12 +873,12 @@ impl LobbyState {
     }
 
     fn send_to(&mut self, user: &UserId, conn: ConnId, frame: Utf8Bytes) {
-        let Some(c) = self.conn(user, conn) else {
+        let Some(c) = self.conns.get(user, conn) else {
             return;
         };
         if c.tx.try_send(frame).is_err() {
             c.kick.kick(CloseReason::SlowConsumer);
-            self.drop_conn(user, VoiceEndReason::ConnectionLost);
+            self.drop_conn(user, conn, VoiceEndReason::ConnectionLost);
         }
     }
 }

@@ -133,6 +133,9 @@ pub enum VoicePhase {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VoiceUi {
     pub phase: VoicePhase,
+    /// `VOICE_LEAVE` is in flight from this device: hide our row from Voice before the roster
+    /// catches up, without hiding a session active on another device while `Idle`.
+    pub leaving: bool,
     pub muted: bool,
     /// Deafened plays nothing and implies muted.
     pub deafened: bool,

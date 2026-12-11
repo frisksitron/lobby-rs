@@ -11,9 +11,9 @@ use std::{error::Error as _, future::Future, io, pin::Pin, sync::Arc, time::Dura
 use lobby_protocol::{
     AccessRequestId, AccessToken, Attachment, Emote, EmoteAdd, EmoteName, ErrorCode, ErrorDetail,
     ErrorEnvelope, JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, LobbyInfo,
-    MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, MessageId, MessagePage, OwnerTransfer,
-    PROTOCOL_VERSION, RefreshRequest, SessionTokens, SignOutRequest, UnixMs, User, UserId,
-    Username, UsernameChange, VerifyOutcome,
+    MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Message, MessageId, MessagePage,
+    OwnerTransfer, PROTOCOL_VERSION, PushSubscriptionRequest, RefreshRequest, RestMessageSend,
+    SessionTokens, SignOutRequest, UnixMs, User, UserId, Username, UsernameChange, VerifyOutcome,
     routes::{self, HistoryQuery, SearchQuery, UploadQuery},
 };
 use reqwest::{
@@ -291,16 +291,11 @@ pub(crate) async fn checked_lobby_info(
     check_protocol(info)
 }
 
-enum Slot {
-    Unloaded,
-    Loaded(Option<SessionTokens>),
-}
-
 pub(crate) struct ApiClient {
     http: reqwest::Client,
     origin: LobbyOrigin,
     keychain: Keychain,
-    tokens: Mutex<Slot>,
+    tokens: Mutex<Option<SessionTokens>>,
 }
 
 impl ApiClient {
@@ -309,23 +304,15 @@ impl ApiClient {
             http,
             origin,
             keychain,
-            tokens: Mutex::new(Slot::Unloaded),
+            tokens: Mutex::new(None),
         }
     }
 
-    /// With the tokens the caller just read from the store, so the first call does not read them
-    /// again.
-    pub fn with_tokens(
-        http: reqwest::Client,
-        origin: LobbyOrigin,
-        keychain: Keychain,
-        tokens: SessionTokens,
-    ) -> Self {
-        Self {
-            http,
-            origin,
-            keychain,
-            tokens: Mutex::new(Slot::Loaded(Some(tokens))),
+    /// Seeds cached tokens when empty (e.g. after `stored_session` read the store).
+    pub async fn seed_tokens(&self, tokens: SessionTokens) {
+        let mut slot = self.tokens.lock().await;
+        if slot.is_none() {
+            *slot = Some(tokens);
         }
     }
 
@@ -335,20 +322,16 @@ impl ApiClient {
 
     async fn current<'a>(
         &self,
-        slot: &'a mut Slot,
+        slot: &'a mut Option<SessionTokens>,
     ) -> Result<&'a mut Option<SessionTokens>, ApiError> {
-        if let Slot::Unloaded = slot {
-            let stored = self
+        if slot.is_none() {
+            *slot = self
                 .keychain
                 .load(&self.origin)
                 .await
                 .map_err(|e| ApiError::keychain(&e))?;
-            *slot = Slot::Loaded(stored);
         }
-        match slot {
-            Slot::Loaded(tokens) => Ok(tokens),
-            Slot::Unloaded => unreachable!("loaded above"),
-        }
+        Ok(slot)
     }
 
     pub async fn access_token(&self) -> Result<(AccessToken, UnixMs), ApiError> {
@@ -387,7 +370,7 @@ impl ApiClient {
 
     pub async fn clear(&self) {
         let mut slot = self.tokens.lock().await;
-        *slot = Slot::Loaded(None);
+        *slot = None;
         if let Err(e) = self.keychain.clear(&self.origin).await {
             warn!(error = %e, "could not clear stored tokens");
         }
@@ -575,6 +558,33 @@ impl ApiClient {
             author: None,
         };
         self.get_json(routes::MESSAGE_SEARCH, &query).await
+    }
+
+    pub async fn get_message(&self, id: MessageId) -> Result<Message, ApiError> {
+        let url = self.origin.http_url(&routes::message(id));
+        self.authed(|token| json(self.http.get(&url).bearer_auth(token.expose())))
+            .await
+    }
+
+    pub async fn send_message_rest(&self, body: &RestMessageSend) -> Result<Message, ApiError> {
+        let url = self.origin.http_url(routes::MESSAGES);
+        self.authed(|token| json(self.http.post(&url).bearer_auth(token.expose()).json(body)))
+            .await
+    }
+
+    pub async fn put_push_subscription(
+        &self,
+        body: &PushSubscriptionRequest,
+    ) -> Result<(), ApiError> {
+        let url = self.origin.http_url(routes::PUSH_SUBSCRIPTION);
+        self.authed(|token| empty(self.http.put(&url).bearer_auth(token.expose()).json(body)))
+            .await
+    }
+
+    pub async fn delete_push_subscription(&self, device_id: &str) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&routes::push_subscription(device_id));
+        self.authed(|token| empty(self.http.delete(&url).bearer_auth(token.expose())))
+            .await
     }
 
     /// The raw bytes as the body, streamed in [`UPLOAD_CHUNK`]s with `progress` told the

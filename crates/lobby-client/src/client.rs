@@ -1,9 +1,13 @@
 //! The `Client` facade: owns a runtime handle, one `reqwest::Client` and the keychain, and every
 //! method spawns on that handle.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 
-use lobby_protocol::LobbyInfo;
+use lobby_protocol::{LobbyInfo, Message, MessageId, PushSubscriptionRequest, RestMessageSend};
 use tokio::{runtime::Handle, sync::mpsc};
 use tracing::{Instrument as _, info_span};
 
@@ -70,6 +74,9 @@ pub struct Client {
     rt: Handle,
     http: reqwest::Client,
     keychain: Keychain,
+    /// Shared per-origin `ApiClient` instances so concurrent REST calls and the live Session
+    /// serialize token refreshes through one mutex instead of racing single-use refresh tokens.
+    apis: Arc<Mutex<HashMap<LobbyOrigin, Weak<ApiClient>>>>,
     store: ClientStore,
     policy: HttpPolicy,
     reconnect: ReconnectPolicy,
@@ -102,6 +109,7 @@ impl Client {
             rt,
             http,
             keychain: Keychain::new(store),
+            apis: Arc::new(Mutex::new(HashMap::new())),
             store: ClientStore::in_memory(),
             policy,
             reconnect: ReconnectPolicy::default(),
@@ -176,6 +184,47 @@ impl Client {
         )
     }
 
+    pub fn put_push_subscription(
+        &self,
+        origin: &LobbyOrigin,
+        body: PushSubscriptionRequest,
+    ) -> ClientTask<Result<(), crate::ApiError>> {
+        let api = self.api(origin);
+        ClientTask::spawn(
+            &self.rt,
+            async move { api.put_push_subscription(&body).await },
+        )
+    }
+
+    pub fn delete_push_subscription(
+        &self,
+        origin: &LobbyOrigin,
+        device_id: String,
+    ) -> ClientTask<Result<(), crate::ApiError>> {
+        let api = self.api(origin);
+        ClientTask::spawn(&self.rt, async move {
+            api.delete_push_subscription(&device_id).await
+        })
+    }
+
+    pub fn fetch_message(
+        &self,
+        origin: &LobbyOrigin,
+        id: MessageId,
+    ) -> ClientTask<Result<Message, crate::ApiError>> {
+        let api = self.api(origin);
+        ClientTask::spawn(&self.rt, async move { api.get_message(id).await })
+    }
+
+    pub fn send_message_rest(
+        &self,
+        origin: &LobbyOrigin,
+        body: RestMessageSend,
+    ) -> ClientTask<Result<Message, crate::ApiError>> {
+        let api = self.api(origin);
+        ClientTask::spawn(&self.rt, async move { api.send_message_rest(&body).await })
+    }
+
     /// Looks for what Screen Share needs off the caller's thread: [`crate::share_blocked`] says
     /// what it found from when it ends.
     pub fn probe_share(&self) -> ClientTask<Option<crate::MediaError>> {
@@ -199,11 +248,15 @@ impl Client {
         origin: &LobbyOrigin,
     ) -> ClientTask<Result<Option<StoredSession>, TokenStoreError>> {
         let loaded = self.keychain.load(origin);
-        let (http, origin, keychain) = (self.http.clone(), origin.clone(), self.keychain.clone());
+        let client = self.clone();
+        let origin = origin.clone();
         ClientTask::spawn(&self.rt, async move {
-            Ok(loaded.await?.map(|tokens| StoredSession {
-                api: Arc::new(ApiClient::with_tokens(http, origin, keychain, tokens)),
-            }))
+            let Some(tokens) = loaded.await? else {
+                return Ok(None);
+            };
+            let api = client.api(&origin);
+            api.seed_tokens(tokens).await;
+            Ok(Some(StoredSession { api }))
         })
     }
 
@@ -322,10 +375,17 @@ impl Client {
     }
 
     fn api(&self, origin: &LobbyOrigin) -> Arc<ApiClient> {
-        Arc::new(ApiClient::new(
+        let mut guard = self.apis.lock().expect("api map poisoned");
+        if let Some(existing) = guard.get(origin).and_then(Weak::upgrade) {
+            return existing;
+        }
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        let api = Arc::new(ApiClient::new(
             self.http.clone(),
             origin.clone(),
             self.keychain.clone(),
-        ))
+        ));
+        guard.insert(origin.clone(), Arc::downgrade(&api));
+        api
     }
 }

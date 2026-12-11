@@ -83,9 +83,10 @@ fn tile_of(state: &LobbyState, id: &UserId, is_me: bool, can_watch: bool) -> Til
     }
 }
 
-/// The signed-in Member's own Voice state follows this client's Voice session, not the roster, so
-/// once it ends their row shows that before the Lobby's word arrives. In a call, who speaks is
-/// this client's own word, timed to what it plays.
+/// The signed-in Member's own Voice state follows this client's Voice session while joining or
+/// leaving, so transitions show before the Lobby's word arrives, while still showing the Member
+/// in Voice when another device holds the call. In a call, who speaks is this client's own word,
+/// timed to what it plays.
 pub fn shown_voice(state: &LobbyState, m: &lobby_protocol::Member) -> Option<VoiceState> {
     let is_me = state.me.as_ref() == Some(&m.id);
     let joining = || VoiceState {
@@ -96,7 +97,7 @@ pub fn shown_voice(state: &LobbyState, m: &lobby_protocol::Member) -> Option<Voi
         screen_share: None,
     };
     match state.voice.phase {
-        VoicePhase::Idle if is_me => None,
+        VoicePhase::Idle if is_me && state.voice.leaving => None,
         VoicePhase::Joining if is_me => Some(joining()),
         VoicePhase::InVoice { .. } => m
             .voice
@@ -185,10 +186,21 @@ mod tests {
                 },
             );
         }
+        // While Idle without a local leave in flight, a roster Voice state means another device
+        // holds Voice: show the Member in Voice so this device sees who is in Voice.
+        let groups = member_groups(&state);
+        assert!(groups.online.is_empty());
+        assert_eq!(
+            groups.in_voice.iter().map(|m| &m.id).collect::<Vec<_>>(),
+            [&me, &peer]
+        );
+        // Once this device leaves locally, hide its row before the roster catches up.
+        state.voice.leaving = true;
         let groups = member_groups(&state);
         assert_eq!(groups.online[0].id, me);
         assert_eq!(groups.online[0].voice, None);
         assert_eq!(groups.in_voice[0].id, peer);
+        state.voice.leaving = false;
         state.members.get_mut(&me).unwrap().voice = None;
         state.voice.phase = VoicePhase::Joining;
         let groups = member_groups(&state);

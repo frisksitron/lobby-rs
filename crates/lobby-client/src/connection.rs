@@ -142,11 +142,41 @@ pub(crate) struct Signals {
     pub(crate) retry: Notify,
     pub(crate) probe: Notify,
     pub(crate) presence: WantedPresence,
+    /// The presence sent in the active socket's IDENTIFY (`None` while disconnected).
+    pub(crate) identified_presence: ReportedPresence,
     /// The Session's current chat sync cursor, sent on every first IDENTIFY so READY carries only
     /// what follows.
     pub(crate) sync: std::sync::Mutex<Option<SyncCursor>>,
     /// Ink waits here, not among the commands.
     pub(crate) ink: InkLane,
+}
+
+/// The presence reported on the active socket's IDENTIFY (`None` while disconnected).
+#[derive(Default)]
+pub(crate) struct ReportedPresence(AtomicU8);
+
+impl ReportedPresence {
+    pub(crate) fn set(&self, presence: Presence) {
+        let v = match presence {
+            Presence::Idle => 2,
+            Presence::Dnd => 3,
+            Presence::Online | Presence::Offline => 1,
+        };
+        self.0.store(v, Ordering::SeqCst);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+
+    pub(crate) fn get(&self) -> Option<Presence> {
+        match self.0.load(Ordering::SeqCst) {
+            1 => Some(Presence::Online),
+            2 => Some(Presence::Idle),
+            3 => Some(Presence::Dnd),
+            _ => None,
+        }
+    }
 }
 
 /// What the Session wants others to see, read by every first IDENTIFY so a reconnect never
@@ -298,6 +328,10 @@ impl Connection {
         self.signals.presence.set(presence);
     }
 
+    pub(crate) fn identified_presence(&self) -> Option<Presence> {
+        self.signals.identified_presence.get()
+    }
+
     pub(crate) fn set_sync(&self, sync: Option<SyncCursor>) {
         *self.signals.sync.lock().expect("sync cursor") = sync;
     }
@@ -370,6 +404,7 @@ impl Actor {
                 return;
             };
             self.socket.store(NO_SOCKET, Ordering::SeqCst);
+            self.signals.identified_presence.clear();
             // Commands queued for a socket that is gone are dropped; the Session fails them. One
             // that slips in after this drain carries the old number and `session` drops it.
             while self.cmds.try_recv().is_ok() {}
@@ -591,9 +626,11 @@ impl Actor {
             }
         };
         // From here the socket exists, so a cancel still closes it with 1000.
+        let presence = self.signals.presence.get();
+        self.signals.identified_presence.set(presence);
         let identify = Identify {
             token: token.clone(),
-            presence: self.signals.presence.get(),
+            presence,
             sync: self.signals.sync.lock().expect("sync cursor").clone(),
         };
         let greeted = tokio::select! {

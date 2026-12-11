@@ -262,6 +262,7 @@ pub fn delete_one(tx: &WriteTransaction, session: SessionId) -> Result<(), DbErr
         let mut by_user = tx.open_table(SESSIONS_BY_USER)?;
         by_user.remove((row.user_id.as_str(), session.0))?;
     }
+    let _ = super::push::delete_for_session(tx, session)?;
     Ok(())
 }
 

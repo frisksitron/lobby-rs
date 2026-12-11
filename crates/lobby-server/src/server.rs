@@ -23,6 +23,7 @@ use crate::{
     linger::{LingerListener, Peer},
     lobby::{Lobby, Seed},
     mail::{MailError, Mailer},
+    push::{Pusher, StaleSubscription},
     router::router,
     sfu::{self, SfuHandle, SfuThread},
     tiers::{ConnTier, Tiers},
@@ -50,6 +51,7 @@ pub struct App {
     pub(crate) sfu: SfuHandle,
     pub(crate) preauth: PreAuthBudget,
     pub(crate) limits: Arc<RouteLimits>,
+    pub(crate) pusher: Pusher,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +118,13 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
     .await
     .map_err(StartError::Sfu)?;
     mailer.check_reachable(&cfg.smtp);
+    let allow_loopback_push = (cfg!(debug_assertions) || cfg!(feature = "test-support"))
+        && cfg.http.bind.ip().is_loopback();
+    let (pusher, mut stale_push_rx) = Pusher::new(
+        tiers.services.tracker.clone(),
+        tiers.services.token.clone(),
+        allow_loopback_push,
+    );
     let code_sends = Arc::new(CodeSends::new(cfg.auth.magic_code_sends));
     // After the last step that can fail, so a failed start leaves no writer task behind.
     let domain = Domain::start(
@@ -126,9 +135,31 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
             cfg: cfg.clone(),
             code_sends: code_sends.clone(),
             mailer,
+            pusher: pusher.clone(),
         },
         &tiers.writes,
     );
+    let stale_domain = domain.clone();
+    let stale_stop = tiers.services.token.clone();
+    tiers.services.tracker.spawn(async move {
+        loop {
+            tokio::select! {
+                () = stale_stop.cancelled() => break,
+                next = stale_push_rx.recv() => match next {
+                    Some(StaleSubscription {
+                        user_id,
+                        device_id,
+                        token,
+                    }) => {
+                        let _ = stale_domain
+                            .delete_stale_push_subscription(user_id, device_id, token)
+                            .await;
+                    }
+                    None => break,
+                }
+            }
+        }
+    });
     let limits = Arc::new(RouteLimits::new(cfg.http.rate_limits));
     let jobs = jobs::Jobs {
         lobby: lobby.clone(),
@@ -159,6 +190,7 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
             cfg.ws.max_unidentified_global,
         ),
         limits,
+        pusher,
     };
     let make_service = router(app.clone()).into_make_service_with_connect_info::<Peer>();
     let http = tiers.http.tracker.spawn(
@@ -273,6 +305,15 @@ impl RunningServer {
 
     pub fn sfu_tcp_addr(&self) -> SocketAddr {
         self.sfu.tcp_addr()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn push_subscription_count(&self) -> usize {
+        self.app
+            .db
+            .read_async(db::push::count)
+            .await
+            .expect("read push_subscriptions")
     }
 
     /// Cancelled when a service failed or panicked (crash-only): `main` shuts down and exits 70.

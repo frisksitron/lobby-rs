@@ -4,7 +4,7 @@ use lobby_protocol::{UnixMs, User, UserId, Username};
 use tracing::info;
 
 use super::{Authenticated, Domain, WriteError};
-use crate::db::{DbError, sessions, users};
+use crate::db::{DbError, push, sessions, users};
 
 impl Domain {
     pub async fn rename(&self, me: UserId, username: Username) -> Result<User, WriteError> {
@@ -35,6 +35,7 @@ impl Domain {
             let tx = w.db.write()?;
             if everywhere {
                 let gone = sessions::delete_all(&tx, &me.user)?;
+                let _ = push::delete_for_user(&tx, &me.user)?;
                 tx.commit().map_err(DbError::from)?;
                 w.lobby.kick_user(&me.user);
                 info!(user = %me.user, sessions = gone, "signed out everywhere");

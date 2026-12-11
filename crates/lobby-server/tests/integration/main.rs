@@ -6,6 +6,7 @@ mod auth;
 mod common;
 mod mail;
 mod owner;
+mod push;
 mod realtime;
 mod server;
 mod uploads;

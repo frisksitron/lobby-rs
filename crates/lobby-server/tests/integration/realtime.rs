@@ -61,19 +61,48 @@ async fn ready_presence_and_offline_on_close() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_newer_connection_replaces_the_older_with_4009_and_no_presence_change() {
+async fn same_session_replaces_with_4009_while_distinct_sessions_stay_connected() {
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
     let (mut watcher, _) = identify(&env.ws_url(), &access(&sign_in(&env, "bob").await)).await;
-    let (mut first, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
+    let session_a = sign_in(&env, "alice").await;
+    let (mut first, _) = identify(&env.ws_url(), &access(&session_a)).await;
     assert_eq!(
         next_of(&mut watcher, "MEMBER_UPSERT").await["member"]["presence"],
         "online"
     );
-    let (_second, ready) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
+
+    // Reconnecting with the same session token replaces the older socket with 4009.
+    let (mut device_a, ready) = identify(&env.ws_url(), &access(&session_a)).await;
     assert_eq!(member_names(&ready)[0], ("alice".into(), "online".into()));
     assert_eq!(expect_close(&mut first).await, 4009);
-    expect_quiet(&mut watcher, Duration::from_millis(300)).await;
+    expect_quiet(&mut watcher, Duration::from_millis(200)).await;
     assert_eq!(env.server.counts().online, 2);
+
+    // Signing in on a second device (distinct session) keeps both devices connected and in sync.
+    let session_b = sign_in(&env, "alice").await;
+    let (mut device_b, ready_b) = identify(&env.ws_url(), &access(&session_b)).await;
+    assert_eq!(member_names(&ready_b)[0], ("alice".into(), "online".into()));
+    assert_eq!(env.server.counts().connections, 3);
+    assert_eq!(env.server.counts().online, 2);
+
+    // A chat message sent from device A reaches device B and other Members live.
+    let sent = send_and_confirm(&mut device_a, "from desktop").await;
+    let echoed = next_chat_event(&mut device_b, "created").await;
+    assert_eq!(echoed["event"]["message"]["id"], sent["id"]);
+    assert_eq!(echoed["event"]["message"]["content"], "from desktop");
+    let seen_by_bob = next_chat_event(&mut watcher, "created").await;
+    assert_eq!(seen_by_bob["event"]["message"]["id"], sent["id"]);
+
+    // Closing device A keeps Alice online while device B is still connected.
+    futures_util::SinkExt::close(&mut device_a).await.unwrap();
+    expect_quiet(&mut watcher, Duration::from_millis(200)).await;
+    assert_eq!(env.server.counts().online, 2);
+
+    // Closing the last device takes Alice offline.
+    futures_util::SinkExt::close(&mut device_b).await.unwrap();
+    let down = next_of(&mut watcher, "MEMBER_UPSERT").await;
+    assert_eq!(down["member"]["username"], "alice");
+    assert_eq!(down["member"]["presence"], "offline");
     assert!(env.shutdown().await.is_clean());
 }
 

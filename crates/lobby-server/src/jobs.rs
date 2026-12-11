@@ -225,6 +225,8 @@ mod tests {
             CancellationToken::new(),
         )
         .unwrap();
+        let (pusher, _stale_rx) =
+            crate::push::Pusher::new(TaskTracker::new(), CancellationToken::new(), true);
         let code_sends = Arc::new(CodeSends::new(cfg.auth.magic_code_sends));
         let writer = crate::domain::Writer {
             db: db.clone(),
@@ -233,6 +235,7 @@ mod tests {
             cfg: Arc::new(cfg),
             code_sends: code_sends.clone(),
             mailer,
+            pusher,
         };
         let domain = Domain::start(writer, stop);
         Jobs {

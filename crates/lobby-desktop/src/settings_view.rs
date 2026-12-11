@@ -22,6 +22,7 @@ use lobby_client::{
     Paths, UI_SCALE_MAX, UI_SCALE_MIN, copy,
     update::{Check, UpdateStatus},
 };
+use lobby_protocol::NotificationLevel;
 
 use crate::scale::{design_viewport, device_in, u};
 use crate::{
@@ -488,7 +489,8 @@ impl SettingsView {
         Some(section("Keys", group("Global Voice hotkeys", rows, cx), cx).into_any_element())
     }
 
-    /// Size, and Close to tray where the window has a tray to keep running in.
+    /// Size, Close to tray where the window has a tray to keep running in, and per-Lobby
+    /// notification level on this computer.
     fn window_section(&self, cx: &Context<Self>) -> impl IntoElement {
         let settings = self.lobbies.read(cx).settings();
         let (ui_scale, close_to_tray) = (settings.ui_scale, settings.close_to_tray);
@@ -510,6 +512,60 @@ impl SettingsView {
                 cx,
             )
         });
+        let notifications_row = self
+            .session
+            .as_ref()
+            .and_then(|s| s.read(cx).origin().cloned())
+            .map(|origin| {
+                let current = self.lobbies.read(cx).notification_level(&origin);
+                let live_name = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.read(cx).state())
+                    .and_then(|s| s.lobby.as_ref())
+                    .map(|l| l.name.clone());
+                let lobby_name = self
+                    .lobbies
+                    .read(cx)
+                    .display_name(&origin, live_name.as_deref());
+                let choices = [
+                    (
+                        "notif-mentions",
+                        copy::NOTIFICATIONS_MENTIONS,
+                        NotificationLevel::Mentions,
+                    ),
+                    ("notif-all", copy::NOTIFICATIONS_ALL, NotificationLevel::All),
+                    (
+                        "notif-muted",
+                        copy::NOTIFICATIONS_MUTED,
+                        NotificationLevel::Muted,
+                    ),
+                ];
+                let buttons = div().flex().flex_wrap().items_center().gap(u(6.)).children(
+                    choices.into_iter().map(|(id, label, level)| {
+                        let lobbies = self.lobbies.clone();
+                        let origin = origin.clone();
+                        let selected = current == level;
+                        ui::Button::new(id)
+                            .debug_selector(move || id.into())
+                            .variant(ui::Variant::Other)
+                            .size(ui::Size::Page)
+                            .selected(selected)
+                            .toggled(selected)
+                            .label(label)
+                            .on_click(move |_, _, cx| {
+                                lobbies.update(cx, |l, cx| {
+                                    l.set_notification_level(&origin, level, cx);
+                                });
+                            })
+                    }),
+                );
+                row(
+                    format!("{} ({lobby_name})", copy::NOTIFICATIONS),
+                    buttons,
+                    cx,
+                )
+            });
         section(
             "Window",
             div()
@@ -517,7 +573,8 @@ impl SettingsView {
                 .flex_col()
                 .gap(u(ROW_GAP))
                 .child(row("Size", size_stepper(ui_scale), cx))
-                .children(tray_row),
+                .children(tray_row)
+                .children(notifications_row),
             cx,
         )
     }

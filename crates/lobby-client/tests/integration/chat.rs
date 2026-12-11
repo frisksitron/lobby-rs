@@ -188,16 +188,78 @@ async fn a_restart_with_stored_tokens_skips_sign_in_and_shows_missed_messages() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn signing_in_elsewhere_replaces_the_session_and_reconnect_takes_it_back() {
-    let server = TestServer::start_with_members(&["alice"], |_| {}).await;
+async fn multiple_devices_stay_connected_sync_chat_and_sign_out_independently() {
+    let server = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
     let origin = origin(&server);
-    let (store_a, store_b) = (MemoryTokenStore::new(), MemoryTokenStore::new());
+    let (store_a, store_b, store_bob) = (
+        MemoryTokenStore::new(),
+        MemoryTokenStore::new(),
+        MemoryTokenStore::new(),
+    );
     let mut first = Member::sign_in(&test_client(&store_a), &origin, "alice", &server.mail)
         .await
         .unwrap();
     let mut second = Member::sign_in(&test_client(&store_b), &origin, "alice", &server.mail)
         .await
         .unwrap();
+    let mut bob = Member::sign_in(&test_client(&store_bob), &origin, "bob", &server.mail)
+        .await
+        .unwrap();
+
+    // Both devices stay connected and see each other's messages live.
+    let from_first = first.send("hello from desktop").await;
+    second
+        .wait_until("second device sees first's message", |s| {
+            s.chat.contains_key(&from_first.id)
+        })
+        .await;
+    let from_second = second.send("hello from phone").await;
+    first
+        .wait_until("first device sees second's message", |s| {
+            s.chat.contains_key(&from_second.id)
+        })
+        .await;
+
+    // Presence aggregates without looping when devices have different idle states.
+    first.set_idle(true).await;
+    second.run_for(Duration::from_millis(200)).await;
+    assert_eq!(
+        bob.state().members[first.state().me.as_ref().unwrap()].presence,
+        Presence::Online
+    );
+    second.set_idle(true).await;
+    bob.wait_until("alice idle once both devices idle", |s| {
+        s.members[first.state().me.as_ref().unwrap()].presence == Presence::Idle
+    })
+    .await;
+
+    // Signing out on the first device leaves the second device connected.
+    first.sign_out().await;
+    second.run_for(Duration::from_millis(200)).await;
+    assert_eq!(second.state().phase, Phase::Connected);
+    let after = second.send("still here").await;
+    bob.wait_until("bob sees post-sign-out message", |s| {
+        s.chat.contains_key(&after.id)
+    })
+    .await;
+
+    second.shutdown().await;
+    bob.shutdown().await;
+    assert!(server.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_session_token_replaces_with_session_replaced_and_reconnect_takes_it_back() {
+    let server = TestServer::start_with_members(&["alice"], |_| {}).await;
+    let origin = origin(&server);
+    let store = MemoryTokenStore::new();
+    let client = test_client(&store);
+    let mut first = Member::sign_in(&client, &origin, "alice", &server.mail)
+        .await
+        .unwrap();
+    // A second client sharing the same stored session triggers 4009 SessionReplaced.
+    let mut second = Member::start(&client, &origin);
+    second.wait_connected().await;
     first.wait_phase(Phase::SessionReplaced).await;
     first.retry_now().await;
     first.wait_connected().await;

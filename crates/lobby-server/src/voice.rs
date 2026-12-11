@@ -405,10 +405,15 @@ impl VoiceMachine {
                     .or_insert_with(|| Cooldown::new(JOIN_LIMIT, JOIN_WINDOW, JOIN_COOLDOWN))
                     .try_acquire(now)
                     .map_err(VoiceRefusal::JoinCooldown)?;
-                if self.sessions.contains_key(&user) {
-                    return Err(VoiceRefusal::AlreadyInVoice);
-                }
-                if self.sessions.len() >= self.caps.max_participants as usize {
+                if let Some(existing) = self.sessions.get(&user) {
+                    if existing.conn == conn {
+                        return Err(VoiceRefusal::AlreadyInVoice);
+                    }
+                    // Moving Voice to another device of the same Member: end the old device's
+                    // session first (stopping its SFU peer, Screen Share and Watch) and keep the
+                    // Member's slot even if Voice is at capacity.
+                    self.end(&user, Some(VoiceEndReason::Replaced), fx);
+                } else if self.sessions.len() >= self.caps.max_participants as usize {
                     return Err(VoiceRefusal::VoiceFull);
                 }
                 self.next_id += 1;

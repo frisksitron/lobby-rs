@@ -19,9 +19,12 @@ use std::{
 
 use lobby_client::{
     Client, ClientStore, EmoteCache, HttpPolicy, LobbyOrigin, MediaCache, Paths, TokenStore,
-    TokenStoreError, Variant,
+    TokenStoreError, Variant, copy, os_toast,
 };
-use lobby_protocol::{BlobId, SessionTokens, SevenTvId};
+use lobby_protocol::{
+    BlobId, MessageId, NotificationLevel, PushSubscriptionRequest, RestMessageSend, Rid,
+    SessionTokens, SevenTvId,
+};
 
 pub use crate::{
     entry::{
@@ -29,9 +32,10 @@ pub use crate::{
         MobileSaidKind,
     },
     session::{
-        MobileAccessRequest, MobileAttachment, MobileEmote, MobileMember, MobileMessage,
-        MobilePendingMessage, MobilePhase, MobilePresence, MobileSession, MobileSessionSnapshot,
-        MobileVoicePhase, MobileVoiceState, SessionListener,
+        MobileAccessRequest, MobileAttachment, MobileDraftAttachment, MobileDraftStatus,
+        MobileEmote, MobileMember, MobileMessage, MobilePendingMessage, MobilePhase,
+        MobilePresence, MobileReaction, MobileSearchState, MobileSession, MobileSessionEvent,
+        MobileSessionSnapshot, MobileVoicePhase, MobileVoiceState, SessionListener,
     },
 };
 
@@ -87,6 +91,44 @@ impl TokenStore for ForeignTokenStore {
             .clear(origin.as_str().to_owned())
             .map_err(|e| TokenStoreError::Unavailable(e.to_string()))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MobileNotificationLevel {
+    Mentions,
+    All,
+    Muted,
+}
+
+impl From<NotificationLevel> for MobileNotificationLevel {
+    fn from(level: NotificationLevel) -> Self {
+        match level {
+            NotificationLevel::Mentions => Self::Mentions,
+            NotificationLevel::All => Self::All,
+            NotificationLevel::Muted => Self::Muted,
+        }
+    }
+}
+
+impl From<MobileNotificationLevel> for NotificationLevel {
+    fn from(level: MobileNotificationLevel) -> Self {
+        match level {
+            MobileNotificationLevel::Mentions => Self::Mentions,
+            MobileNotificationLevel::All => Self::All,
+            MobileNotificationLevel::Muted => Self::Muted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MobileNotificationPreview {
+    pub lobby_origin: String,
+    pub lobby_name: String,
+    pub author_name: String,
+    pub title: String,
+    pub body: String,
+    pub kind: String,
+    pub message_id: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -221,6 +263,203 @@ impl LobbyCore {
             return;
         };
         let _ = self.store.set_unsent(&parsed, &text);
+    }
+
+    pub fn notification_level(&self, origin: String) -> MobileNotificationLevel {
+        let Ok(parsed) = LobbyOrigin::parse(&origin, self.policy) else {
+            return MobileNotificationLevel::Mentions;
+        };
+        self.store
+            .load_persisted()
+            .unwrap_or_default()
+            .notification_level(&parsed)
+            .into()
+    }
+
+    pub fn set_notification_level(&self, origin: String, level: MobileNotificationLevel) {
+        let Ok(parsed) = LobbyOrigin::parse(&origin, self.policy) else {
+            return;
+        };
+        let _ = self.store.set_notification_level(&parsed, level.into());
+    }
+
+    /// Registers or updates this device's push subscription on the Lobby using its saved level.
+    pub fn sync_push_subscription(
+        &self,
+        origin: String,
+        device_id: String,
+        endpoint: String,
+        token: String,
+    ) -> Result<(), FfiError> {
+        let parsed = LobbyOrigin::parse(&origin, self.policy).map_err(|e| FfiError::Origin {
+            detail: e.to_string(),
+        })?;
+        let level = self
+            .store
+            .load_persisted()
+            .unwrap_or_default()
+            .notification_level(&parsed);
+        let req = PushSubscriptionRequest {
+            device_id,
+            endpoint,
+            token,
+            level,
+        };
+        let task = self.client.put_push_subscription(&parsed, req);
+        self.rt
+            .block_on(task)
+            .map_err(|e| FfiError::Runtime {
+                detail: e.to_string(),
+            })?
+            .map_err(|e| FfiError::Client {
+                detail: e.to_string(),
+            })
+    }
+
+    /// Removes this device's push subscription from the Lobby (e.g., on Sign Out).
+    pub fn unregister_push_subscription(
+        &self,
+        origin: String,
+        device_id: String,
+    ) -> Result<(), FfiError> {
+        let parsed = LobbyOrigin::parse(&origin, self.policy).map_err(|e| FfiError::Origin {
+            detail: e.to_string(),
+        })?;
+        let task = self.client.delete_push_subscription(&parsed, device_id);
+        self.rt
+            .block_on(task)
+            .map_err(|e| FfiError::Runtime {
+                detail: e.to_string(),
+            })?
+            .map_err(|e| FfiError::Client {
+                detail: e.to_string(),
+            })
+    }
+
+    /// Resolves an opaque push wake-up (`lobby_instance_id`, `kind`, optional `message_id`) by
+    /// fetching the Message directly from the matching saved Lobby over HTTPS.
+    pub fn fetch_notification_preview(
+        &self,
+        lobby_instance_id: String,
+        kind: String,
+        message_id: Option<String>,
+    ) -> Result<Option<MobileNotificationPreview>, FfiError> {
+        let persisted = self.store.load_persisted().unwrap_or_default();
+        let Some(lobby) = persisted
+            .lobbies
+            .iter()
+            .find(|l| l.instance_id.as_str() == lobby_instance_id)
+        else {
+            return Ok(None);
+        };
+        let origin = lobby.origin.clone();
+        let level = persisted.notification_level(&origin);
+        match level {
+            NotificationLevel::Muted => return Ok(None),
+            NotificationLevel::Mentions if kind == "message" => return Ok(None),
+            NotificationLevel::Mentions | NotificationLevel::All => {}
+        }
+        let lobby_name = lobby.name.clone();
+        let many = persisted.lobbies.len() > 1;
+        let title_lobby = many
+            .then_some(lobby_name.as_str())
+            .filter(|n| !n.is_empty());
+
+        if kind == "access_request" {
+            return Ok(Some(MobileNotificationPreview {
+                lobby_origin: origin.as_str().to_owned(),
+                lobby_name: lobby_name.clone(),
+                author_name: lobby_name,
+                title: "Ask to Join".to_owned(),
+                body: "Someone asked to join. Tap to Vouch or Decline.".to_owned(),
+                kind,
+                message_id: None,
+            }));
+        }
+
+        let Some(raw_id) = message_id else {
+            return Ok(None);
+        };
+        let id = raw_id
+            .parse::<i64>()
+            .ok()
+            .and_then(|n| MessageId::new(n).ok())
+            .ok_or_else(|| FfiError::Client {
+                detail: "invalid messageId".into(),
+            })?;
+        let task = self.client.fetch_message(&origin, id);
+        let msg = self
+            .rt
+            .block_on(task)
+            .map_err(|e| FfiError::Runtime {
+                detail: e.to_string(),
+            })?
+            .map_err(|e| FfiError::Client {
+                detail: e.to_string(),
+            })?;
+        let author = msg.author.username.clone();
+        let title = match kind.as_str() {
+            "mention" => copy::mention_toast_title(&author, title_lobby),
+            "reply" => copy::reply_toast_title(&author, title_lobby),
+            _ => copy::message_toast_title(&author, title_lobby),
+        };
+        let body = os_toast::message_body(&msg);
+        Ok(Some(MobileNotificationPreview {
+            lobby_origin: origin.as_str().to_owned(),
+            lobby_name,
+            author_name: author,
+            title,
+            body,
+            kind,
+            message_id: Some(msg.id.get().to_string()),
+        }))
+    }
+
+    /// Sends a quick reply over REST without opening a WebSocket (used by Android inline reply).
+    pub fn send_quick_reply(
+        &self,
+        origin: String,
+        reply_to_id: Option<String>,
+        content: String,
+    ) -> Result<(), FfiError> {
+        let parsed = LobbyOrigin::parse(&origin, self.policy).map_err(|e| FfiError::Origin {
+            detail: e.to_string(),
+        })?;
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let reply_to = reply_to_id
+            .as_deref()
+            .and_then(|s| s.parse::<i64>().ok())
+            .and_then(|n| MessageId::new(n).ok());
+        let nonce_raw = format!(
+            "qr_{:016x}{:016x}",
+            rand::random::<u64>(),
+            rand::random::<u64>()
+        );
+        let nonce: Rid =
+            nonce_raw
+                .parse()
+                .map_err(|e: lobby_protocol::IdError| FfiError::Client {
+                    detail: e.to_string(),
+                })?;
+        let body = RestMessageSend {
+            nonce,
+            content: trimmed.to_owned(),
+            attachment_ids: Vec::new(),
+            reply_to,
+        };
+        let task = self.client.send_message_rest(&parsed, body);
+        self.rt
+            .block_on(task)
+            .map_err(|e| FfiError::Runtime {
+                detail: e.to_string(),
+            })?
+            .map_err(|e| FfiError::Client {
+                detail: e.to_string(),
+            })?;
+        Ok(())
     }
 
     pub fn has_session(&self, origin: String) -> Result<bool, FfiError> {

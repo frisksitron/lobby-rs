@@ -17,7 +17,7 @@ use lobby_client::{
     ClientStore, Issue, Lobby, LobbyOrigin, PersistError, Persisted, SavedWindow, Settings,
     Upserted,
 };
-use lobby_protocol::{LobbyInfo, MessageId};
+use lobby_protocol::{LobbyInfo, MessageId, NotificationLevel};
 use tracing::{info, warn};
 
 use crate::components::{
@@ -303,6 +303,23 @@ impl Lobbies {
 
     pub fn settings(&self) -> &Settings {
         &self.state.settings
+    }
+
+    pub fn notification_level(&self, origin: &LobbyOrigin) -> NotificationLevel {
+        self.state.notification_level(origin)
+    }
+
+    pub fn set_notification_level(
+        &mut self,
+        origin: &LobbyOrigin,
+        level: NotificationLevel,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.set_notification_level(origin, level) {
+            self.mark_dirty();
+            cx.notify();
+            self.save_now(cx);
+        }
     }
 
     /// The one way a setting changes: what the Shell shows follows the event, and `lobby.redb`

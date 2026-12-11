@@ -7,6 +7,7 @@ pub mod codec;
 pub mod emotes;
 mod error;
 pub mod messages;
+pub mod push;
 pub mod schema;
 pub mod sessions;
 pub mod settings;
@@ -116,6 +117,20 @@ impl Db {
 
         if !initialized {
             init_fresh(&db).map_err(|e| DbOpenError::Open {
+                path: path.to_owned(),
+                detail: e.to_string(),
+            })?;
+        } else {
+            // Ensure tables added in newer versions exist on upgraded databases.
+            let tx = db.begin_write().map_err(|e| DbOpenError::Open {
+                path: path.to_owned(),
+                detail: e.to_string(),
+            })?;
+            schema::ensure_tables(&tx).map_err(|e| DbOpenError::Open {
+                path: path.to_owned(),
+                detail: e.to_string(),
+            })?;
+            tx.commit().map_err(|e| DbOpenError::Open {
                 path: path.to_owned(),
                 detail: e.to_string(),
             })?;

@@ -167,6 +167,52 @@ fn join_acks_with_a_new_session_and_asks_the_sfu() {
 }
 
 #[test]
+fn joining_from_another_connection_moves_voice_even_at_capacity() {
+    let mut m = VoiceMachine::new(caps(1));
+    let a = user(1);
+    let now = Instant::now();
+    let v1 = active(&mut m, &a, now);
+
+    // Same connection joining again is still refused.
+    let dup = m.step(cmd(&a, 1, "j-dup", join()), now);
+    assert_eq!(refusal(&dup), Some(VoiceRefusal::AlreadyInVoice));
+
+    // A second connection of the same Member moves Voice cleanly even when max_participants == 1.
+    let fx = m.step(cmd(&a, 2, "j-move", join()), now);
+    assert_eq!(refusal(&fx), None);
+    assert!(
+        fx.iter().any(|e| matches!(
+            e,
+            VoiceEffect::ToConn {
+                conn: ConnId(1),
+                msg: ServerMsg::VoiceEnded(ended),
+                ..
+            } if ended.voice_session_id == v1 && ended.reason == VoiceEndReason::Replaced
+        )),
+        "previous device got VOICE_ENDED(replaced): {fx:?}"
+    );
+    assert!(
+        fx.iter().any(|e| matches!(
+            e,
+            VoiceEffect::ToConn {
+                conn: ConnId(2),
+                msg: ServerMsg::Ack(ack),
+                ..
+            } if ack.rid.as_str() == "j-move" && ack.voice_session_id == Some(vsid(2))
+        )),
+        "new device got ACK with fresh vsid: {fx:?}"
+    );
+    assert_eq!(
+        sfu_cmds(&fx),
+        [
+            &sfu_cmd(&a, v1, SfuOp::Leave),
+            &sfu_cmd(&a, vsid(2), SfuOp::Join { muted: false }),
+        ]
+    );
+    assert_eq!(m.participants(), 1);
+}
+
+#[test]
 fn answers_must_match_the_session_and_the_outstanding_rev() {
     let mut m = VoiceMachine::new(caps(25));
     let a = user(1);

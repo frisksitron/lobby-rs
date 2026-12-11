@@ -1,0 +1,33 @@
+[package]
+name = "lobby-push"
+description = "Stateless FCM wake-up relay for Lobby push notifications."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "lobby-push"
+path = "src/main.rs"
+
+[dependencies]
+lobby-protocol.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+reqwest.workspace = true
+rustls-graviola.workspace = true
+graviola.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

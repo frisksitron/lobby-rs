@@ -235,6 +235,10 @@ pub struct Session {
     share_ops: u64,
     dnd: bool,
     idle: bool,
+    /// The presence this connection has reported to the Lobby (via IDENTIFY or an ACKed
+    /// `PRESENCE_SET`), so another device changing the Member's aggregate presence never triggers a
+    /// `PRESENCE_SET` loop.
+    presence_reported: Option<Presence>,
     /// The latest `PRESENCE_SET` without its outcome yet (its rid), so it is not sent twice.
     presence_sent: Option<(String, Presence)>,
     presence_retry_at: Option<Instant>,
@@ -309,6 +313,7 @@ impl Session {
             share_ops: 0,
             dnd: false,
             idle: false,
+            presence_reported: None,
             presence_sent: None,
             presence_retry_at: None,
             connected_once: false,
@@ -495,6 +500,8 @@ impl Session {
             fx.extend(self.fail_all(copy::MESSAGE_NOT_DELIVERED, now));
             // Voice ends with the WebSocket and is not rejoined by itself.
             self.end_call(Some(Ended::voice(copy::VOICE_DISCONNECTED)));
+            self.state.voice.leaving = false;
+            self.presence_reported = None;
         }
         let back = phase == Phase::Connected && self.state.phase != Phase::Connected;
         info!(?phase, "phase");
@@ -505,9 +512,9 @@ impl Session {
             }
             self.connected_once = true;
             // IDENTIFY said what others should see; if the wish changed during the handshake,
-            // the snapshot disagrees and this sends the difference.
+            // `presence_reported` disagrees and this sends the difference.
             self.presence_retry_at = None;
-            self.sync_presence(now);
+            self.init_presence_reported(now);
             self.send_queued(now);
         }
         fx
@@ -567,6 +574,9 @@ impl Session {
         match applied {
             Applied::Ready => {
                 if let ServerMsg::Ready(ready) = msg {
+                    if self.state.phase == Phase::Connected && self.presence_reported.is_none() {
+                        self.init_presence_reported(now);
+                    }
                     fx.0.push(UiEffect::PersistLobby(Box::new(ready.lobby.clone())));
                     fx.extend(self.on_ready_sync(ready, now));
                 }

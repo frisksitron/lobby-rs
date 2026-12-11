@@ -28,3 +28,7 @@ pub const INK_POINTS_MAX: usize = 64;
 /// JSON request bodies on every non-upload REST route.
 pub const JSON_BODY_MAX_BYTES: usize = 64 * 1024;
 pub const IMAGE_MAX_EDGE: u32 = 16_384;
+pub const PUSH_DEVICE_ID_MAX_LEN: usize = 128;
+pub const PUSH_ENDPOINT_MAX_LEN: usize = 512;
+pub const PUSH_TOKEN_MAX_LEN: usize = 512;
+pub const PUSH_SUBSCRIPTIONS_PER_USER_MAX: usize = 16;

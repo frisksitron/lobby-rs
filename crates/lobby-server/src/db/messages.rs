@@ -528,6 +528,21 @@ pub fn page(db: &Db, page: Page, limit: u8) -> Result<MessagePage, DbError> {
     })
 }
 
+/// One non-deleted Message by id, for push wake-up hydration.
+pub fn get(db: &Db, id: MessageId) -> Result<Option<Message>, DbError> {
+    let tx = db.read()?;
+    let messages_t = MESSAGES.open_read(&tx)?;
+    let Some(row) = MESSAGES.get_in(&messages_t, id.get())? else {
+        return Ok(None);
+    };
+    if row.deleted_at.is_some() {
+        return Ok(None);
+    }
+    let users_t = USERS.open_read(&tx)?;
+    let blobs_t = BLOBS.open_read(&tx)?;
+    Ok(Some(hydrate_row(&row, &users_t, &blobs_t, &messages_t)?))
+}
+
 fn read_page(
     tx: &redb::ReadTransaction,
     page: Page,

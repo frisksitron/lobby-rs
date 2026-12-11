@@ -3,10 +3,11 @@ use std::collections::HashSet;
 use axum::{
     Json,
     extract::{Query, State, rejection::QueryRejection},
+    http::StatusCode,
 };
 use lobby_protocol::{
-    MessageDelete, MessageEdit, MessagePage, MessageSend, ReactionSet, Rid, UserId, content,
-    limits,
+    ErrorCode, Message, MessageDelete, MessageEdit, MessageId, MessagePage, MessageSend,
+    ReactionSet, RestMessageSend, Rid, UserId, content, limits,
     routes::{HistoryQuery, SearchQuery},
 };
 use tokio::time::Instant;
@@ -16,7 +17,7 @@ use crate::{
     auth::AuthUser,
     db::messages::{self, Page},
     domain::WriteError,
-    error::ApiError,
+    error::{ApiError, AppJson, AppPath},
     server::App,
     tiers::ConnId,
 };
@@ -44,23 +45,29 @@ pub enum ChatError {
     Write(#[from] WriteError),
 }
 
-pub async fn send(
+struct ValidatedSend {
+    nonce: Rid,
+    content: String,
+    attachments: Vec<lobby_protocol::BlobId>,
+}
+
+fn validate_send(
     app: &App,
     user: &UserId,
-    conn: ConnId,
     rid: Option<&Rid>,
-    cmd: MessageSend,
-) -> Result<(), ChatError> {
+    content: String,
+    mut attachments: Vec<lobby_protocol::BlobId>,
+) -> Result<ValidatedSend, ChatError> {
     let nonce = rid
         .filter(|r| NONCE_LEN.contains(&r.as_str().len()))
-        .ok_or(ChatError::BadNonce)?;
-    let mut attachments = cmd.attachment_ids;
+        .ok_or(ChatError::BadNonce)?
+        .clone();
     let mut seen = HashSet::new();
     attachments.retain(|id| seen.insert(id.clone()));
     if attachments.len() > limits::ATTACHMENTS_MAX {
         return Err(ChatError::TooManyAttachments);
     }
-    if cmd.content.chars().count() > limits::MESSAGE_MAX_CHARS {
+    if content.chars().count() > limits::MESSAGE_MAX_CHARS {
         return Err(ChatError::TooLong);
     }
     if app.limits.enabled() {
@@ -68,18 +75,58 @@ pub async fn send(
             .try_send_slot(user, Instant::now())
             .map_err(ChatError::RateLimited)?;
     }
-    let content = cmd.content;
     if content.trim().is_empty() && attachments.is_empty() {
         return Err(ChatError::Empty);
     }
     content::parse(&content)?;
+    Ok(ValidatedSend {
+        nonce,
+        content,
+        attachments,
+    })
+}
+
+impl From<ChatError> for ApiError {
+    fn from(e: ChatError) -> ApiError {
+        match e {
+            ChatError::Write(w) => w.into(),
+            ChatError::TooLong => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::MessageTooLong,
+                e.to_string(),
+            ),
+            ChatError::TooNested(_) => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::MessageTooNested,
+                "Message is nested too deeply",
+            ),
+            ChatError::RateLimited(retry_at) => ApiError::rate_limited(
+                "You are sending Messages too quickly",
+                retry_at.saturating_duration_since(Instant::now()),
+            ),
+            ChatError::BadNonce
+            | ChatError::TooManyAttachments
+            | ChatError::Empty
+            | ChatError::InvalidEmoji => ApiError::invalid_request(e.to_string()),
+        }
+    }
+}
+
+pub async fn send(
+    app: &App,
+    user: &UserId,
+    conn: ConnId,
+    rid: Option<&Rid>,
+    cmd: MessageSend,
+) -> Result<(), ChatError> {
+    let valid = validate_send(app, user, rid, cmd.content, cmd.attachment_ids)?;
     app.domain
         .send_message(
             user.clone(),
             conn,
-            nonce.clone(),
-            content,
-            attachments,
+            valid.nonce,
+            valid.content,
+            valid.attachments,
             cmd.reply_to,
         )
         .await?;
@@ -162,6 +209,44 @@ pub async fn history(
         "history page"
     );
     Ok(Json(result))
+}
+
+pub async fn get_one(
+    State(app): State<App>,
+    AuthUser(_who): AuthUser,
+    AppPath(id): AppPath<MessageId>,
+) -> Result<Json<Message>, ApiError> {
+    let message = app
+        .db
+        .read_async(move |db| messages::get(db, id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("Message not found"))?;
+    Ok(Json(message))
+}
+
+pub async fn send_rest(
+    State(app): State<App>,
+    AuthUser(who): AuthUser,
+    AppJson(cmd): AppJson<RestMessageSend>,
+) -> Result<(StatusCode, Json<Message>), ApiError> {
+    let valid = validate_send(
+        &app,
+        &who.user,
+        Some(&cmd.nonce),
+        cmd.content,
+        cmd.attachment_ids,
+    )?;
+    let message = app
+        .domain
+        .send_message_rest(
+            who.user,
+            valid.nonce,
+            valid.content,
+            valid.attachments,
+            cmd.reply_to,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(message)))
 }
 
 pub async fn search(

@@ -13,6 +13,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [dependencies]
 lobby-client.workspace = true
 lobby-protocol.workspace = true
+rand.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

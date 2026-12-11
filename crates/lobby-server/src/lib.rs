@@ -19,6 +19,7 @@ mod lobby;
 pub mod mail;
 mod media;
 mod members;
+mod push;
 mod refusal;
 mod router;
 mod server;

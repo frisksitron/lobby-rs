@@ -20,7 +20,7 @@ use crate::{
     db::{
         DbError,
         admission::{self, PendingCounts, WaitState},
-        sessions, settings,
+        push, sessions, settings,
         users::{self, Profile},
     },
     limits::{CodeSend, Recipient},
@@ -300,10 +300,14 @@ impl Domain {
                     }
                     let request = admission::insert_request(&tx, &username, &email, &site, now)?;
                     let wait_token = new_wait(&tx, &request.id, now)?;
+                    let subs = push::list_all_in_tx(&tx)?;
                     tx.commit().map_err(DbError::from)?;
                     info!(request = %request.id.as_str(), domain = email.domain(),
                         "access requested");
                     w.lobby.access_request_upserted(request);
+                    let (instance_id, recipients) = w.lobby.push_context();
+                    w.pusher
+                        .notify_access_request(&instance_id, &recipients, subs);
                     Ok(JoinOutcome::PendingApproval { wait_token })
                 }
             }

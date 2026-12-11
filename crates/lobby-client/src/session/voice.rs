@@ -519,7 +519,8 @@ impl Session {
     }
 
     pub(super) fn voice_active(&self) -> bool {
-        self.call.is_some() && self.state.me_voice().is_some_and(|v| !v.joining)
+        self.call.as_ref().and_then(VoiceCall::vsid).is_some()
+            && self.state.me_voice().is_some_and(|v| !v.joining)
     }
 
     /// Joins Voice: the media threads start, the devices open on their own thread, and
@@ -577,6 +578,7 @@ impl Session {
             unanswered: Vec::new(),
         };
         self.call = Some(call);
+        self.state.voice.leaving = false;
         let join = ClientMsg::VoiceJoin(self.voice_flags());
         if let Err(e) = self.command(join, Command::VoiceJoin { call: id }, now) {
             warn!(error = %e, "could not send VOICE_JOIN");
@@ -595,6 +597,7 @@ impl Session {
         info!("leaving voice");
         self.send_leave(now);
         self.end_call(None);
+        self.state.voice.leaving = true;
     }
 
     /// What the controls show and the server is asked to hold.
@@ -656,7 +659,7 @@ impl Session {
 
     fn send_flags(&mut self, flags: VoiceFlags, now: Instant) -> Result<(), VoiceError> {
         let call = self.voice_call().ok_or(VoiceError::NotInVoice)?;
-        if self.state.me_voice().is_none_or(|v| v.joining) {
+        if !self.voice_active() {
             return Err(VoiceError::NotActive);
         }
         let previous = self.voice_flags();
@@ -713,6 +716,7 @@ impl Session {
         }
         self.send_leave(now);
         self.end_call(Some(why));
+        self.state.voice.leaving = true;
     }
 
     pub(super) fn end_call(&mut self, why: Option<Ended>) {
@@ -1042,6 +1046,9 @@ impl Session {
             msg,
             ServerMsg::MemberUpsert { .. } | ServerMsg::MemberRemoved(_) | ServerMsg::Ready(_)
         ) {
+            if self.state.voice.leaving && self.state.me_voice().is_none() {
+                self.state.voice.leaving = false;
+            }
             self.settle_watch();
         }
         if !was_active && self.voice_active() {
@@ -1066,7 +1073,10 @@ impl Session {
                     deafened: ack.deafened.unwrap_or(self.state.voice.deafened),
                 });
             }
-            Command::VoiceLeave => self.queued.push(UiEffect::Sound(Sound::Leave)),
+            Command::VoiceLeave => {
+                self.state.voice.leaving = false;
+                self.queued.push(UiEffect::Sound(Sound::Leave));
+            }
             Command::Watch { call, watch } => self.watch_taken(call, watch),
             command => debug!(?command, "ack for an ended voice session"),
         }

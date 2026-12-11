@@ -3,7 +3,7 @@
 
 use std::sync::atomic::Ordering;
 
-use lobby_protocol::LobbyInfo;
+use lobby_protocol::{LobbyInfo, NotificationLevel};
 use redb::{ReadableDatabase as _, ReadableTable as _, WriteTransaction};
 
 use super::{
@@ -152,6 +152,17 @@ impl ClientStore {
             let mut next = settings.clone();
             next.normalize();
             state.settings = next;
+            ((), Vec::new())
+        })
+    }
+
+    pub fn set_notification_level(
+        &self,
+        origin: &LobbyOrigin,
+        level: NotificationLevel,
+    ) -> Result<(), PersistError> {
+        self.update_persisted(|state| {
+            state.set_notification_level(origin, level);
             ((), Vec::new())
         })
     }

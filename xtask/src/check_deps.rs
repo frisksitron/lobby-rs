@@ -47,6 +47,10 @@ pub const RULES: &[Rule] = &[
         krate: "lobby-ffi",
         forbidden: &["gpui*", "sqlx*", "axum*"],
     },
+    Rule {
+        krate: "lobby-push",
+        forbidden: &["gpui*", "redb*", "sqlx*", "cpal"],
+    },
 ];
 
 /// rustls-graviola is the single rustls provider. aws-lc is refused on every edge; `ring` is

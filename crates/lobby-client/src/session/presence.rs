@@ -1,4 +1,5 @@
-//! This client's presence: Do Not Disturb and idle, re-sent whenever the server's snapshot differs.
+//! This client's presence: Do Not Disturb and idle, re-sent whenever the desired presence
+//! differs from what this connection last reported.
 
 use std::time::{Duration, Instant};
 
@@ -47,6 +48,14 @@ impl Session {
         self.sync_presence(now);
     }
 
+    pub(super) fn init_presence_reported(&mut self, now: Instant) {
+        self.presence_reported = self
+            .conn
+            .identified_presence()
+            .or_else(|| self.state.me_presence());
+        self.sync_presence(now);
+    }
+
     pub(super) fn sync_presence(&mut self, now: Instant) {
         let desired = self.desired_presence();
         // The next IDENTIFY says it in any case.
@@ -54,9 +63,11 @@ impl Session {
         if self.state.phase != Phase::Connected || self.presence_retry_at.is_some() {
             return;
         }
-        let shown = self.state.me_presence();
+        let Some(reported) = self.presence_reported else {
+            return;
+        };
         let on_its_way = self.presence_sent.as_ref().map(|(_, p)| *p);
-        if shown.is_none() || shown == Some(desired) || on_its_way == Some(desired) {
+        if reported == desired || on_its_way == Some(desired) {
             return;
         }
         let set = ClientMsg::PresenceSet(PresenceSet { presence: desired });
@@ -75,8 +86,11 @@ impl Session {
         }
     }
 
-    /// The snapshot came first; if the wish changed meanwhile, send it now.
+    /// Records the ACKed presence for this connection; if the wish changed meanwhile, sends it now.
     pub(super) fn presence_acked(&mut self, rid: &str, now: Instant) {
+        if let Some((_, sent)) = self.presence_sent.as_ref().filter(|(r, _)| r == rid) {
+            self.presence_reported = Some(*sent);
+        }
         self.forget_presence_sent(rid);
         self.sync_presence(now);
     }

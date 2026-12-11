@@ -10,6 +10,7 @@ pub mod entities;
 pub mod error;
 pub mod ids;
 pub mod limits;
+pub mod push;
 pub mod routes;
 pub mod secret;
 pub mod time;
@@ -32,6 +33,9 @@ pub use error::{ErrorBody, ErrorCode, ErrorDetail, ErrorEnvelope};
 pub use ids::{
     AccessRequestId, BlobId, IdError, LobbyInstanceId, MessageId, Rid, ShareId, UserId,
     VoiceSessionId,
+};
+pub use push::{
+    NotificationLevel, PushSubscriptionRequest, PushWakeup, PushWakeupKind, RestMessageSend,
 };
 pub use secret::{AccessToken, JoinTicket, MagicChallenge, MagicCode, RefreshToken, WaitToken};
 pub use time::UnixMs;
