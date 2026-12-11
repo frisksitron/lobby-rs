@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (2026-12-11)
+
+### New
+
+- Stay signed in on multiple devices and add per-Lobby notifications
+- Refresh Android chat, Voice, emotes, icon, and push notifications
+
 ## 0.3.2 (2026-12-08)
 
 ### Fixed
