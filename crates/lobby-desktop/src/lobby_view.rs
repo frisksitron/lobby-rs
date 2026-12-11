@@ -20,10 +20,13 @@ mod voice;
 use std::{cell::RefCell, rc::Rc, sync::Weak, time::Duration};
 
 use gpui_kit::{
-    AnyElement, AnyView, AppContext as _, ClipboardItem, Context, DragMoveEvent, Entity,
-    EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseDownEvent,
-    ParentElement, Render, SharedString, StyleRefinement, Styled, Subscription, Task,
-    TestSupportExt as _, Window, base::GlobalState, canvas, div, prelude::FluentBuilder as _,
+    Anchor, AnyElement, AnyView, AppContext as _, Bounds, ClipboardItem, Context, DragMoveEvent,
+    Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StyleRefinement, Styled,
+    Subscription, Task, TestSupportExt as _, Window,
+    base::{Align, GlobalState, POPUP_PRIORITY, Placement, Positioner},
+    canvas, deferred, div,
+    prelude::FluentBuilder as _,
 };
 use lobby_client::{
     Intent, Issue, IssueKind, LobbyState, Phase, SevenTvClient, UiEffect, Volume, local_time,
@@ -53,15 +56,20 @@ use crate::{
     components::attachment_dialog::dialog_width,
     components::{
         ActionContext, AppTitleBar, AttachmentDialog, Callback, CardAction, ConnectionNotice,
-        ContentColumn, EmoteImages, EmotePickAction, LobbySwitcher, MediaImages, MessageChange,
+        ContentColumn, EmoteImages, EmotePickAction, EmotePickerEvent, EmotePickerView,
+        LobbySwitcher, MediaImages, MessageChange, PICKER_PAD, PICKER_RADIUS, PICKER_WIDTH,
         SwitcherCurrent, SwitcherPick, TITLE_BAR_HEIGHT, TypingLine, VoiceBarActions,
         VoiceBarModel, VoiceStatsDialog, busy_screen, connection_notice, open_emote_manager,
-        open_emote_picker, voice_bar_model,
+        voice_bar_model,
     },
     issues::IssueCenter,
     lobbies::Lobbies,
     lobby_icons::LobbyIcons,
     session_entity::{SessionEntity, SessionUiEvent},
+    ui::{
+        self,
+        motion::{Reveal, Side},
+    },
 };
 
 /// A child's callback that reaches the view `cx` belongs to while it lives.
@@ -123,6 +131,19 @@ type CachedInkAuthors = (
     crate::components::ink::InkAuthors,
 );
 
+#[derive(Clone, Copy)]
+enum EmotePickerAnchor {
+    Above(Bounds<Pixels>),
+    Near(Point<Pixels>),
+}
+
+#[derive(Clone)]
+struct OpenEmotePicker {
+    view: Entity<EmotePickerView>,
+    anchor: EmotePickerAnchor,
+    is_composer: bool,
+}
+
 pub struct LobbyView {
     session: Entity<SessionEntity>,
     issues: Entity<IssueCenter>,
@@ -153,6 +174,11 @@ pub struct LobbyView {
     share_asked: Option<u64>,
     /// Held by the fullscreen overlay, so its Esc is heard wherever the focus was.
     fullscreen_focus: FocusHandle,
+    /// Where the emote picker popover is anchored.
+    emote_picker: Option<OpenEmotePicker>,
+    /// Kept while closing so the fade-out draws the same picker where it last stood.
+    emote_picker_drawn: Option<OpenEmotePicker>,
+    emote_picker_sub: Option<Subscription>,
     pub picker: Option<Picker>,
     /// A page that takes the place of the body under the title bar (Settings). The feed and the
     /// composer stay as they were.
@@ -331,8 +357,8 @@ impl LobbyView {
                         ComposerEvent::Notify(issue) => this.notify(issue.clone(), window, cx),
                         ComposerEvent::Dismiss(kind) => this.dismiss(*kind, window, cx),
                         ComposerEvent::Sent => this.feed.update(cx, |f, cx| f.sent(cx)),
-                        ComposerEvent::OpenEmotePicker => {
-                            this.open_composer_emote_picker(window, cx)
+                        ComposerEvent::OpenEmotePicker(bounds) => {
+                            this.open_composer_emote_picker(*bounds, window, cx)
                         }
                     }
                     cx.notify();
@@ -409,6 +435,9 @@ impl LobbyView {
             share_volume_before_mute,
             share_asked: None,
             fullscreen_focus: cx.focus_handle(),
+            emote_picker: None,
+            emote_picker_drawn: None,
+            emote_picker_sub: None,
             picker: None,
             page: None,
             grab: None,
@@ -599,6 +628,8 @@ impl LobbyView {
     pub fn set_page(&mut self, page: Option<AnyView>, cx: &mut Context<Self>) {
         if page.is_some() {
             self.members.update(cx, |m, cx| m.close_card(cx));
+            self.emote_picker = None;
+            self.emote_picker_sub = None;
         }
         self.page = page;
         cx.notify();
@@ -778,8 +809,8 @@ impl LobbyView {
                     )
                 });
             }
-            MessageChange::OpenReactionPicker => {
-                self.open_reaction_picker(id, window, cx);
+            MessageChange::OpenReactionPicker(at) => {
+                self.open_reaction_picker(id, at, window, cx);
             }
             MessageChange::JumpTo(target) => {
                 self.jump_to_message(target, window, cx);
@@ -797,19 +828,83 @@ impl LobbyView {
         );
     }
 
-    fn open_composer_emote_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let composer = self.composer.clone();
-        let lobby = cx.weak_entity();
-        let on_manage = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-            let _ = lobby.update(cx, |v, cx| v.open_emote_manager(window, cx));
+    fn close_emote_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let return_to_composer = self.emote_picker.take().is_some_and(|p| p.is_composer);
+        self.emote_picker_sub = None;
+        if return_to_composer {
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_emote_picker(
+        &mut self,
+        action: EmotePickAction,
+        anchor: EmotePickerAnchor,
+        is_composer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.new(|cx| {
+            EmotePickerView::new(
+                self.session.clone(),
+                self.emotes.clone(),
+                action,
+                window,
+                cx,
+            )
         });
-        open_emote_picker(
-            self.session.clone(),
-            self.emotes.clone(),
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, ev: &EmotePickerEvent, window, cx| match ev {
+                EmotePickerEvent::Close => this.close_emote_picker(window, cx),
+                EmotePickerEvent::Manage => {
+                    this.emote_picker = None;
+                    this.emote_picker_sub = None;
+                    this.open_emote_manager(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let open = OpenEmotePicker {
+            view,
+            anchor,
+            is_composer,
+        };
+        self.emote_picker_drawn = Some(open.clone());
+        self.emote_picker = Some(open);
+        self.emote_picker_sub = Some(sub);
+        cx.notify();
+    }
+
+    fn open_composer_emote_picker(
+        &mut self,
+        bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.emote_picker.as_ref().is_some_and(|p| p.is_composer) {
+            self.close_emote_picker(window, cx);
+            return;
+        }
+        let anchor = match bounds {
+            Some(bounds) => EmotePickerAnchor::Above(bounds),
+            None => {
+                let vp = window.viewport_size();
+                EmotePickerAnchor::Near(gpui_kit::point(
+                    vp.width - device(PICKER_WIDTH + 16., window),
+                    vp.height - device(280., window),
+                ))
+            }
+        };
+        let composer = self.composer.clone();
+        self.show_emote_picker(
             EmotePickAction::Insert(Rc::new(move |emote, window, cx| {
                 composer.update(cx, |c, cx| c.insert_emote(&emote, window, cx));
             })),
-            on_manage,
+            anchor,
+            true,
             window,
             cx,
         );
@@ -818,6 +913,7 @@ impl LobbyView {
     fn open_reaction_picker(
         &mut self,
         message_id: MessageId,
+        at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -838,13 +934,7 @@ impl LobbyView {
             })
             .unwrap_or_default();
         let session = self.session.clone();
-        let lobby = cx.weak_entity();
-        let on_manage = Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-            let _ = lobby.update(cx, |v, cx| v.open_emote_manager(window, cx));
-        });
-        open_emote_picker(
-            self.session.clone(),
-            self.emotes.clone(),
+        self.show_emote_picker(
             EmotePickAction::React {
                 message_id,
                 reacted,
@@ -861,10 +951,71 @@ impl LobbyView {
                     });
                 }),
             },
-            on_manage,
+            EmotePickerAnchor::Near(at),
+            false,
             window,
             cx,
         );
+    }
+
+    fn emote_picker_layer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let reveal = Reveal::new("emote-picker", self.emote_picker.is_some(), window, cx);
+        if let Some(open) = &self.emote_picker {
+            self.emote_picker_drawn = Some(open.clone());
+        } else if !reveal.is_drawn() {
+            self.emote_picker_drawn = None;
+        }
+        let open = self.emote_picker_drawn.clone()?;
+        let closing = reveal.is_closing();
+        let width = PICKER_WIDTH.min((design_viewport(window).0 - 16.).max(240.));
+        let side = match open.anchor {
+            EmotePickerAnchor::Above(_) => Side::Bottom,
+            EmotePickerAnchor::Near(_) => Side::Top,
+        };
+        let trigger_bounds = match open.anchor {
+            EmotePickerAnchor::Above(bounds) => Some(bounds),
+            EmotePickerAnchor::Near(_) => None,
+        };
+        let panel = div()
+            .id("emote-picker-popover")
+            .debug_selector(|| "emote-picker-popover".into())
+            .w(u(width))
+            .when(!closing, |panel| {
+                panel.on_mouse_down_out(cx.listener(
+                    move |this, ev: &MouseDownEvent, window, cx| {
+                        // Pressing the composer button itself lets its click toggle the picker.
+                        if trigger_bounds.is_some_and(|b| b.contains(&ev.position)) {
+                            return;
+                        }
+                        this.close_emote_picker(window, cx);
+                    },
+                ))
+            });
+        let panel = ui::popover_surface(panel, PICKER_RADIUS, cx)
+            .p(u(PICKER_PAD))
+            .child(open.view)
+            .test_support();
+        let panel = reveal.apply(panel, side);
+        let positioner = match open.anchor {
+            EmotePickerAnchor::Above(bounds) => Positioner::side(bounds)
+                .placement(Placement::Top)
+                .align(Align::End)
+                .offset(device(crate::components::COMPOSER_POPOVER_OFFSET, window))
+                .margin(device(8., window)),
+            EmotePickerAnchor::Near(at) => {
+                Positioner::corner(Anchor::TopLeft, at).margin(device(8., window))
+            }
+        };
+        Some(
+            deferred(positioner.occlude().child(panel))
+                .with_priority(POPUP_PRIORITY)
+                .beyond_window()
+                .into_any_element(),
+        )
     }
 
     pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -984,13 +1135,13 @@ impl LobbyView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::ui::window_chrome(cx))
+            .bg(ui::window_chrome(cx))
             .child(
                 AppTitleBar::new()
                     .chrome()
                     .left(LobbySwitcher::still(self.bar_lobby.clone())),
             )
-            .child(crate::ui::full_page(busy_screen(id, label, cx), cx));
+            .child(ui::full_page(busy_screen(id, label, cx), cx));
         crate::scale::round_to_window(screen, window, cx).into_any_element()
     }
 
@@ -1049,7 +1200,7 @@ impl LobbyView {
     pub(super) fn open_mention_card(
         &mut self,
         name: &str,
-        at: gpui_kit::Point<gpui_kit::Pixels>,
+        at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1182,7 +1333,7 @@ impl Render for LobbyView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(crate::ui::window_chrome(cx))
+            .bg(ui::window_chrome(cx))
             .child(title_bar);
         let standalone = self
             .page
@@ -1203,7 +1354,7 @@ impl Render for LobbyView {
                 })
             });
         if let Some(page) = standalone {
-            let screen = lobby.child(crate::ui::full_page(page, cx));
+            let screen = lobby.child(ui::full_page(page, cx));
             return crate::scale::round_to_window(screen, window, cx).into_any_element();
         }
         let placeholder = self
@@ -1242,7 +1393,7 @@ impl Render for LobbyView {
             .pb(u(placed.insets.bottom))
             .when(fullscreen.is_none(), |body| {
                 let insets = placed.insets;
-                body.children(crate::ui::chrome_gutters(
+                body.children(ui::chrome_gutters(
                     insets.left,
                     insets.top,
                     insets.right,
@@ -1260,17 +1411,24 @@ impl Render for LobbyView {
             )
             .children(fullscreen);
         let card_open = self.members.read(cx).member_panel.is_some();
+        let emote_picker_open = self.emote_picker.is_some();
+        let emote_picker = self.emote_picker_layer(window, cx);
         let lobby = lobby
-            // Escape reaches the open card or sheet wherever the keyboard is.
-            .when(sheet_open || card_open, |d| {
+            // Escape reaches the open picker, card or sheet wherever the keyboard is.
+            .when(emote_picker_open || sheet_open || card_open, |d| {
                 d.capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     if ev.keystroke.key == "escape" {
-                        this.members.update(cx, |m, cx| m.escape(window, cx));
+                        if this.emote_picker.is_some() {
+                            this.close_emote_picker(window, cx);
+                        } else {
+                            this.members.update(cx, |m, cx| m.escape(window, cx));
+                        }
                         cx.stop_propagation();
                     }
                 }))
             })
-            .child(body);
+            .child(body)
+            .children(emote_picker);
         crate::scale::round_to_window(lobby, window, cx).into_any_element()
     }
 }

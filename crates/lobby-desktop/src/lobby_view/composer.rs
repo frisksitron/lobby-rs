@@ -4,21 +4,26 @@
 //! [`ComposerEvent`], which owns the notifications and the feed.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
     sync::Weak,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, Corners,
-    DragMoveEvent, Entity, EventEmitter, ExternalPaths, Focusable as _, ImageFormat,
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardEntry, ClipboardItem, Context,
+    Corners, DragMoveEvent, Entity, EventEmitter, ExternalPaths, Focusable as _, ImageFormat,
     InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    Pixels, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     assets::IconName,
-    base::input::{
-        self, Cut, InlineToken, InlineTokenContext, InputContent, InputEvent, Paste, SelectAll,
-        TextareaState,
+    base::{
+        ElementExt as _,
+        input::{
+            self, Cut, InlineToken, InlineTokenContext, InputContent, InputEvent, Paste, SelectAll,
+            TextareaState,
+        },
     },
     canvas, div,
     prelude::FluentBuilder as _,
@@ -130,8 +135,8 @@ pub enum ComposerEvent {
     Dismiss(IssueKind),
     /// A Message went out: the feed follows it to the bottom.
     Sent,
-    /// Open the Lobby's emote picker to insert a `:name:` emote into the draft.
-    OpenEmotePicker,
+    /// Open the Lobby's emote picker anchored above the composer button.
+    OpenEmotePicker(Option<Bounds<Pixels>>),
 }
 
 /// The field's text and selection.
@@ -156,7 +161,7 @@ pub struct ComposerView {
     restored: Vec<String>,
     restore_queue: Vec<String>,
     restore_task: Option<Task<()>>,
-    drop_over: Option<(gpui_kit::Bounds<gpui_kit::Pixels>, Vec<PathBuf>)>,
+    drop_over: Option<(Bounds<Pixels>, Vec<PathBuf>)>,
     pastes: HashMap<u64, Task<()>>,
     next_paste: u64,
     picking: Option<Task<()>>,
@@ -176,6 +181,8 @@ pub struct ComposerView {
     emote_dismissed: Option<usize>,
     /// The emote menu was drawn at the last render, so a change event re-renders when it goes.
     emote_open: bool,
+    /// Last painted bounds of the composer's emote button, to anchor the emote picker above it.
+    emote_button_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     last_drafts: Vec<DraftAttachment>,
     last_members: Weak<BTreeMap<UserId, Member>>,
     last_emotes: Weak<BTreeMap<String, Emote>>,
@@ -289,6 +296,7 @@ impl ComposerView {
             emote_pick: 0,
             emote_dismissed: None,
             emote_open: false,
+            emote_button_bounds: Rc::new(Cell::new(None)),
             last_drafts: Vec::new(),
             last_members: Weak::new(),
             last_emotes: Weak::new(),
@@ -1168,16 +1176,32 @@ impl ComposerView {
                 .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
             COMPOSER_KEY_HEIGHT,
         );
-        let emote_btn = composer_key(
-            ui::Button::new("emote-button")
-                .accessibility_label("Emotes")
-                .icon(IconName::FaceGrinning)
-                .size(ui::Size::Dock)
-                .text_color(ink)
-                .tooltip("7TV Emotes (:emote)")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::OpenEmotePicker))),
-            COMPOSER_KEY_HEIGHT,
-        );
+        let emote_bounds = self.emote_button_bounds.clone();
+        let emote_down_bounds = emote_bounds.clone();
+        let emote_key_bounds = emote_bounds.clone();
+        let emote_btn = div()
+            .on_prepaint(move |bounds, _, _| emote_bounds.set(Some(bounds)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ComposerEvent::OpenEmotePicker(emote_down_bounds.get()));
+                }),
+            )
+            .child(composer_key(
+                ui::Button::new("emote-button")
+                    .accessibility_label("Emotes")
+                    .icon(IconName::FaceGrinning)
+                    .size(ui::Size::Dock)
+                    .text_color(ink)
+                    .tooltip("7TV Emotes (:emote)")
+                    .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
+                        if ev.is_keyboard() {
+                            cx.emit(ComposerEvent::OpenEmotePicker(emote_key_bounds.get()));
+                        }
+                    })),
+                COMPOSER_KEY_HEIGHT,
+            ));
         let bar = FormatBar::new(forward(cx, |v: &mut Self, format, window, cx| {
             v.format(format, window, cx)
         }))

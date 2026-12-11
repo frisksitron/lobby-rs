@@ -32,7 +32,7 @@ use super::{
     motion,
     tooltip::with_tooltip,
 };
-use crate::kit::{ActiveTheme as _, menu::DropdownMenu};
+use crate::kit::ActiveTheme as _;
 use crate::scale::u;
 
 /// The key context of a control that Enter and Space press while it has the focus. GPUI runs a
@@ -234,8 +234,6 @@ impl Selectable for Button {
         Button::selected(self, selected)
     }
 }
-
-impl DropdownMenu for Button {}
 
 impl Styled for Button {
     fn style(&mut self) -> &mut StyleRefinement {

@@ -47,7 +47,7 @@ pub const FOLD_FOR: Duration = Duration::from_millis(180);
 const CENTER_WIDTH: f32 = 380.;
 const CENTER_PAD: f32 = 12.;
 const CENTER_RADIUS: f32 = ui::overlay_radius(ui::BORDER + CENTER_PAD);
-const ENTRY_RADIUS: f32 = ui::nested_radius(CENTER_RADIUS, ui::BORDER + CENTER_PAD);
+const ENTRY_RADIUS: f32 = crate::scale::CONTROL_RADIUS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationRow {
@@ -362,6 +362,7 @@ impl RenderOnce for NotificationBell {
             let surface = reveal.apply(list(cx), Side::Top);
             deferred(Positioner::corner(Anchor::TopLeft, stood.get()).child(surface))
                 .with_priority(POPUP_PRIORITY)
+                .beyond_window()
         });
         let popover = Popover::new("notifications-popover")
             .anchor(Anchor::TopRight)

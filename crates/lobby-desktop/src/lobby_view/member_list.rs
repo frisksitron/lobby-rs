@@ -595,6 +595,7 @@ impl MemberList {
                     .child(card),
             )
             .with_priority(POPUP_PRIORITY)
+            .beyond_window()
             .into_any_element(),
         )
     }

@@ -41,7 +41,7 @@ pub use slider::Slider;
 pub use spinner::Spinner;
 pub use surface::{
     BORDER, SURFACE_PAD, SURFACE_RADIUS, Surface, enclosing_radius, filled_radius, nested_radius,
-    overlay_radius, popover_surface,
+    overlay_radius, popover_shadow, popover_surface,
 };
 pub(crate) use surface::{
     CHAT_RADIUS, PAGE_GUTTER, PAGE_INSET, PAGE_RADIUS, PAGE_TOP_INSET, chrome_gutters,

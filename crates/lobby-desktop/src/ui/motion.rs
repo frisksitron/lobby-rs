@@ -27,15 +27,14 @@ pub fn respond() -> Transition {
     Transition::new(Duration::from_millis(160))
 }
 
-/// A popup or a sheet opening, as [`respond`] does: about 0.8 of the spring it replaced to settle,
-/// as the switch's thumb is.
+/// A popup or a sheet opening, matching the kit's select dropdowns and Lobby's tooltips.
 fn appear() -> Transition {
-    Transition::new(Duration::from_millis(190))
+    Transition::new(Duration::from_millis(150))
 }
 
 /// A popup or a sheet closing.
 fn vanish() -> Transition {
-    Transition::new(Duration::from_millis(110))
+    Transition::new(Duration::from_millis(100))
 }
 
 /// How far a popup, a sheet or a new row travels as it comes in.

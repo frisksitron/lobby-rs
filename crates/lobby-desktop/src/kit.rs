@@ -68,7 +68,7 @@ pub mod dialog {
 }
 
 pub mod menu {
-    pub use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+    pub use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 }
 
 pub mod message_scroller {

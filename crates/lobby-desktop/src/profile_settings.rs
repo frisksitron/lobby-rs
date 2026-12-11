@@ -33,7 +33,7 @@ use lobby_protocol::{BlobId, Username};
 use crate::{
     components::{
         MediaImages,
-        banner::{banner_rim, right_fade_banner},
+        banner::{banner_backdrop, banner_rim, banner_shadowed},
         picture,
     },
     kit::ActiveTheme as _,
@@ -43,9 +43,11 @@ use crate::{
     ui::{self, Surface},
 };
 
-/// Exact 2x scale of a 204 x 42 Member row so the framing matches the sidebar card 1:1.
+/// Exact 2x scale of the default 248 x 42 Member row so framing matches the sidebar 1:1.
 const STAGE_W: f32 = BANNER_WIDTH as f32;
 const STAGE_H: f32 = BANNER_HEIGHT as f32;
+/// Keeps the stage inside Settings' centered content column (`COLUMN_MAX_W - 2 * PAGE_INSET`).
+const STAGE_MAX_W: f32 = 488.;
 const STAGE_RADIUS: f32 = 12.;
 const WHEEL_ZOOM_STEP: f32 = 0.10;
 const FRAMING_EPS: f32 = 0.001;
@@ -660,7 +662,9 @@ impl Render for ProfileSettingsView {
         }
 
         // Picture / banner position adjuster group.
-        let stage_w = STAGE_W.min((design_viewport(window).0 - 48.).max(260.));
+        let stage_w = STAGE_W
+            .min(STAGE_MAX_W)
+            .min((design_viewport(window).0 - 48.).max(260.));
         let stage_h = stage_w * (STAGE_H / STAGE_W);
         let scale_ratio = stage_w / STAGE_W;
         let cached_preview =
@@ -770,15 +774,24 @@ impl Render for ProfileSettingsView {
                             .rounded_full()
                             .bg(success),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let label = div()
                             .min_w_0()
                             .truncate()
+                            .text_color(fg)
+                            .child(preview_name.clone());
+                        div()
+                            .relative()
+                            .top(u(-scale_ratio))
+                            .min_w_0()
                             .text_size(u(24. * scale_ratio))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .child(preview_name),
-                    ),
+                            .child(if has_banner {
+                                banner_shadowed(preview_name, label, scale_ratio)
+                            } else {
+                                label
+                            })
+                    }),
             )
             .when(!has_banner, |d| {
                 d.child(
@@ -839,7 +852,7 @@ impl Render for ProfileSettingsView {
                 }))
             })
             .when_some(display_preview, |d, preview| {
-                d.child(right_fade_banner(preview, surface, STAGE_RADIUS, false))
+                d.child(banner_backdrop(preview, surface, STAGE_RADIUS, false))
             })
             .child(stage_overlay)
             .child(banner_rim(STAGE_RADIUS, rim_color))

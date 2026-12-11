@@ -1,11 +1,11 @@
-//! Compact emote & reaction picker dialog: used both from the message hover bar / context menu
-//! (Unicode quick reactions + Lobby 7TV emotes) and from the composer's emote button (insert
-//! `:name:` into the draft). Includes a one-click jump to the 7TV Emotes manager.
+//! Compact Slack/Discord-style emote & reaction picker popover: anchored near the composer's
+//! emote button (insert `:name:` into the draft) or near a Message's react button (toggle a
+//! Unicode or 7TV reaction). Includes a compact `+` action to add emotes from 7TV.
 
 use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window,
     assets::IconName,
@@ -16,29 +16,28 @@ use gpui_kit::{
 use lobby_protocol::{Emote, MessageId, seventv_reaction};
 
 use super::{
-    DIALOG_PAD_X, DIALOG_PAD_Y, ICON_SM,
-    controls::dialog_header,
+    BAR_CONTROL_H, ICON_SM,
     emote_images::{EmoteImages, EmoteSlot, emote_box, synced_emote_img},
 };
 use crate::{
-    kit::{ActiveTheme as _, WindowExt as _, dialog},
-    scale::{CONTROL_RADIUS, design_viewport, device, u},
+    kit::ActiveTheme as _,
+    scale::{CONTROL_RADIUS, u},
     session_entity::SessionEntity,
     ui::{self, Icon},
 };
 
-const DIALOG_W: f32 = 340.;
-const DIALOG_MARGIN: f32 = 24.;
+pub const PICKER_WIDTH: f32 = 260.;
+pub const PICKER_PAD: f32 = 10.;
+pub const PICKER_RADIUS: f32 = ui::overlay_radius(ui::BORDER + PICKER_PAD);
 const GRID_MAX_H: f32 = 220.;
-const TILE_H: f32 = 44.;
-const TILE_MIN_W: f32 = 44.;
+const TILE_H: f32 = 42.;
+const TILE_MIN_W: f32 = 42.;
 const EMOTE_H: f32 = 28.;
 
-const QUICK_UNICODE: &[&str] = &["👍", "❤️", "😂", "🔥", "🎉", "👀", "😮", "😢", "🙏", "💯"];
+const QUICK_UNICODE: &[&str] = &["👍", "❤️", "😂", "🔥", "🎉", "👀", "😮", "😢"];
 
 pub type OnInsertEmote = Rc<dyn Fn(Emote, &mut Window, &mut App)>;
 pub type OnReactEmote = Rc<dyn Fn(MessageId, String, bool, &mut Window, &mut App)>;
-pub type OnManageEmotes = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What picking an item does.
 pub enum EmotePickAction {
@@ -52,25 +51,30 @@ pub enum EmotePickAction {
     },
 }
 
+pub enum EmotePickerEvent {
+    Close,
+    Manage,
+}
+
 pub struct EmotePickerView {
     session: Entity<SessionEntity>,
     emotes: Entity<EmoteImages>,
     filter: Entity<InputState>,
     action: EmotePickAction,
-    on_manage: OnManageEmotes,
     _subscriptions: Vec<Subscription>,
 }
 
+impl EventEmitter<EmotePickerEvent> for EmotePickerView {}
+
 impl EmotePickerView {
-    fn new(
+    pub fn new(
         session: Entity<SessionEntity>,
         emotes: Entity<EmoteImages>,
         action: EmotePickAction,
-        on_manage: OnManageEmotes,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter Lobby emotes…"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let subscriptions = vec![
             cx.observe(&session, |_, _, cx| cx.notify()),
             cx.observe(&emotes, |_, _, cx| cx.notify()),
@@ -86,24 +90,13 @@ impl EmotePickerView {
             emotes,
             filter,
             action,
-            on_manage,
             _subscriptions: subscriptions,
-        }
-    }
-
-    fn title(&self) -> &'static str {
-        match self.action {
-            EmotePickAction::Insert(_) => "Emotes",
-            EmotePickAction::React { .. } => "Add reaction",
         }
     }
 
     fn pick_emote(&self, emote: Emote, window: &mut Window, cx: &mut Context<Self>) {
         match &self.action {
-            EmotePickAction::Insert(cb) => {
-                cb(emote, window, cx);
-                window.close_dialog(cx);
-            }
+            EmotePickAction::Insert(cb) => cb(emote, window, cx),
             EmotePickAction::React {
                 message_id,
                 reacted,
@@ -112,9 +105,9 @@ impl EmotePickerView {
                 let key = seventv_reaction(&emote.seven_tv_id);
                 let active = !reacted.contains(&key);
                 on_react(*message_id, key, active, window, cx);
-                window.close_dialog(cx);
             }
         }
+        cx.emit(EmotePickerEvent::Close);
     }
 
     fn pick_unicode(&self, emoji: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -126,7 +119,7 @@ impl EmotePickerView {
         {
             let active = !reacted.contains(emoji);
             on_react(*message_id, emoji.to_owned(), active, window, cx);
-            window.close_dialog(cx);
+            cx.emit(EmotePickerEvent::Close);
         }
     }
 }
@@ -158,35 +151,40 @@ impl Render for EmotePickerView {
             .unwrap_or_default();
         let total_emotes = self.session.read(cx).state().map_or(0, |s| s.emotes.len());
 
-        let header = dialog_header(self.title(), "emote-picker-close", cx);
-
         let unicode_row = match &self.action {
             EmotePickAction::React { reacted, .. } => {
                 let reacted = reacted.clone();
-                Some(div().flex().flex_wrap().gap(u(4.)).children(
-                    QUICK_UNICODE.iter().enumerate().map(|(ix, &emoji)| {
-                        let is_active = reacted.contains(emoji);
-                        div()
-                            .id(SharedString::from(format!("picker-unicode-{ix}")))
-                            .size(u(30.))
-                            .rounded(u(CONTROL_RADIUS))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .cursor_pointer()
-                            .when(is_active, |d| {
-                                d.bg(accent.opacity(0.22))
-                                    .border_1()
-                                    .border_color(accent.opacity(0.65))
-                            })
-                            .hover(move |s| s.bg(secondary))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.pick_unicode(emoji, window, cx);
-                            }))
-                            .child(emoji)
-                    }),
-                ))
+                Some(
+                    div()
+                        .pb(u(8.))
+                        .border_b_1()
+                        .border_color(border)
+                        .flex()
+                        .flex_wrap()
+                        .gap(u(2.))
+                        .children(QUICK_UNICODE.iter().enumerate().map(|(ix, &emoji)| {
+                            let is_active = reacted.contains(emoji);
+                            div()
+                                .id(SharedString::from(format!("picker-unicode-{ix}")))
+                                .size(u(28.))
+                                .rounded(u(CONTROL_RADIUS))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_sm()
+                                .cursor_pointer()
+                                .when(is_active, |d| {
+                                    d.bg(accent.opacity(0.22))
+                                        .border_1()
+                                        .border_color(accent.opacity(0.65))
+                                })
+                                .hover(move |s| s.bg(secondary))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.pick_unicode(emoji, window, cx);
+                                }))
+                                .child(emoji)
+                        })),
+                )
             }
             EmotePickAction::Insert(_) => None,
         };
@@ -200,7 +198,7 @@ impl Render for EmotePickerView {
             .into_iter()
             .map(|emote| {
                 let (w, h) = emote_box(emote.width, emote.height, EMOTE_H);
-                let tile_w = (w + 14.).max(TILE_MIN_W);
+                let tile_w = (w + 12.).max(TILE_MIN_W);
                 let slot = self
                     .emotes
                     .update(cx, |m, cx| m.slot(&emote.seven_tv_id, cx));
@@ -248,19 +246,29 @@ impl Render for EmotePickerView {
 
         let grid = if tiles.is_empty() {
             let empty_copy = if total_emotes == 0 {
-                "No 7TV emotes in this Lobby yet."
+                "No 7TV emotes yet"
             } else {
-                "No emotes match your filter."
+                "No matching emotes"
             };
             div()
-                .py(u(24.))
+                .py(u(16.))
                 .w_full()
                 .flex()
+                .flex_col()
                 .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(muted)
-                .child(empty_copy)
+                .gap(u(8.))
+                .child(div().text_xs().text_color(muted).child(empty_copy))
+                .when(total_emotes == 0, |d| {
+                    d.child(
+                        ui::Button::new("picker-empty-add")
+                            .size(ui::Size::Bar)
+                            .icon(IconName::Plus)
+                            .label("Add from 7TV")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(EmotePickerEvent::Manage);
+                            })),
+                    )
+                })
                 .into_any_element()
         } else {
             div()
@@ -274,89 +282,58 @@ impl Render for EmotePickerView {
                 .into_any_element()
         };
 
-        let on_manage = self.on_manage.clone();
-        let footer = div()
-            .w_full()
-            .pt(u(8.))
-            .border_t_1()
-            .border_color(border)
+        let search_row = div()
             .flex()
             .items_center()
-            .justify_between()
+            .gap(u(6.))
             .child(
                 div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("{total_emotes} Lobby emotes")),
+                    .flex_1()
+                    .min_w_0()
+                    .h(u(BAR_CONTROL_H))
+                    .px(u(8.))
+                    .rounded(u(CONTROL_RADIUS))
+                    .border_1()
+                    .border_color(ui::contrast::colours(cx).field_edge)
+                    .bg(secondary.opacity(0.45))
+                    .flex()
+                    .items_center()
+                    .gap(u(6.))
+                    .child(
+                        Icon::new(IconName::Search)
+                            .size(u(ICON_SM))
+                            .flex_shrink_0()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            ui::Field::new(&self.filter)
+                                .size(ui::Size::Bar)
+                                .appearance(false)
+                                .focus_ring(false)
+                                .text_color(fg),
+                        ),
+                    ),
             )
             .child(
                 ui::Button::new("picker-manage-emotes")
                     .size(ui::Size::Bar)
-                    .icon(IconName::Sparkles)
-                    .label("Add from 7TV")
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        on_manage(window, cx);
-                    }),
+                    .icon(IconName::Plus)
+                    .accessibility_label("Add from 7TV")
+                    .tooltip("Add from 7TV")
+                    .text_color(muted)
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(EmotePickerEvent::Manage);
+                    })),
             );
 
-        div().w_full().flex().flex_col().child(header).child(
-            div()
-                .px(u(DIALOG_PAD_X))
-                .pt(u(10.))
-                .pb(u(DIALOG_PAD_Y))
-                .flex()
-                .flex_col()
-                .gap(u(10.))
-                .children(unicode_row)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(6.))
-                        .child(
-                            Icon::new(IconName::Search)
-                                .size(u(ICON_SM))
-                                .text_color(muted),
-                        )
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                ui::Field::new(&self.filter)
-                                    .size(ui::Size::Bar)
-                                    .text_color(fg),
-                            ),
-                        ),
-                )
-                .when(total_emotes > 0, |d| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(muted)
-                            .child("7TV Emotes"),
-                    )
-                })
-                .child(grid)
-                .child(footer),
-        )
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(u(8.))
+            .child(search_row)
+            .children(unicode_row)
+            .child(grid)
     }
-}
-
-pub fn open_emote_picker(
-    session: Entity<SessionEntity>,
-    emotes: Entity<EmoteImages>,
-    action: EmotePickAction,
-    on_manage: OnManageEmotes,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let view = cx.new(|cx| EmotePickerView::new(session, emotes, action, on_manage, window, cx));
-    let width = DIALOG_W.min((design_viewport(window).0 - DIALOG_MARGIN).max(260.));
-    dialog::open(window, cx, move |dialog, window, _| {
-        dialog
-            .w(device(width, window))
-            .p_0()
-            .close_button(false)
-            .child(view.clone())
-    });
 }

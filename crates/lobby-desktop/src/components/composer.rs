@@ -9,16 +9,15 @@ use gpui_kit::{
 };
 use lobby_client::compose::Format;
 
-use super::{Callback, ICON_SM};
-use crate::kit::{
-    ActiveTheme as _,
-    menu::{DropdownMenu as _, PopupMenuItem},
-};
+use super::{Callback, ICON_SM, RevealMenu};
+use crate::kit::{ActiveTheme as _, menu::PopupMenuItem};
 use crate::scale::{device, u};
 use crate::ui;
 
 pub(crate) const COMPOSER_KEY_INSET: f32 = 5.;
 pub(crate) const COMPOSER_KEY_HEIGHT: f32 = ui::DOCK_HEIGHT - 2. * COMPOSER_KEY_INSET;
+/// Distance from a composer key's top edge so popovers clear the composer box with an 8 px gap.
+pub(crate) const COMPOSER_POPOVER_OFFSET: f32 = COMPOSER_KEY_INSET + ui::BORDER + 8.;
 
 pub(crate) fn composer_key(button: ui::Button, width: f32) -> ui::Button {
     button
@@ -176,56 +175,64 @@ impl RenderOnce for FormatBar {
         let has_active = !self.active.is_empty();
         let on = self.on_format;
         let active = self.active;
+        let trigger = composer_key(
+            ui::Button::new("format-menu")
+                .accessibility_label("Formatting")
+                .size(ui::Size::Bar)
+                .child(
+                    div()
+                        .text_size(u(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Aa"),
+                ),
+            COMPOSER_KEY_HEIGHT,
+        )
+        .text_color(cx.theme().muted_foreground)
+        .tooltip("Formatting")
+        .selected(has_active);
         div().child(
-            composer_key(
-                ui::Button::new("format-menu")
-                    .accessibility_label("Formatting")
-                    .size(ui::Size::Bar)
-                    .child(
-                        div()
-                            .text_size(u(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Aa"),
-                    ),
-                COMPOSER_KEY_HEIGHT,
+            RevealMenu::new(
+                "format-dropdown",
+                Anchor::BottomRight,
+                trigger,
+                move |menu, window, cx| {
+                    let (muted, primary) = (cx.theme().muted_foreground, cx.theme().primary);
+                    Format::ALL
+                        .into_iter()
+                        .fold(menu.min_w(device(220., window)), |menu, f| {
+                            let on = on.clone();
+                            let lit = active.contains(&f);
+                            menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div()
+                                        .id(format_id(f))
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            ui::Icon::new(format_icon(f))
+                                                .size(u(ICON_SM))
+                                                .when(lit, |i| i.text_color(primary)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_sm()
+                                                .when(lit, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                                .child(f.label()),
+                                        )
+                                        .child(
+                                            div().text_xs().text_color(muted).child(f.shortcut()),
+                                        )
+                                        .test_support()
+                                })
+                                .on_click(move |_, window, cx| on(f, window, cx)),
+                            )
+                        })
+                },
             )
-            .text_color(cx.theme().muted_foreground)
-            .tooltip("Formatting")
-            .selected(has_active)
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, window, cx| {
-                let (muted, primary) = (cx.theme().muted_foreground, cx.theme().primary);
-                Format::ALL
-                    .into_iter()
-                    .fold(menu.min_w(device(220., window)), |menu, f| {
-                        let on = on.clone();
-                        let lit = active.contains(&f);
-                        menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                div()
-                                    .id(format_id(f))
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        ui::Icon::new(format_icon(f))
-                                            .size(u(ICON_SM))
-                                            .when(lit, |i| i.text_color(primary)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_sm()
-                                            .when(lit, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                            .child(f.label()),
-                                    )
-                                    .child(div().text_xs().text_color(muted).child(f.shortcut()))
-                                    .test_support()
-                            })
-                            .on_click(move |_, window, cx| on(f, window, cx)),
-                        )
-                    })
-            }),
+            .offset(COMPOSER_POPOVER_OFFSET),
         )
     }
 }

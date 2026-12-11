@@ -26,16 +26,13 @@ use lobby_client::{LobbyOrigin, copy};
 use lobby_protocol::BlobId;
 
 use crate::components::{
-    AvatarSize, BAR_CONTROL_H, BarButton, Callback, ICON_SM, ICON_XS, MEMBER_CARD_PAD,
-    banner::{banner_rim, right_fade_banner},
+    AvatarSize, BAR_CONTROL_H, BarButton, Callback, ICON_SM, ICON_XS, MEMBER_CARD_PAD, RevealMenu,
+    banner::{BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed},
     member_panel::{card_line, separator},
     member_row::{COMPACT_ROW_GAP, COMPACT_ROW_PAD},
     truncated_text,
 };
-use crate::kit::{
-    ActiveTheme as _,
-    menu::{DropdownMenu as _, PopupMenuItem},
-};
+use crate::kit::{ActiveTheme as _, menu::PopupMenuItem};
 use crate::scale::{CONTROL_RADIUS, design_viewport, device, u};
 use crate::ui::{
     self,
@@ -43,11 +40,11 @@ use crate::ui::{
 };
 /// Keeps the connection label near the name; narrower windows shrink it further.
 pub const TRIGGER_MAX: f32 = 260.;
-/// Standardized minimum width for the Lobby pill when it has a banner (`136 x 28` = `4.86:1`,
-/// matching the `408 x 84` banner crop).
-const TRIGGER_BANNER_MIN: f32 = 136.;
-/// Dropdown Lobby row height so its ~280 x 54 box shares the same ~5:1 banner aspect ratio.
-const LOBBY_ROW_H: f32 = 54.;
+/// Standardized minimum width for the Lobby pill when it has a banner (inner `160 x 26`,
+/// matching the default `248 x 42` Member row's inner `246 x 40` ratio).
+const TRIGGER_BANNER_MIN: f32 = 162.;
+/// Dropdown Lobby row height so its ~280 x 48 box shares the same banner aspect ratio.
+const LOBBY_ROW_H: f32 = 48.;
 /// The trigger's padding, also kept by the lone app mark so it never moves between routes.
 const TRIGGER_PAD_X: f32 = COMPACT_ROW_PAD + 2.;
 const ROW_MARK: AvatarSize = AvatarSize::Menu;
@@ -200,15 +197,22 @@ impl RenderOnce for LobbySwitcher {
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| "Lobby".into());
         let has_banner = icon.is_some();
-        let label = div()
+        let label_fg = div()
             .debug_selector(|| "lobby-switcher-name".into())
-            .flex_1()
             .min_w_0()
             .truncate()
-            .text_size(u(14.))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(fg)
             .child(name.clone());
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .text_size(u(14.))
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .child(if has_banner {
+                banner_shadowed(name.clone(), label_fg, 1.)
+            } else {
+                label_fg
+            });
         let content = div()
             .relative()
             .flex_1()
@@ -259,18 +263,25 @@ impl RenderOnce for LobbySwitcher {
             // The name is already on the trigger.
             .tooltip(copy::SWITCHER_SHORTCUT)
             .when_some(icon, |b, img| {
-                b.child(right_fade_banner(img, title_bar_bg, CONTROL_RADIUS, false))
+                b.child(banner_backdrop(img, title_bar_bg, CONTROL_RADIUS, false))
             })
             .child(
                 content.child(
                     ui::Icon::new(IconName::ChevronsUpDown)
                         .size(u(ICON_XS))
                         .flex_shrink_0()
-                        .text_color(ui::chrome_secondary()),
+                        .text_color(if has_banner {
+                            fg
+                        } else {
+                            ui::chrome_secondary()
+                        }),
                 ),
             )
             .when(has_banner, |b| {
-                b.child(banner_rim(CONTROL_RADIUS, gpui_kit::white().opacity(0.10)))
+                b.child(banner_rim(
+                    CONTROL_RADIUS,
+                    gpui_kit::white().opacity(BANNER_RIM_ALPHA),
+                ))
             });
         let state = window.use_keyed_state("lobby-menu", cx, |_, _| LobbyMenu::default());
         let reveal = Reveal::new("lobby-menu", state.read(cx).open.is_some(), window, cx);
@@ -292,8 +303,11 @@ impl RenderOnce for LobbySwitcher {
             });
         let (entries, on_pick, icons) = (self.entries, self.on_pick, self.icons);
         let rows_state = state.clone();
-        let menu = trigger
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, _| {
+        let menu = RevealMenu::new(
+            "lobby-switcher-menu",
+            Anchor::TopLeft,
+            trigger,
+            move |menu, window, _| {
                 // No heading row: the kit's first Down selects index 0 even when it is a label, so
                 // a heading would swallow it.
                 let width = menu_width(window);
@@ -313,15 +327,16 @@ impl RenderOnce for LobbySwitcher {
                     add_row(width)
                         .on_click(move |_, window, cx| pick(SwitcherPick::Add, window, cx)),
                 )
+            },
+        )
+        // A press in the Lobby's menu closes the kit's under it; anything else closes both.
+        .on_open_change(move |open, _, cx| {
+            state.update(cx, |m, cx| {
+                if *open || !m.pressed {
+                    m.close(cx);
+                }
             })
-            // A press in the Lobby's menu closes the kit's under it; anything else closes both.
-            .on_open_change(move |open, _, cx| {
-                state.update(cx, |m, cx| {
-                    if *open || !m.pressed {
-                        m.close(cx);
-                    }
-                })
-            });
+        });
         BarButton::slot(menu, None)
             .debug_selector(|| "lobby-switcher-trigger".into())
             .min_w_0()
@@ -428,7 +443,8 @@ fn lobby_menu(
             .occlude()
             .child(panel),
     )
-    .with_priority(POPUP_PRIORITY)
+    .with_priority(POPUP_PRIORITY + 1)
+    .beyond_window()
     .into_any_element()
 }
 
@@ -538,10 +554,14 @@ fn lobby_row(
                         .right(u(-CURRENT_ROW_REACH))
                         .rounded(u(CONTROL_RADIUS))
                         .overflow_hidden()
-                        .child(right_fade_banner(img, popover_bg, CONTROL_RADIUS, false))
+                        .child(banner_backdrop(img, popover_bg, CONTROL_RADIUS, false))
                         .child(banner_rim(
                             CONTROL_RADIUS,
-                            gpui_kit::white().opacity(if entry.current { 0.16 } else { 0.08 }),
+                            gpui_kit::white().opacity(if entry.current {
+                                0.20
+                            } else {
+                                BANNER_RIM_ALPHA
+                            }),
                         )),
                 )
             })
@@ -554,13 +574,30 @@ fn lobby_row(
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .child(
-                        truncated_text(("switcher-name", ix), name)
+                    .child({
+                        let title_fg =
+                            truncated_text(("switcher-name", ix), name.clone()).text_color(fg);
+                        div()
+                            .min_w_0()
                             .text_sm()
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(fg),
-                    )
-                    .child(div().truncate().text_xs().text_color(muted).child(caption)),
+                            .child(if has_banner {
+                                banner_shadowed(name, title_fg, 1.)
+                            } else {
+                                title_fg
+                            })
+                    })
+                    .child({
+                        let cap_fg = div()
+                            .truncate()
+                            .text_color(if has_banner { fg.opacity(0.88) } else { muted })
+                            .child(caption.clone());
+                        div().min_w_0().text_xs().child(if has_banner {
+                            banner_shadowed(caption, cap_fg, 1.)
+                        } else {
+                            cap_fg
+                        })
+                    }),
             )
             .child(
                 div()

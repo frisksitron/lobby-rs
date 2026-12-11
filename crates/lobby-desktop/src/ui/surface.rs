@@ -1,18 +1,38 @@
 //! The surfaces Lobby's UI stands on.
 
-use gpui_kit::{App, Corners, Div, Hsla, IntoElement, ParentElement as _, Styled, div, rgb};
+use gpui_kit::{
+    App, BoxShadow, Corners, Div, Hsla, IntoElement, ParentElement as _, Styled, div, hsla, px, rgb,
+};
 
 use super::ChromeDrag;
 use crate::kit::ActiveTheme as _;
 use crate::scale::{CONTROL_RADIUS, u};
+
+/// Exact hairline ring and elevation shadow matching `gpui-component`'s `popover_style`, so
+/// Lobby's popovers, menus, cards and floating toolbars share one pixel-identical edge with kit
+/// menus and selects.
+pub fn popover_shadow(cx: &App) -> Vec<BoxShadow> {
+    let ring = cx.theme().foreground.opacity(0.10);
+    let ink = hsla(0., 0., 0., 0.10);
+    vec![
+        BoxShadow::new(px(0.), px(0.), ring) // px: matches kit popover ring
+            .blur_radius(px(0.)) // px: crisp 1px ring
+            .spread_radius(px(1.)), // px: 1px outer ring
+        BoxShadow::new(px(0.), px(4.), ink) // px: matches kit popover shadow
+            .blur_radius(px(3.)) // px: matches kit popover shadow
+            .spread_radius(px(-1.)), // px: matches kit popover shadow
+        BoxShadow::new(px(0.), px(2.), ink) // px: matches kit popover shadow
+            .blur_radius(px(2.)) // px: matches kit popover shadow
+            .spread_radius(px(-2.)), // px: matches kit popover shadow
+    ]
+}
 
 pub fn popover_surface<E: Styled>(element: E, radius: f32, cx: &App) -> E {
     let theme = cx.theme();
     element
         .bg(theme.popover)
         .text_color(theme.popover_foreground)
-        .border_1()
-        .border_color(theme.border)
+        .shadow(popover_shadow(cx))
         .rounded(u(radius))
 }
 
@@ -130,12 +150,12 @@ pub(crate) fn voice_join_ring(cx: &App) -> Hsla {
 }
 
 /// The corner of a box that floats over the window (a popover, a dialog, a toast) whose controls
-/// sit `inset` inside its edge. No rounder than a window surface: a control deeper than that is
-/// too far from the corner to follow its curve, and a rounder box only loses its corners.
+/// sit `inset` inside its edge. Capped at [`PAGE_RADIUS`] so every popup, card, menu and dialog
+/// shares the same crisp corner radius as the chat page and kit menus.
 pub const fn overlay_radius(inset: f32) -> f32 {
     let exact = enclosing_radius(CONTROL_RADIUS, inset);
-    if exact > SURFACE_RADIUS {
-        SURFACE_RADIUS
+    if exact > PAGE_RADIUS {
+        PAGE_RADIUS
     } else {
         exact
     }
@@ -157,14 +177,17 @@ impl Surface {
     }
 
     pub fn div(self, corners: Corners<f32>, cx: &App) -> Div {
-        div()
+        let base = div()
             .rounded_tl(u(corners.top_left))
             .rounded_tr(u(corners.top_right))
             .rounded_br(u(corners.bottom_right))
             .rounded_bl(u(corners.bottom_left))
-            .bg(self.ink(cx))
-            .border_1()
-            .border_color(cx.theme().border)
+            .bg(self.ink(cx));
+        if self == Surface::Menu {
+            base.shadow(popover_shadow(cx))
+        } else {
+            base.border_1().border_color(cx.theme().border)
+        }
     }
 
     /// The fill, also used to cut the ring around a presence dot out of its surface.

@@ -48,7 +48,7 @@ pub use rows::{FeedRow, GROUP_WITHIN_MS, MessageRow, Pending, feed_rows, with_ne
 use super::{
     BORDER, ICON_SM, ICON_XS, PULSE_FPS, SURFACE_PAD,
     attachment_card::{Cards, attachment_cards_with_radius},
-    banner::{banner_rim, right_fade_banner},
+    banner::{BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed},
     context_menu::{menu_frame, menu_item},
     emote_chip::EmoteChip,
     emote_images::{
@@ -72,7 +72,8 @@ use crate::{
 /// Author label above the first Message of a run by another Member; wears a banner pill when
 /// they have a banner, or stays plain text in the same slot so banners never shift layout.
 const AUTHOR_PILL_H: f32 = 24.;
-const AUTHOR_PILL_MIN_W: f32 = 124.;
+/// Matches the default 248 x 42 Member row's inner banner ratio (`246:40` vs `136:22`).
+const AUTHOR_PILL_MIN_W: f32 = 138.;
 const AUTHOR_PILL_PAD_X: f32 = 9.;
 /// Above the first Message of a run by one author.
 pub const GROUP_GAP: f32 = 14.;
@@ -155,7 +156,7 @@ pub enum MessageChange {
     Delete,
     Reply,
     React { emoji: String, active: bool },
-    OpenReactionPicker,
+    OpenReactionPicker(gpui_kit::Point<gpui_kit::Pixels>),
     JumpTo(MessageId),
 }
 
@@ -1145,25 +1146,39 @@ fn message_row(
                     .bg(Surface::Message.ink(cx))
             })
             .when_some(author_banner, |d, banner| {
-                d.child(right_fade_banner(
+                d.child(banner_backdrop(
                     banner,
                     Surface::Page.ink(cx),
                     pill_radius,
                     m.deactivated,
                 ))
             })
-            .child(
-                div()
+            .child({
+                let fg_label = div()
                     .relative()
                     .min_w_0()
                     .truncate()
+                    .text_color(if m.deactivated { muted } else { fg })
+                    .child(m.author.clone());
+                let label = if has_banner && !m.deactivated {
+                    banner_shadowed(m.author.clone(), fg_label, 1.)
+                } else {
+                    fg_label
+                };
+                div()
+                    .relative()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if m.deactivated { muted } else { fg })
-                    .child(m.author.clone()),
-            )
+                    .child(label)
+            })
             .when(has_banner, |d| {
-                d.child(banner_rim(pill_radius, gpui_kit::white().opacity(0.10)))
+                d.child(banner_rim(
+                    pill_radius,
+                    gpui_kit::white().opacity(BANNER_RIM_ALPHA),
+                ))
             })
     });
     let has_text = !m.markdown.trim().is_empty();
@@ -1458,8 +1473,7 @@ fn message_row(
             .px(u(4.))
             .py(u(2.))
             .rounded(u(crate::scale::CONTROL_RADIUS))
-            .border_1()
-            .border_color(border_color)
+            .shadow(ui::popover_shadow(cx))
             .bg(popover_color)
             .opacity(0.)
             .group_hover(SharedString::from(format!("msg-row-{key_str}")), |s| {
@@ -1506,8 +1520,14 @@ fn message_row(
                 .text_color(muted)
                 .hover(move |s| s.bg(secondary_color).text_color(fg))
                 .tooltip(|_, cx| ui::tooltip("More reactions & 7TV emotes", cx))
-                .on_click(move |_, window, cx| {
-                    on_pick_react(id, MessageChange::OpenReactionPicker, window, cx);
+                .on_mouse_down(gpui_kit::MouseButton::Left, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    on_pick_react(
+                        id,
+                        MessageChange::OpenReactionPicker(ev.position),
+                        window,
+                        cx,
+                    );
                 })
                 .child(Icon::new(IconName::FaceGrinning).size(u(ICON_XS))),
         );
@@ -1657,8 +1677,13 @@ fn message_menu(
                 }
                 let on_more = on_react.clone();
                 sub.item(menu_item("menu-react-more", "7TV & more…").on_click(
-                    move |_, window, cx| {
-                        on_more(id, MessageChange::OpenReactionPicker, window, cx);
+                    move |ev, window, cx| {
+                        on_more(
+                            id,
+                            MessageChange::OpenReactionPicker(ev.position()),
+                            window,
+                            cx,
+                        );
                     },
                 ))
             });

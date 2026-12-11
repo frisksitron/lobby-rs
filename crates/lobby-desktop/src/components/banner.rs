@@ -1,22 +1,29 @@
-//! Shared right-fade banner backdrop for Member rows, the Lobby switcher and chat author pills.
-//! The image and its gradient scrim sit inside the outer `1 px` rim with `nested_radius`, so no
-//! bright image pixel peeks past the rounded corner curve.
+//! Shared full-bleed banner backdrop and crisp two-step text drop shadow for Member rows, the
+//! Lobby switcher, chat author pills and banner previews. The image sits inside the outer `1 px`
+//! rim with `nested_radius`, so no bright image pixel peeks past the rounded corner curve.
 
 use gpui_kit::{
-    Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    Styled as _, StyledImage as _, div, img, linear_color_stop, linear_gradient,
+    Div, Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
+    SharedString, Styled as _, StyledImage as _, div, img, prelude::FluentBuilder as _,
 };
 
 use crate::scale::u;
 use crate::ui::{BORDER, nested_radius};
 
-pub const BANNER_OPACITY: f32 = 0.60;
-const BANNER_LEFT_ALPHA: f32 = 0.76;
-const BANNER_RIGHT_ALPHA: f32 = 0.13;
-const BANNER_OFFLINE_SCALE: f32 = 0.40;
+pub const BANNER_OPACITY: f32 = 1.0;
+const BANNER_OFFLINE_OPACITY: f32 = 0.36;
+pub const BANNER_RIM_ALPHA: f32 = 0.12;
 
-/// Faded banner image with a left-to-right gradient scrim back into `surface`.
-pub fn right_fade_banner(
+const SHADOW_NEAR_Y: f32 = 1.;
+const SHADOW_FAR_Y: f32 = 2.;
+const SHADOW_NEAR_ALPHA: f32 = 0.92;
+const SHADOW_FAR_ALPHA: f32 = 0.45;
+/// Extra vertical bleed keeps descender drop shadows unclipped while `overflow_hidden` truncates.
+const SHADOW_BLEED: f32 = 2.;
+
+/// Full-bleed banner image. Active banners render completely opaque over `surface`; dimmed
+/// (offline or deactivated) banners drop the opaque backing so they recede into the sidebar chrome.
+pub fn banner_backdrop(
     image: ImageSource,
     surface: Hsla,
     radius: f32,
@@ -24,22 +31,17 @@ pub fn right_fade_banner(
 ) -> impl IntoElement {
     let inner = nested_radius(radius, BORDER);
     let opacity = if dimmed {
-        BANNER_OPACITY * BANNER_OFFLINE_SCALE
+        BANNER_OFFLINE_OPACITY
     } else {
         BANNER_OPACITY
     };
-    let scrim = linear_gradient(
-        90.,
-        linear_color_stop(surface.opacity(BANNER_LEFT_ALPHA), 0.10),
-        linear_color_stop(surface.opacity(BANNER_RIGHT_ALPHA), 0.96),
-    );
     div()
         .absolute()
         .inset(u(BORDER))
         .flex()
         .rounded(u(inner))
         .overflow_hidden()
-        .bg(surface)
+        .when(!dimmed, |d| d.bg(surface))
         .child(
             img(image)
                 .debug_selector(|| "banner-img".into())
@@ -48,7 +50,32 @@ pub fn right_fade_banner(
                 .object_fit(ObjectFit::Cover)
                 .opacity(opacity),
         )
-        .child(div().absolute().inset_0().rounded(u(inner)).bg(scrim))
+}
+
+/// Wraps a single-line label over an active banner with a crisp two-step downward drop shadow.
+/// Inherits font size, line height and weight from its parent so shadows truncate identically to
+/// `foreground`. `scale` is `1.` at normal UI size and `scale_ratio` on magnified crop stages.
+pub fn banner_shadowed(text: SharedString, foreground: impl IntoElement, scale: f32) -> Div {
+    let bleed = SHADOW_BLEED * scale;
+    let layer = |dy: f32, alpha: f32| {
+        div()
+            .absolute()
+            .top(u(bleed + dy * scale))
+            .left_0()
+            .right_0()
+            .truncate()
+            .text_color(gpui_kit::black().opacity(alpha))
+            .child(text.clone())
+    };
+    div()
+        .relative()
+        .min_w_0()
+        .overflow_hidden()
+        .py(u(bleed))
+        .my(u(-bleed))
+        .child(layer(SHADOW_FAR_Y, SHADOW_FAR_ALPHA))
+        .child(layer(SHADOW_NEAR_Y, SHADOW_NEAR_ALPHA))
+        .child(foreground)
 }
 
 /// Crisp `1 px` rim drawn over a banner card so corners stay clean against dark chrome.
@@ -87,7 +114,7 @@ mod tests {
                 .h(u(self.h))
                 .rounded(u(self.radius))
                 .overflow_hidden()
-                .child(right_fade_banner(
+                .child(banner_backdrop(
                     ImageSource::Render(self.img.clone()),
                     gpui_kit::black(),
                     self.radius,

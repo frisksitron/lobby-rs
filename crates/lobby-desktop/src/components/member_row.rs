@@ -16,7 +16,7 @@ use lobby_protocol::{BlobId, Presence, UserId, VoiceState};
 
 use super::{
     Callback, Sharer, Tile, TilePress, WatchTile,
-    banner::{banner_rim, right_fade_banner},
+    banner::{BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed},
     member_avatar::presence_badge_on,
     tokens::{AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, ICON_MD},
     truncated_text,
@@ -42,6 +42,11 @@ pub(crate) const COMPACT_ROW_GAP: f32 = 11.;
 const MARK_GAP: f32 = 4.;
 const DOT_SIZE: f32 = 8.;
 const BANNER_ROW_GAP: f32 = 8.;
+/// Optically centres Figtree's cap/x-height midpoint with the 8 px presence dot inside the 42 px
+/// card (Windows DirectWrite places the baseline slightly low inside a 20 px line box).
+const NAME_OPTICAL_NUDGE: f32 = -1.;
+/// Darker pill well behind Muted/Deafened marks so they stay crisp over 100% opaque banners.
+const BANNER_STATUS_WELL_ALPHA: f32 = 0.42;
 /// Uniform outward expansion of the purple Voice backdrop around full-width Member cards when
 /// anyone is in Voice, keeping banner artwork unscaled, corners concentric, and a 2 px gap above
 /// the next row without shifting members underneath.
@@ -329,7 +334,7 @@ impl RenderOnce for MemberRow {
         let speaking_rim = success.opacity(0.90);
         let rim = if has_banner {
             Some(ui::motion::mix(
-                gpui_kit::white().opacity(0.08),
+                gpui_kit::white().opacity(BANNER_RIM_ALPHA),
                 speaking_rim,
                 speak_t,
             ))
@@ -407,7 +412,7 @@ impl RenderOnce for MemberRow {
                     d.h(u(ui::BAR_CONTROL_H))
                         .px(u(STATUS_PILL_PAD))
                         .rounded_full()
-                        .bg(ui::voice_control_well())
+                        .bg(gpui_kit::black().opacity(BANNER_STATUS_WELL_ALPHA))
                 })
                 .children(deafened)
                 .children(mic)
@@ -433,8 +438,19 @@ impl RenderOnce for MemberRow {
                     })
                     .child(dot),
             )
-            .child(
+            .child({
+                let label = truncated_text(name_id, row.name.clone()).debug_selector({
+                    let name = row.name.clone();
+                    move || format!("member-name-{name}")
+                });
+                let name_el = if has_banner && !dimmed && self.known {
+                    banner_shadowed(row.name.clone(), label, 1.)
+                } else {
+                    label
+                };
                 div()
+                    .relative()
+                    .top(u(NAME_OPTICAL_NUDGE))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -448,11 +464,8 @@ impl RenderOnce for MemberRow {
                         FontWeight::NORMAL
                     })
                     .text_color(if dimmed || !self.known { muted } else { fg })
-                    .child(truncated_text(name_id, row.name.clone()).debug_selector({
-                        let name = row.name.clone();
-                        move || format!("member-name-{name}")
-                    })),
-            )
+                    .child(name_el)
+            })
             .when(has_tile || has_status, |d| {
                 d.child(
                     div()
@@ -512,7 +525,7 @@ impl RenderOnce for MemberRow {
             })
         })
         .when_some(self.image, |b, img| {
-            b.child(right_fade_banner(
+            b.child(banner_backdrop(
                 img,
                 banner_surface,
                 card_radius,

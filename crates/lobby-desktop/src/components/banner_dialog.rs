@@ -16,18 +16,18 @@ use lobby_client::banner::{
 };
 
 use super::{
-    banner::{banner_rim, right_fade_banner},
+    banner::{banner_backdrop, banner_rim, banner_shadowed},
     controls::{DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header},
 };
 use crate::kit::{ActiveTheme as _, WindowExt as _, dialog};
 use crate::scale::{design_viewport, device, u};
 use crate::ui::{self, Icon, Surface};
 
-/// Exact 2x scale of a 204 x 42 Member row so the framing matches the sidebar card 1:1.
+/// Exact 2x scale of the default 248 x 42 Member row so framing matches the sidebar 1:1.
 const STAGE_W: f32 = BANNER_WIDTH as f32;
 const STAGE_H: f32 = BANNER_HEIGHT as f32;
 const STAGE_RADIUS: f32 = 12.;
-const DIALOG_W: f32 = 456.;
+const DIALOG_W: f32 = 536.;
 const WHEEL_ZOOM_STEP: f32 = 0.10;
 
 #[derive(Debug, Clone)]
@@ -158,7 +158,6 @@ impl Render for BannerDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let fg = theme.foreground;
-        let muted = theme.muted_foreground;
         let danger = theme.danger;
         let surface = Surface::Sheet.ink(cx);
         let stage_w = STAGE_W.min((design_viewport(window).0 - 64.).max(260.));
@@ -229,12 +228,20 @@ impl Render for BannerDialog {
                 )
                 .child(
                     div()
+                        .relative()
+                        .top(u(-scale_ratio))
                         .min_w_0()
-                        .truncate()
                         .text_size(u(24. * scale_ratio))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg)
-                        .child(name.clone()),
+                        .child(banner_shadowed(
+                            name.clone(),
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(fg)
+                                .child(name.clone()),
+                            scale_ratio,
+                        )),
                 ),
             BannerTarget::Lobby { name } => div()
                 .relative()
@@ -247,17 +254,23 @@ impl Render for BannerDialog {
                 .child(
                     div()
                         .min_w_0()
-                        .truncate()
                         .text_size(u(26. * scale_ratio))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child(name.clone()),
+                        .child(banner_shadowed(
+                            name.clone(),
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(fg)
+                                .child(name.clone()),
+                            scale_ratio,
+                        )),
                 )
                 .child(
                     Icon::new(IconName::ChevronsUpDown)
                         .size(u(22. * scale_ratio))
                         .flex_shrink_0()
-                        .text_color(muted),
+                        .text_color(fg),
                 ),
         };
 
@@ -285,7 +298,7 @@ impl Render for BannerDialog {
                 };
                 this.adjust_zoom(delta, cx);
             }))
-            .child(right_fade_banner(
+            .child(banner_backdrop(
                 ImageSource::Render(self.preview.clone()),
                 surface,
                 STAGE_RADIUS,

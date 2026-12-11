@@ -41,7 +41,7 @@ use crate::{
 };
 
 const SHEET_RADIUS: f32 = ui::overlay_radius(ui::BORDER + SURFACE_PAD);
-const SHEET_ROW_RADIUS: f32 = ui::filled_radius(SHEET_RADIUS, ui::BORDER + SURFACE_PAD);
+const SHEET_ROW_RADIUS: f32 = crate::scale::CONTROL_RADIUS;
 const SCROLL_THUMB_W: f32 = 4.;
 const SCROLL_THUMB_INSET: f32 = (SURFACE_PAD - SCROLL_THUMB_W) / 2.;
 /// Vertical room inside the scrolling member list so the 3 px focus ring is never clipped at the

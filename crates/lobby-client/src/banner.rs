@@ -1,5 +1,5 @@
 //! Client-side framing and cropping for Member and Lobby banner images.
-//! Pure CPU work: decodes a chosen picture upright, renders live `408 x 84` BGRA frames for the
+//! Pure CPU work: decodes a chosen picture upright, renders live `496 x 84` BGRA frames for the
 //! desktop crop preview, and encodes the framed banner to JPEG for upload.
 
 use std::{io::Cursor, path::Path, sync::Arc};
@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ClientStore, LobbyOrigin, SavedBannerMeta, atomic};
 
-/// Output banner dimensions (2x DPI of a 204 x 42 Member row).
-pub const BANNER_WIDTH: u32 = 408;
+/// Output banner dimensions (2x DPI of the default 248 x 42 Member row).
+pub const BANNER_WIDTH: u32 = 496;
 pub const BANNER_HEIGHT: u32 = 84;
 pub const BANNER_MAX_ZOOM: f32 = 3.0;
 const SOURCE_CAP_EDGE: u32 = 1280;

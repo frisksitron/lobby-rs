@@ -12,6 +12,7 @@ pub mod connection_notice;
 pub mod context_menu;
 pub mod controls;
 pub mod draft_strip;
+pub mod dropdown_menu;
 pub mod emote_chip;
 pub mod emote_dialog;
 pub mod emote_images;
@@ -68,11 +69,13 @@ pub use auth::{
     feedback_line, inline_row, primary_button, quiet_link, status_mark, tag, waiting_mark,
 };
 pub use avatar::{Avatar, initials};
-pub use banner::{banner_rim, right_fade_banner};
+pub use banner::{BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed};
 pub use banner_dialog::{BannerDialog, BannerTarget, open_banner_dialog};
 pub use bar_button::BarButton;
 pub use code_input::{CodeInput, CodeTyped, CodeTyping};
-pub(crate) use composer::{COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, composer_key};
+pub(crate) use composer::{
+    COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, COMPOSER_POPOVER_OFFSET, composer_key,
+};
 pub use composer::{ComposerBanner, FormatBar};
 pub use connection_notice::{
     ConnectionAction, ConnectionNotice, ConnectionTone, connection_notice, tone_color,
@@ -80,13 +83,16 @@ pub use connection_notice::{
 pub(crate) use controls::{DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header};
 pub use controls::{confirm_alert, page_select, step_input};
 pub use draft_strip::{DRAFT_STRIP_H, draft_strip};
+pub use dropdown_menu::RevealMenu;
 pub use emote_dialog::open_emote_manager;
 pub use emote_images::{
     EmoteImages, EmotePictureOf, EmoteSlot, EmoteTexture, REPLY_EMOTE_HEIGHT, SnippetPart,
     emote_box, emote_pictures, render_emote_snippet, snippet_parts, synced_emote_img,
 };
 pub use emote_menu::emote_menu;
-pub use emote_picker::{EmotePickAction, open_emote_picker};
+pub use emote_picker::{
+    EmotePickAction, EmotePickerEvent, EmotePickerView, PICKER_PAD, PICKER_RADIUS, PICKER_WIDTH,
+};
 pub use feed::{
     ChangeMessage, ContentColumn, Feed, FeedAction, FeedRow, MessageChange, MessageRow, Pending,
     TypingLine, feed_row, feed_rows,

@@ -15,7 +15,7 @@ use crate::ui;
 
 #[cfg(target_os = "linux")]
 const WINDOW_RADIUS: usize = 12;
-const DIALOG_FOR: Duration = Duration::from_millis(180);
+const DIALOG_FOR: Duration = Duration::from_millis(150);
 /// Stop blinking the caret after a quiet pause so an active, idle window redraws nothing.
 const CARET_BLINK_IDLE: Duration = Duration::from_secs(10);
 const LOOK: &str = include_str!("../themes/look.json");
@@ -71,8 +71,7 @@ pub fn apply(settings: &Settings, cx: &mut App) {
         let corner = crate::lobby_view::page_corner(scale);
         toasts.margins.top = crate::lobby_view::toast_margin(corner.top, scale);
         toasts.margins.right = crate::lobby_view::toast_margin(corner.right, scale);
-        // The kit's dialogs fade in and settle 4 px, easing out like a popup. The attachment
-        // progress ring reads the duration too, so it stays at the kit's 180 ms.
+        // The kit's dialogs fade in and settle 4 px, easing out on the same 150 ms beat as popups.
         let motion = &mut theme.motion;
         motion.duration_normal = DIALOG_FOR;
         motion.easing_enter = Easing::Custom(Rc::new(ui::motion::ease_out));
