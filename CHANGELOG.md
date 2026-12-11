@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.1 (2026-12-11)
+
+### New
+
+- Move Notifications to its own category and use radio switches
+- Add first-time tray and Screen Share hints and unify edit banner
+
+### Fixed
+
+- Keep online status indicator green while in Voice
+- Fix narrow-window Members sheet rendering
+
 ## 0.4.0 (2026-12-11)
 
 ### New
