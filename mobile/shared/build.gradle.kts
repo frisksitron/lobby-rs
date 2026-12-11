@@ -13,9 +13,50 @@ plugins {
 
 val repoRoot: File = layout.projectDirectory.dir("../..").asFile
 val ffiCrateDir: File = repoRoot.resolve("crates/lobby-ffi")
-val rustLibOut: File = repoRoot.resolve("target/aarch64-linux-android/debug/liblobby_ffi.so")
 val generatedUniFfiDir = layout.buildDirectory.dir("generated/uniffi")
 val pinnedNdkVersion = "28.2.13676358"
+
+data class AndroidRustTarget(
+    val abi: String,
+    val rustTriple: String,
+    val clangPrefix: String,
+    val cargoEnvSuffix: String,
+    val cargoLinkerEnv: String,
+    val taskName: String,
+)
+
+val supportedTargets = mapOf(
+    "arm64-v8a" to AndroidRustTarget(
+        abi = "arm64-v8a",
+        rustTriple = "aarch64-linux-android",
+        clangPrefix = "aarch64-linux-android28",
+        cargoEnvSuffix = "aarch64_linux_android",
+        cargoLinkerEnv = "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER",
+        taskName = "buildRustAndroidArm64",
+    ),
+    "x86_64" to AndroidRustTarget(
+        abi = "x86_64",
+        rustTriple = "x86_64-linux-android",
+        clangPrefix = "x86_64-linux-android28",
+        cargoEnvSuffix = "x86_64_linux_android",
+        cargoLinkerEnv = "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER",
+        taskName = "buildRustAndroidX86_64",
+    ),
+)
+
+val requestedAbis: List<String> = (findProperty("lobbyAbis") as? String)
+    ?.split(",")
+    ?.map(String::trim)
+    ?.filter(String::isNotEmpty)
+    ?.ifEmpty { null }
+    ?: listOf("arm64-v8a")
+
+val activeTargets: List<AndroidRustTarget> = requestedAbis.map { abi ->
+    supportedTargets[abi] ?: error("Unsupported Android ABI in -PlobbyAbis: $abi")
+}
+
+val primaryTarget: AndroidRustTarget = activeTargets.first()
+val rustLibOut: File = repoRoot.resolve("target/${primaryTarget.rustTriple}/debug/liblobby_ffi.so")
 
 fun resolveAndroidNdkDir(): File {
     val envNdk = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
@@ -77,6 +118,7 @@ kotlin {
             dependencies {
                 implementation(libs.kotlinx.coroutines.android)
                 implementation(libs.androidx.activity.compose)
+                implementation(libs.androidx.browser)
                 implementation(libs.coil.gif)
                 implementation(libs.telephoto.zoomable.coil3)
                 implementation(libs.androidx.core.telecom)
@@ -86,39 +128,42 @@ kotlin {
     }
 }
 
-val buildRustAndroidArm64 = tasks.register<Exec>("buildRustAndroidArm64") {
-    workingDir = repoRoot
-    doFirst {
-        val ndkDir = resolveAndroidNdkDir()
-        val isWindows = System.getProperty("os.name").lowercase().contains("win")
-        val hostTag = when {
-            isWindows -> "windows-x86_64"
-            System.getProperty("os.name").lowercase().contains("mac") -> "darwin-x86_64"
-            else -> "linux-x86_64"
-        }
-        val llvmBin = ndkDir.resolve("toolchains/llvm/prebuilt/$hostTag/bin")
-        val ext = if (isWindows) ".cmd" else ""
-        val arExt = if (isWindows) ".exe" else ""
-        val cc = llvmBin.resolve("aarch64-linux-android28-clang$ext").absolutePath
-        val cxx = llvmBin.resolve("aarch64-linux-android28-clang++$ext").absolutePath
-        val ar = llvmBin.resolve("llvm-ar$arExt").absolutePath
-        val toolchain = ndkDir.resolve("build/cmake/android.toolchain.cmake").absolutePath
+fun registerRustAndroidBuildTask(target: AndroidRustTarget) =
+    tasks.register<Exec>(target.taskName) {
+        workingDir = repoRoot
+        doFirst {
+            val ndkDir = resolveAndroidNdkDir()
+            val isWindows = System.getProperty("os.name").lowercase().contains("win")
+            val hostTag = when {
+                isWindows -> "windows-x86_64"
+                System.getProperty("os.name").lowercase().contains("mac") -> "darwin-x86_64"
+                else -> "linux-x86_64"
+            }
+            val llvmBin = ndkDir.resolve("toolchains/llvm/prebuilt/$hostTag/bin")
+            val ext = if (isWindows) ".cmd" else ""
+            val arExt = if (isWindows) ".exe" else ""
+            val cc = llvmBin.resolve("${target.clangPrefix}-clang$ext").absolutePath
+            val cxx = llvmBin.resolve("${target.clangPrefix}-clang++$ext").absolutePath
+            val ar = llvmBin.resolve("llvm-ar$arExt").absolutePath
+            val toolchain = ndkDir.resolve("build/cmake/android.toolchain.cmake").absolutePath
 
-        environment("ANDROID_NDK_HOME", ndkDir.absolutePath)
-        environment("ANDROID_NDK_ROOT", ndkDir.absolutePath)
-        environment("CC_aarch64_linux_android", cc)
-        environment("CXX_aarch64_linux_android", cxx)
-        environment("AR_aarch64_linux_android", ar)
-        environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", cc)
-        environment("CMAKE_TOOLCHAIN_FILE", toolchain)
-        environment("ANDROID_ABI", "arm64-v8a")
-        environment("ANDROID_PLATFORM", "android-28")
+            environment("ANDROID_NDK_HOME", ndkDir.absolutePath)
+            environment("ANDROID_NDK_ROOT", ndkDir.absolutePath)
+            environment("CC_${target.cargoEnvSuffix}", cc)
+            environment("CXX_${target.cargoEnvSuffix}", cxx)
+            environment("AR_${target.cargoEnvSuffix}", ar)
+            environment(target.cargoLinkerEnv, cc)
+            environment("CMAKE_TOOLCHAIN_FILE", toolchain)
+            environment("ANDROID_ABI", target.abi)
+            environment("ANDROID_PLATFORM", "android-28")
+        }
+        commandLine("cargo", "build", "-p", "lobby-ffi", "--target", target.rustTriple)
     }
-    commandLine("cargo", "build", "-p", "lobby-ffi", "--target", "aarch64-linux-android")
-}
+
+val rustBuildTasks = supportedTargets.values.associate { it.abi to registerRustAndroidBuildTask(it) }
 
 val generateUniFfiBindings = tasks.register<Exec>("generateUniFfiBindings") {
-    dependsOn(buildRustAndroidArm64)
+    dependsOn(rustBuildTasks.getValue(primaryTarget.abi))
     workingDir = repoRoot
     inputs.file(rustLibOut)
     inputs.file(ffiCrateDir.resolve("uniffi.toml"))

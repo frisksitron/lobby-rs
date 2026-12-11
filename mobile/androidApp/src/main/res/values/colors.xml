@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lobby_chrome">#1A1C2C</color>
+    <color name="lobby_background">#0B0E17</color>
+    <color name="lobby_primary">#58359D</color>
+</resources>

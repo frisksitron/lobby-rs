@@ -1,12 +1,21 @@
 package io.github.frisksitron.lobby.mobile.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,37 +29,83 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.frisksitron.lobby.mobile.HapticKind
 import io.github.frisksitron.lobby.mobile.model.AppScreen
 import io.github.frisksitron.lobby.mobile.model.AppUiState
 import io.github.frisksitron.lobby.mobile.model.LocalBannerCache
 import io.github.frisksitron.lobby.mobile.model.LocalLobbyImageLoader
 import io.github.frisksitron.lobby.mobile.model.LobbyAppModel
 import io.github.frisksitron.lobby.mobile.model.rememberBannerBitmap
+import io.github.frisksitron.lobby.mobile.rememberHaptics
 import io.github.frisksitron.lobby.mobile.theme.LobbyColors
 import io.github.frisksitron.lobby.mobile.theme.LobbyRadius
 import io.github.frisksitron.lobby.mobile.theme.LobbyTheme
 import uniffi.lobby_ffi.MobileLobby
+import uniffi.lobby_ffi.MobileNotificationLevel
+
+private enum class ScreenRoute {
+    HOME,
+    ENTRY,
+    CHAT,
+}
+
+private fun AppScreen.route(): ScreenRoute = when (this) {
+    is AppScreen.Home -> ScreenRoute.HOME
+    is AppScreen.Entry -> ScreenRoute.ENTRY
+    is AppScreen.Chat -> ScreenRoute.CHAT
+}
 
 @Composable
 fun LobbyApp(model: LobbyAppModel = viewModel { LobbyAppModel() }) {
     val state by model.state.collectAsState()
     val speakerphoneOn by model.speakerphoneOn.collectAsState()
     val audioRouteLabel by model.audioRouteLabel.collectAsState()
+    val availableRoutes by model.availableAudioRoutes.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Retain the latest Entry/Chat payloads solely for smooth exit animations while keeping
+    // the active route bound directly to the live `state.screen` updates.
+    var lastEntry by remember { mutableStateOf<AppScreen.Entry?>(null) }
+    var lastChat by remember { mutableStateOf<AppScreen.Chat?>(null) }
+    when (val current = state.screen) {
+        is AppScreen.Entry -> lastEntry = current
+        is AppScreen.Chat -> lastChat = current
+        is AppScreen.Home -> Unit
+    }
+
+    LaunchedEffect(model) {
+        model.toasts.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
 
     CompositionLocalProvider(
         LocalBannerCache provides model.banners,
@@ -62,48 +117,109 @@ fun LobbyApp(model: LobbyAppModel = viewModel { LobbyAppModel() }) {
                     .fillMaxSize()
                     .background(LobbyColors.Sheet),
             ) {
-                when (val screen = state.screen) {
-                    is AppScreen.Home -> HomeScreen(
-                        state = state,
-                        onAddLobby = { model.startEntry() },
-                        onOpenLobby = { model.openSavedLobby(it) },
-                        onRemoveLobby = { model.removeSavedLobby(it) },
-                    )
+                AnimatedContent(
+                    targetState = state.screen.route(),
+                    transitionSpec = {
+                        val forward = targetState.ordinal >= initialState.ordinal
+                        val slideIn = slideInHorizontally(tween(240)) { w -> if (forward) w / 6 else -w / 6 }
+                        val slideOut = slideOutHorizontally(tween(180)) { w -> if (forward) -w / 10 else w / 10 }
+                        (fadeIn(tween(220)) + slideIn) togetherWith (fadeOut(tween(150)) + slideOut)
+                    },
+                    label = "appScreen",
+                ) { route ->
+                    when (route) {
+                        ScreenRoute.HOME -> HomeScreen(
+                            state = state,
+                            onAddLobby = { model.startEntry() },
+                            onOpenLobby = { model.openSavedLobby(it) },
+                            onRemoveLobby = { model.removeSavedLobby(it) },
+                        )
 
-                    is AppScreen.Entry -> EntryScreen(
-                        view = screen.view,
-                        onCancel = { model.cancelEntry() },
-                        onConnectAddress = { model.entryConnect(it) },
-                        onEdited = { model.entryEdited() },
-                        onSendCode = { model.entrySendCode(it) },
-                        onResend = { model.entryResendCode() },
-                        onSubmitCode = { model.entrySubmitCode(it) },
-                        onPickName = { model.entryPickName(it) },
-                        onCheckNow = { model.entryCheckNow() },
-                        onBack = { model.entryBack() },
-                    )
+                        ScreenRoute.ENTRY -> {
+                            val entryScreen = (state.screen as? AppScreen.Entry) ?: lastEntry
+                            if (entryScreen != null) {
+                                EntryScreen(
+                                    view = entryScreen.view,
+                                    onCancel = { model.cancelEntry() },
+                                    onConnectAddress = { model.entryConnect(it) },
+                                    onEdited = { model.entryEdited() },
+                                    onSendCode = { model.entrySendCode(it) },
+                                    onResend = { model.entryResendCode() },
+                                    onSubmitCode = { model.entrySubmitCode(it) },
+                                    onPickName = { model.entryPickName(it) },
+                                    onCheckNow = { model.entryCheckNow() },
+                                    onBack = { model.entryBack() },
+                                )
+                            }
+                        }
 
-                    is AppScreen.Chat -> ChatScreen(
-                        snapshot = screen.snapshot,
-                        draft = state.drafts[screen.snapshot.origin].orEmpty(),
-                        onDraftChange = { model.updateDraft(screen.snapshot.origin, it) },
-                        voiceNotice = state.voiceNotice,
-                        speakerphoneOn = speakerphoneOn,
-                        audioRouteLabel = audioRouteLabel,
-                        onBackToLobbies = { model.backToLobbies() },
-                        onSendMessage = { model.sendMessage(it) },
-                        onLoadOlder = { model.loadOlderMessages() },
-                        onRetry = { model.retryConnection() },
-                        onJoinVoice = { model.joinVoice() },
-                        onLeaveVoice = { model.leaveVoice() },
-                        onToggleMute = { model.toggleMute() },
-                        onToggleDeafen = { model.toggleDeafen() },
-                        onToggleSpeakerphone = { model.toggleSpeakerphone() },
-                        onDismissVoiceNotice = { model.dismissVoiceNotice() },
-                        onVouch = { model.vouch(it) },
-                        onDecline = { model.decline(it) },
-                        onSignOut = { model.signOut() },
-                        onSignInAgain = { model.startEntry(prefillAddress = screen.snapshot.origin) },
+                        ScreenRoute.CHAT -> {
+                            val chatScreen = (state.screen as? AppScreen.Chat) ?: lastChat
+                            if (chatScreen != null) {
+                                ChatScreen(
+                                    snapshot = chatScreen.snapshot,
+                                    draft = state.drafts[chatScreen.snapshot.origin].orEmpty(),
+                                    onDraftChange = { model.updateDraft(chatScreen.snapshot.origin, it) },
+                                    voiceNotice = state.voiceNotice,
+                                    speakerphoneOn = speakerphoneOn,
+                                    audioRouteLabel = audioRouteLabel,
+                                    availableAudioRoutes = availableRoutes,
+                                    onBackToLobbies = { model.backToLobbies() },
+                                    onSendMessage = { text, replyTo -> model.sendMessage(text, replyTo) },
+                                    onEditMessage = { id, content -> model.editMessage(id, content) },
+                                    onDeleteMessage = { id -> model.deleteMessage(id) },
+                                    onToggleReaction = { id, emoji, reacted ->
+                                        model.toggleReaction(id, emoji, reacted)
+                                    },
+                                    onAttachFile = { picked -> model.attachFile(picked) },
+                                    onRetryAttachment = { id -> model.retryAttachment(id) },
+                                    onRemoveAttachment = { id -> model.removeAttachment(id) },
+                                    onSearch = { q -> model.searchMessages(q) },
+                                    onSearchMore = { model.searchMoreMessages() },
+                                    onClearSearch = { model.clearSearch() },
+                                    notificationLevel = state.notificationLevels[chatScreen.snapshot.origin]
+                                        ?: MobileNotificationLevel.MENTIONS,
+                                    onSetNotificationLevel = { level ->
+                                        model.setNotificationLevel(chatScreen.snapshot.origin, level)
+                                    },
+                                    onSetDnd = { dnd -> model.setDnd(dnd) },
+                                    onRename = { name -> model.renameMe(name) },
+                                    onLeaveLobby = { model.leaveLobby() },
+                                    onShareAttachment = { att -> model.shareAttachment(chatScreen.snapshot.origin, att) },
+                                    onSaveAttachment = { att -> model.saveAttachment(chatScreen.snapshot.origin, att) },
+                                    onShowToast = { msg -> model.emitToast(msg) },
+                                    onLoadOlder = { model.loadOlderMessages() },
+                                    onRetry = { model.retryConnection() },
+                                    onJoinVoice = { model.joinVoice() },
+                                    onLeaveVoice = { model.leaveVoice() },
+                                    onToggleMute = { model.toggleMute() },
+                                    onToggleDeafen = { model.toggleDeafen() },
+                                    onToggleSpeakerphone = { model.toggleSpeakerphone() },
+                                    onSelectAudioRoute = { id -> model.selectAudioRoute(id) },
+                                    onDismissVoiceNotice = { model.dismissVoiceNotice() },
+                                    onVouch = { model.vouch(it) },
+                                    onDecline = { model.decline(it) },
+                                    onSignOut = { model.signOut() },
+                                    onSignInAgain = { model.startEntry(prefillAddress = chatScreen.snapshot.origin) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        shape = RoundedCornerShape(LobbyRadius.Control),
+                        containerColor = LobbyColors.Elevated,
+                        contentColor = LobbyColors.Foreground,
+                        actionColor = LobbyColors.Accent,
                     )
                 }
             }
@@ -118,6 +234,9 @@ private fun HomeScreen(
     onOpenLobby: (String) -> Unit,
     onRemoveLobby: (String) -> Unit,
 ) {
+    val haptics = rememberHaptics()
+    var confirmRemoveLobby by remember { mutableStateOf<MobileLobby?>(null) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -138,150 +257,282 @@ private fun HomeScreen(
                 style = MaterialTheme.typography.headlineMedium,
                 color = LobbyColors.Foreground,
             )
-            Surface(
-                color = LobbyColors.Primary,
-                shape = RoundedCornerShape(LobbyRadius.Control),
-                modifier = Modifier
-                    .heightIn(min = 46.dp)
-                    .clip(RoundedCornerShape(LobbyRadius.Control))
-                    .clickable(onClick = onAddLobby),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (state.savedLobbies.isNotEmpty()) {
+                val shape = RoundedCornerShape(LobbyRadius.Control)
+                Surface(
+                    color = LobbyColors.Primary,
+                    shape = shape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(shape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(color = Color.White),
+                        ) {
+                            haptics(HapticKind.TICK)
+                            onAddLobby()
+                        },
                 ) {
-                    Icon(
-                        imageVector = LobbyIcons.Plus,
-                        contentDescription = null,
-                        tint = LobbyColors.Foreground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Add Lobby",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = LobbyColors.Foreground,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Icon(
+                            imageVector = LobbyIcons.Plus,
+                            contentDescription = null,
+                            tint = LobbyColors.Foreground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Add Lobby",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = LobbyColors.Foreground,
+                        )
+                    }
                 }
             }
         }
 
-        // Rounded `#0B0E17` Page Surface
+        // All-4-corners rounded `#0B0E17` Page Surface matching desktop `Surface::Page`
         Surface(
             color = LobbyColors.Background,
-            shape = RoundedCornerShape(topStart = LobbyRadius.Page, topEnd = LobbyRadius.Page),
+            shape = RoundedCornerShape(LobbyRadius.Page),
             border = BorderStroke(1.dp, LobbyColors.Border),
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp),
+                .padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (state.bannerError != null) {
-                    item {
-                        Surface(
-                            color = LobbyColors.DangerSurface,
-                            shape = RoundedCornerShape(LobbyRadius.Control),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = state.bannerError,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LobbyColors.DangerText,
-                                modifier = Modifier.padding(14.dp),
-                            )
-                        }
-                    }
-                }
-
+            Box(modifier = Modifier.fillMaxSize()) {
                 if (state.savedLobbies.isEmpty()) {
-                    item {
-                        Spacer(Modifier.height(48.dp))
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            Text(
-                                text = "Welcome to Lobby",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = LobbyColors.Foreground,
-                            )
-                            Text(
-                                text = "Enter your friend group's Lobby address to sign in with a Magic Code.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = LobbyColors.MutedForeground,
-                            )
-                            Spacer(Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 28.dp, vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (state.bannerError != null) {
                             Surface(
-                                color = LobbyColors.Primary,
+                                color = LobbyColors.DangerSurface,
                                 shape = RoundedCornerShape(LobbyRadius.Control),
-                                modifier = Modifier
-                                    .heightIn(min = 52.dp)
-                                    .clip(RoundedCornerShape(LobbyRadius.Control))
-                                    .clickable(onClick = onAddLobby),
+                                border = BorderStroke(1.dp, LobbyColors.Danger.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
-                                    contentAlignment = Alignment.Center,
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    Icon(
+                                        imageVector = LobbyIcons.AlertCircle,
+                                        contentDescription = null,
+                                        tint = LobbyColors.DangerText,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                     Text(
-                                        text = "Join a Lobby",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = LobbyColors.Foreground,
+                                        text = state.bannerError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LobbyColors.DangerText,
                                     )
                                 }
                             }
                         }
+
+                        Spacer(Modifier.weight(1f))
+
+                        LobbyIconDisc(
+                            icon = LobbyIcons.MessageSquare,
+                            size = 64.dp,
+                            accent = LobbyColors.Accent,
+                        )
+                        Spacer(Modifier.height(20.dp))
+                        Text(
+                            text = "Welcome to Lobby",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = LobbyColors.Foreground,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Enter your friend group's Lobby address to sign in with a Magic Code.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LobbyColors.MutedForeground,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(24.dp))
+                        val ctaShape = RoundedCornerShape(LobbyRadius.Control)
+                        Surface(
+                            color = LobbyColors.Primary,
+                            shape = ctaShape,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .clip(ctaShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(color = Color.White),
+                                ) {
+                                    haptics(HapticKind.CONFIRM)
+                                    onAddLobby()
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = LobbyIcons.Plus,
+                                    contentDescription = null,
+                                    tint = LobbyColors.Foreground,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Join a Lobby",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = LobbyColors.Foreground,
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1.3f))
+
+                        Text(
+                            text = "Lobby ${state.clientVersion}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LobbyColors.MutedForeground.copy(alpha = 0.55f),
+                        )
                     }
                 } else {
-                    items(state.savedLobbies, key = { it.origin }) { lobby ->
-                        SavedLobbyCard(
-                            lobby = lobby,
-                            onClick = { onOpenLobby(lobby.origin) },
-                            onRemove = { onRemoveLobby(lobby.origin) },
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (state.bannerError != null) {
+                                item(key = "__banner_error__") {
+                                    Surface(
+                                        color = LobbyColors.DangerSurface,
+                                        shape = RoundedCornerShape(LobbyRadius.Control),
+                                        border = BorderStroke(1.dp, LobbyColors.Danger.copy(alpha = 0.25f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = LobbyIcons.AlertCircle,
+                                                contentDescription = null,
+                                                tint = LobbyColors.DangerText,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(
+                                                text = state.bannerError,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = LobbyColors.DangerText,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            items(state.savedLobbies, key = { it.origin }) { lobby ->
+                                SavedLobbyCard(
+                                    lobby = lobby,
+                                    hasDraft = !state.drafts[lobby.origin].isNullOrBlank(),
+                                    onClick = {
+                                        haptics(HapticKind.TICK)
+                                        onOpenLobby(lobby.origin)
+                                    },
+                                    onRequestRemove = { confirmRemoveLobby = lobby },
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Lobby ${state.clientVersion}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LobbyColors.MutedForeground.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 16.dp, top = 6.dp),
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
-
-                item {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "Lobby ${state.clientVersion}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LobbyColors.MutedForeground.copy(alpha = 0.65f),
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
             }
         }
+    }
+
+    confirmRemoveLobby?.let { lobby ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveLobby = null },
+            containerColor = LobbyColors.Popover,
+            titleContentColor = LobbyColors.Foreground,
+            textContentColor = LobbyColors.ChromeSecondary,
+            shape = RoundedCornerShape(LobbyRadius.Surface),
+            title = {
+                Text(
+                    text = "Remove ${lobby.name}?",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = "This removes ${lobby.name} from your list on this device. You can add it again any time.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRemoveLobby = null
+                        haptics(HapticKind.CONFIRM)
+                        onRemoveLobby(lobby.origin)
+                    },
+                ) {
+                    Text("Remove", color = LobbyColors.Danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveLobby = null }) {
+                    Text("Cancel", color = LobbyColors.ChromeSecondary)
+                }
+            },
+        )
     }
 }
 
 @Composable
 private fun SavedLobbyCard(
     lobby: MobileLobby,
+    hasDraft: Boolean,
     onClick: () -> Unit,
-    onRemove: () -> Unit,
+    onRequestRemove: () -> Unit,
 ) {
     val banner = rememberBannerBitmap(lobby.origin, lobby.iconBlobId)
     val shape = RoundedCornerShape(LobbyRadius.Page)
     val rimColor = if (banner != null) Color.White.copy(alpha = 0.12f) else LobbyColors.Border
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(78.dp)
+            .height(if (banner != null) 76.dp else 64.dp)
             .clip(shape)
             .background(LobbyColors.Sheet)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(color = LobbyColors.Accent),
+                onClick = onClick,
+            ),
     ) {
         if (banner != null) {
             RightFadeBannerBackdrop(
@@ -294,9 +545,9 @@ private fun SavedLobbyCard(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 18.dp, end = 10.dp),
+                .padding(start = 16.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Column(
                 modifier = Modifier.weight(1f),
@@ -309,29 +560,74 @@ private fun SavedLobbyCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = lobby.origin.removePrefix("https://").removePrefix("http://"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (banner != null) LobbyColors.ChromeSecondary else LobbyColors.MutedForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = lobby.origin.removePrefix("https://").removePrefix("http://"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (banner != null) LobbyColors.ChromeSecondary else LobbyColors.MutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (hasDraft) {
+                        Surface(
+                            color = LobbyColors.AccentSubtle,
+                            shape = RoundedCornerShape(6.dp),
+                        ) {
+                            Text(
+                                text = "Draft",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LobbyColors.Accent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
             }
-            LobbyIconButton(
-                icon = LobbyIcons.Close,
-                contentDescription = "Remove",
-                onClick = onRemove,
-                containerColor = if (banner != null) Color(0x550B0E17) else Color.Transparent,
-                contentColor = LobbyColors.ChromeSecondary,
-                size = 44.dp,
-                iconSize = 20.dp,
-            )
-            Icon(
-                imageVector = LobbyIcons.ChevronRight,
-                contentDescription = null,
-                tint = LobbyColors.ChromeSecondary,
-                modifier = Modifier.size(22.dp),
-            )
+
+            Box {
+                LobbyIconButton(
+                    icon = LobbyIcons.MoreVertical,
+                    contentDescription = "Lobby options",
+                    onClick = { menuExpanded = true },
+                    containerColor = if (banner != null) Color(0x550B0E17) else Color.Transparent,
+                    contentColor = LobbyColors.ChromeSecondary,
+                    size = 44.dp,
+                    iconSize = 20.dp,
+                )
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = LobbyColors.Popover,
+                    shape = RoundedCornerShape(LobbyRadius.Control),
+                    border = BorderStroke(1.dp, LobbyColors.Border),
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "Remove from device",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LobbyColors.DangerText,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = LobbyIcons.Trash,
+                                contentDescription = null,
+                                tint = LobbyColors.DangerText,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRequestRemove()
+                        },
+                    )
+                }
+            }
         }
         Box(
             modifier = Modifier

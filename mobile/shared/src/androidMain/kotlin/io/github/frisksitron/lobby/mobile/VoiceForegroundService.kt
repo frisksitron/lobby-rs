@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Person
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -12,10 +13,11 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import io.github.frisksitron.lobby.shared.R
 
 /**
- * Keeps Lobby's Voice call alive when the screen locks or the user switches apps, and exposes
- * Mute / Leave actions in the ongoing notification.
+ * Keeps Lobby's Voice call alive when the screen locks or the user switches apps, using Android
+ * 12+ `Notification.CallStyle` for an ongoing-call chip in the status bar with Mute / Leave actions.
  */
 class VoiceForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -123,26 +125,47 @@ class VoiceForegroundService : Service() {
         )
 
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("$lobbyName · Voice")
-            .setContentText(statusText)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_stat_lobby)
+            .setColor(0xFF58359D.toInt())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_CALL)
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    if (muted) "Unmute" else "Mute",
-                    mutePending,
-                ).build(),
-            )
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    "Leave",
-                    leavePending,
-                ).build(),
-            )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val caller = Person.Builder()
+                .setName("$lobbyName · Voice")
+                .setImportant(true)
+                .build()
+            builder
+                .setStyle(Notification.CallStyle.forOngoingCall(caller, leavePending))
+                .setContentText(statusText)
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        if (muted) "Unmute" else "Mute",
+                        mutePending,
+                    ).build(),
+                )
+        } else {
+            builder
+                .setContentTitle("$lobbyName · Voice")
+                .setContentText(statusText)
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        if (muted) "Unmute" else "Mute",
+                        mutePending,
+                    ).build(),
+                )
+                .addAction(
+                    Notification.Action.Builder(
+                        null,
+                        "Leave",
+                        leavePending,
+                    ).build(),
+                )
+        }
+
         if (contentPending != null) {
             builder.setContentIntent(contentPending)
         }

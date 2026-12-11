@@ -12,6 +12,10 @@ coil = "3.6.3"
 icons-lucide = "2.2.1"
 telephoto = "0.19.0"
 androidx-core-telecom = "1.1.0"
+androidx-core-splashscreen = "1.0.1"
+androidx-browser = "1.8.0"
+firebase-messaging = "24.1.1"
+google-services = "4.4.2"
 kotlinx-immutable = "0.5.2"
 
 [libraries]
@@ -31,6 +35,9 @@ coil-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coil" }
 icons-lucide = { module = "com.composables:icons-lucide-cmp", version.ref = "icons-lucide" }
 telephoto-zoomable-coil3 = { module = "me.saket.telephoto:zoomable-image-coil3", version.ref = "telephoto" }
 androidx-core-telecom = { module = "androidx.core:core-telecom", version.ref = "androidx-core-telecom" }
+androidx-core-splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "androidx-core-splashscreen" }
+androidx-browser = { module = "androidx.browser:browser", version.ref = "androidx-browser" }
+firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebase-messaging" }
 jna-android = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 
 [plugins]
@@ -40,3 +47,4 @@ kotlinMultiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref =
 kotlinAtomicfu = { id = "org.jetbrains.kotlin.plugin.atomicfu", version.ref = "kotlin" }
 composeMultiplatform = { id = "org.jetbrains.compose", version.ref = "compose-multiplatform" }
 composeCompiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+googleServices = { id = "com.google.gms.google-services", version.ref = "google-services" }

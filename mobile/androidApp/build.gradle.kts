@@ -1,10 +1,12 @@
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.file.RegularFileProperty
-import org.gradle.api.tasks.InputFile
+import org.gradle.api.provider.MapProperty
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 
 plugins {
     alias(libs.plugins.androidApplication)
@@ -12,19 +14,44 @@ plugins {
 }
 
 abstract class CopyRustJniLibsTask : DefaultTask() {
-    @get:InputFile
-    abstract val inputSo: RegularFileProperty
+    @get:Input
+    abstract val abiToSoPath: MapProperty<String, String>
+
+    @get:InputFiles
+    val inputFiles
+        get() = abiToSoPath.get().values.map(::File)
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
     @TaskAction
-    fun copySo() {
-        val target = outputDir.file("arm64-v8a/liblobby_ffi.so").get().asFile
-        target.parentFile.mkdirs()
-        inputSo.get().asFile.copyTo(target, overwrite = true)
+    fun copySos() {
+        val outRoot = outputDir.get().asFile
+        outRoot.deleteRecursively()
+        abiToSoPath.get().forEach { (abi, soPath) ->
+            val target = File(outRoot, "$abi/liblobby_ffi.so")
+            target.parentFile.mkdirs()
+            File(soPath).copyTo(target, overwrite = true)
+        }
     }
 }
+
+val requestedAbis: List<String> = (findProperty("lobbyAbis") as? String)
+    ?.split(",")
+    ?.map(String::trim)
+    ?.filter(String::isNotEmpty)
+    ?.ifEmpty { null }
+    ?: listOf("arm64-v8a")
+
+val abiSpecs = mapOf(
+    "arm64-v8a" to (":shared:buildRustAndroidArm64" to "../target/aarch64-linux-android/debug/liblobby_ffi.so"),
+    "x86_64" to (":shared:buildRustAndroidX86_64" to "../target/x86_64-linux-android/debug/liblobby_ffi.so"),
+)
+
+val pushRelayUrl: String = (findProperty("lobbyPushRelayUrl") as? String)
+    ?.trim()
+    ?.ifEmpty { null }
+    ?: "https://push.late.fm/fcm"
 
 android {
     namespace = "io.github.frisksitron.lobby.android"
@@ -40,11 +67,13 @@ android {
         minSdk = 28
         targetSdk = 37
         versionCode = 1
-        versionName = "0.2.4"
+        versionName = "0.3.2"
 
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += requestedAbis
         }
+
+        buildConfigField("String", "PUSH_RELAY_URL", "\"$pushRelayUrl\"")
     }
 
     buildFeatures {
@@ -68,12 +97,14 @@ androidComponents {
     onVariants { variant ->
         val capName = variant.name.replaceFirstChar(Char::uppercase)
         val copyTask = tasks.register<CopyRustJniLibsTask>("copyRustJniLibs$capName") {
-            dependsOn(":shared:buildRustAndroidArm64")
-            inputSo.set(
-                rootProject.layout.projectDirectory.file(
-                    "../target/aarch64-linux-android/debug/liblobby_ffi.so",
-                ),
-            )
+            val mapping = linkedMapOf<String, String>()
+            requestedAbis.forEach { abi ->
+                val (taskPath, relSoPath) = abiSpecs[abi]
+                    ?: error("Unsupported Android ABI in -PlobbyAbis: $abi")
+                dependsOn(taskPath)
+                mapping[abi] = rootProject.layout.projectDirectory.file(relSoPath).asFile.absolutePath
+            }
+            abiToSoPath.set(mapping)
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(
             copyTask,
@@ -91,5 +122,11 @@ kotlin {
 dependencies {
     implementation(projects.shared)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.compose.ui)
+    implementation(libs.firebase.messaging)
+}
+
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }

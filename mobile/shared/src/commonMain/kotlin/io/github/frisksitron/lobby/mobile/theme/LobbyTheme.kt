@@ -1,6 +1,8 @@
 package io.github.frisksitron.lobby.mobile.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -8,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.frisksitron.lobby.mobile.lobbyFontFamily
@@ -23,6 +26,7 @@ object LobbyColors {
     val Muted = Color(0xFF1D202D)
     val Elevated = Color(0xFF272A39)
     val ElevatedHover = Color(0xFF323646)
+    val ElevatedActive = Color(0xFF3C4052)
     val EditorBg = Color(0xFF05070E)
 
     val OwnMessage = Color(0xFF58359D)
@@ -38,12 +42,19 @@ object LobbyColors {
 
     val Primary = Color(0xFF58359D)
     val PrimaryHover = Color(0xFF6441AE)
+    val PrimaryActive = Color(0xFF4C2C8B)
     val Accent = Color(0xFFC3B0FD)
     val AccentSubtle = Color(0xFF35275F)
     val Foreground = Color(0xFFEEF0F6)
     val ChromeSecondary = Color(0xFFCCCFDC)
     val MutedForeground = Color(0xFFA8ACBB)
-    val OwnMeta = Color(0xA6EEF0F6)
+    val OwnMeta = Color(0xB3EEF0F6)
+
+    val MentionChipBg = Color(0x2E8C6BE8)
+    val OwnMentionChipBg = Color(0x30FFFFFF)
+    val MentionBubbleBg = Color(0xFF2E2A45)
+    val MentionBubbleBorder = Color(0x4DC3B0FD)
+    val JumpHighlight = Color(0x2E58359D)
 
     val Border = Color(0x14FFFFFF)
     val BubbleBorder = Color(0x14FFFFFF)
@@ -55,17 +66,35 @@ object LobbyColors {
     val OnSuccess = Color(0xFF071B0C)
     val IdleYellow = Color(0xFFF2CE59)
     val Warning = Color(0xFFFAAB3F)
+    val LiveRed = Color(0xFFFF645F)
     val Danger = Color(0xFFFF7485)
     val DangerSurface = Color(0xFF4D1B21)
     val DangerText = Color(0xFFFF99A3)
+
+    // Desktop's 8 calibrated Lobby mark fills (`components/tokens.rs` `MARK_COLORS`), lifted
+    // slightly for dark surfaces while preserving >= 4.5:1 contrast with white initials.
+    val MarkPalette = listOf(
+        Color(0xFFC9342B),
+        Color(0xFFC25210),
+        Color(0xFF9E6408),
+        Color(0xFF1F8248),
+        Color(0xFF10857D),
+        Color(0xFF1776B5),
+        Color(0xFF4D4DD1),
+        Color(0xFFC92878),
+    )
 }
 
 object LobbyRadius {
     val Control = 10.dp
-    val Chat = 14.dp
-    val Joined = 5.dp
-    val Page = 14.dp
+    val Chat = 12.dp
+    val Joined = 4.dp
+    val Page = 12.dp
     val Surface = 18.dp
+    val Pill = 999.dp
+
+    /** Concentric inner corner radius matching desktop `ui::surface::nested_radius`. */
+    fun nested(outer: Dp, inset: Dp): Dp = (outer - inset).coerceAtLeast(0.dp)
 }
 
 private val LobbyDarkScheme = darkColorScheme(
@@ -83,12 +112,25 @@ private val LobbyDarkScheme = darkColorScheme(
     onSurface = LobbyColors.Foreground,
     surfaceVariant = LobbyColors.Muted,
     onSurfaceVariant = LobbyColors.MutedForeground,
+    surfaceContainer = LobbyColors.Sheet,
+    surfaceContainerHigh = LobbyColors.Elevated,
+    surfaceContainerHighest = LobbyColors.ElevatedHover,
+    surfaceContainerLow = LobbyColors.Muted,
+    surfaceContainerLowest = LobbyColors.Background,
     outline = LobbyColors.InputBorder,
     outlineVariant = LobbyColors.Border,
     error = LobbyColors.Danger,
     onError = Color(0xFF250E10),
     errorContainer = LobbyColors.DangerSurface,
     onErrorContainer = LobbyColors.DangerText,
+)
+
+private val LobbyShapes = Shapes(
+    extraSmall = RoundedCornerShape(LobbyRadius.Joined),
+    small = RoundedCornerShape(LobbyRadius.Control),
+    medium = RoundedCornerShape(LobbyRadius.Page),
+    large = RoundedCornerShape(LobbyRadius.Surface),
+    extraLarge = RoundedCornerShape(24.dp),
 )
 
 @Composable
@@ -164,6 +206,7 @@ fun LobbyTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = LobbyDarkScheme,
         typography = typography,
+        shapes = LobbyShapes,
         content = content,
     )
 }

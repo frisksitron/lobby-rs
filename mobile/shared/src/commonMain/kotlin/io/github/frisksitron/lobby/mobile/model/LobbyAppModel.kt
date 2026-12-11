@@ -3,31 +3,51 @@ package io.github.frisksitron.lobby.mobile.model
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.ImageLoader
+import io.github.frisksitron.lobby.mobile.AudioRouteOption
+import io.github.frisksitron.lobby.mobile.PickedAttachment
+import io.github.frisksitron.lobby.mobile.consumePendingOpenLobbyOrigin
+import io.github.frisksitron.lobby.mobile.consumePendingShareText
 import io.github.frisksitron.lobby.mobile.createLobbyImageLoader
-import io.github.frisksitron.lobby.mobile.createPlatformTokenStore
 import io.github.frisksitron.lobby.mobile.createVoicePlatformController
+import io.github.frisksitron.lobby.mobile.getOrCreateSharedLobbyCore
+import io.github.frisksitron.lobby.mobile.isAppInForeground
 import io.github.frisksitron.lobby.mobile.observeNetworkChanges
-import io.github.frisksitron.lobby.mobile.platformDataDir
+import io.github.frisksitron.lobby.mobile.observePendingNavigation
+import io.github.frisksitron.lobby.mobile.observePushTokenChanges
 import io.github.frisksitron.lobby.mobile.platformName
+import io.github.frisksitron.lobby.mobile.pushDeviceId
+import io.github.frisksitron.lobby.mobile.pushRegistration
+import io.github.frisksitron.lobby.mobile.saveAttachmentToDownloads
+import io.github.frisksitron.lobby.mobile.setActiveLobbyOrigin
+import io.github.frisksitron.lobby.mobile.shareAttachmentFile
+import io.github.frisksitron.lobby.mobile.showLobbyNotification
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.lobby_ffi.EntryListener
 import uniffi.lobby_ffi.LobbyCore
+import uniffi.lobby_ffi.MobileAttachment
 import uniffi.lobby_ffi.MobileEntry
 import uniffi.lobby_ffi.MobileEntryStep
 import uniffi.lobby_ffi.MobileEntryView
 import uniffi.lobby_ffi.MobileLobby
 import uniffi.lobby_ffi.MobileLobbyProbe
+import uniffi.lobby_ffi.MobileNotificationLevel
 import uniffi.lobby_ffi.MobilePendingMessage
 import uniffi.lobby_ffi.MobilePhase
+import uniffi.lobby_ffi.MobileSearchState
 import uniffi.lobby_ffi.MobileSession
+import uniffi.lobby_ffi.MobileSessionEvent
 import uniffi.lobby_ffi.MobileSessionSnapshot
 import uniffi.lobby_ffi.MobileVoicePhase
 import uniffi.lobby_ffi.MobileVoiceState
@@ -45,6 +65,7 @@ data class AppUiState(
     val platform: String = platformName(),
     val savedLobbies: ImmutableList<MobileLobby> = persistentListOf(),
     val drafts: Map<String, String> = emptyMap(),
+    val notificationLevels: Map<String, MobileNotificationLevel> = emptyMap(),
     val probeInFlight: Boolean = false,
     val probeResult: MobileLobbyProbe? = null,
     val probeError: String? = null,
@@ -53,15 +74,15 @@ data class AppUiState(
 )
 
 class LobbyAppModel : ViewModel() {
-    private val core: LobbyCore = LobbyCore(
-        dataDir = platformDataDir(),
-        allowHttp = false,
-        tokenStore = createPlatformTokenStore(),
-    )
+    private val core: LobbyCore = getOrCreateSharedLobbyCore()
 
     private val voicePlatform = createVoicePlatformController()
     val speakerphoneOn: StateFlow<Boolean> = voicePlatform.speakerphoneOn
     val audioRouteLabel: StateFlow<String> = voicePlatform.audioRouteLabel
+    val availableAudioRoutes: StateFlow<List<AudioRouteOption>> = voicePlatform.availableRoutes
+
+    private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toasts: SharedFlow<String> = _toasts.asSharedFlow()
 
     val banners: BannerCache = BannerCache(viewModelScope) { origin, blobId ->
         runCatching { core.fetchMediaBytes(origin, blobId, preview = false) }.getOrNull()
@@ -79,8 +100,9 @@ class LobbyAppModel : ViewModel() {
     private var activeEntry: MobileEntry? = null
     private var activeSession: MobileSession? = null
     private val lastSnapshots = mutableMapOf<String, MobileSessionSnapshot>()
-    private val preConnectSends = mutableMapOf<String, MutableList<String>>()
+    private val preConnectSends = mutableMapOf<String, MutableList<Pair<String, String?>>>()
     private var optimisticNonceCounter = 0L
+    private var lastTypingSentMs = 0L
 
     @Volatile
     private var entryGen: Long = 0L
@@ -88,9 +110,16 @@ class LobbyAppModel : ViewModel() {
     @Volatile
     private var sessionGen: Long = 0L
     private val stopNetworkMonitor: () -> Unit
+    private val stopPushTokenMonitor: () -> Unit
+    private val stopNavigationMonitor: () -> Unit
 
     private val initialSavedLobbies = core.savedLobbies().toImmutableList()
     private val initialLastOrigin = core.lastActiveOrigin()
+    private val initialNotificationLevels: Map<String, MobileNotificationLevel> = initialSavedLobbies
+        .associate { lobby ->
+            lobby.origin to runCatching { core.notificationLevel(lobby.origin) }
+                .getOrDefault(MobileNotificationLevel.MENTIONS)
+        }
     private val initialScreen: AppScreen = initialLastOrigin?.let { origin ->
         val saved = initialSavedLobbies.firstOrNull { it.origin == origin }
         if (saved != null) AppScreen.Chat(seedSnapshot(origin, saved)) else AppScreen.Home
@@ -109,9 +138,13 @@ class LobbyAppModel : ViewModel() {
             clientVersion = core.clientVersion(),
             savedLobbies = initialSavedLobbies,
             drafts = initialDrafts,
+            notificationLevels = initialNotificationLevels,
         ),
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
+
+    private val _startupReady = MutableStateFlow(false)
+    val startupReady: StateFlow<Boolean> = _startupReady.asStateFlow()
 
     init {
         voicePlatform.registerActions(
@@ -122,7 +155,54 @@ class LobbyAppModel : ViewModel() {
             banners.retryFailed()
             activeSession?.probeNow()
         }
-        autoResumeIfAvailable()
+        stopPushTokenMonitor = observePushTokenChanges {
+            syncAllPushSubscriptions()
+        }
+        stopNavigationMonitor = observePendingNavigation {
+            consumePendingNavigation()
+        }
+        val deepLinkOrigin = consumePendingOpenLobbyOrigin()
+        if (deepLinkOrigin != null) {
+            openSavedLobby(deepLinkOrigin)
+            scheduleStartupSplashTimeout()
+        } else if (initialLastOrigin != null && initialScreen is AppScreen.Chat) {
+            autoResumeIfAvailable()
+            scheduleStartupSplashTimeout()
+        } else {
+            _startupReady.value = true
+        }
+        ingestPendingShareIfAny()
+        syncAllPushSubscriptions()
+    }
+
+    private fun scheduleStartupSplashTimeout() {
+        viewModelScope.launch {
+            delay(STARTUP_SPLASH_MAX_MS)
+            _startupReady.value = true
+        }
+    }
+
+    private fun markStartupReadyIfPopulated(snapshot: MobileSessionSnapshot) {
+        if (!_startupReady.value && (snapshot.messages.isNotEmpty() || snapshot.phase != MobilePhase.CONNECTING)) {
+            _startupReady.value = true
+        }
+    }
+
+    fun emitToast(message: String) {
+        _toasts.tryEmit(message)
+    }
+
+    fun ingestPendingShareIfAny() {
+        val shared = consumePendingShareText()?.trim().orEmpty()
+        if (shared.isEmpty()) return
+        val origin = (_state.value.screen as? AppScreen.Chat)?.snapshot?.origin
+            ?: initialLastOrigin
+            ?: _state.value.savedLobbies.firstOrNull()?.origin
+            ?: return
+        val existing = _state.value.drafts[origin].orEmpty()
+        val combined = if (existing.isBlank()) shared else "$existing\n$shared"
+        updateDraft(origin, combined)
+        emitToast("Added shared text to composer")
     }
 
     private fun autoResumeIfAvailable() {
@@ -141,6 +221,7 @@ class LobbyAppModel : ViewModel() {
                         it
                     }
                 }
+                _startupReady.value = true
             }
         }
     }
@@ -204,7 +285,6 @@ class LobbyAppModel : ViewModel() {
     fun openSavedLobby(origin: String) {
         val saved = _state.value.savedLobbies.firstOrNull { it.origin == origin }
         val myGen = ++sessionGen
-        // Optimistically navigate to Chat immediately with cached messages & persisted Lobby metadata.
         _state.update {
             it.copy(
                 screen = AppScreen.Chat(seedSnapshot(origin, saved)),
@@ -224,8 +304,8 @@ class LobbyAppModel : ViewModel() {
     }
 
     fun removeSavedLobby(origin: String) {
+        val deviceId = pushDeviceId()
         lastSnapshots.remove(origin)
-        // Optimistically remove from UI before disk write completes.
         _state.update {
             it.copy(
                 savedLobbies = it.savedLobbies.filterNot { lobby -> lobby.origin == origin }.toImmutableList(),
@@ -233,9 +313,11 @@ class LobbyAppModel : ViewModel() {
             )
         }
         viewModelScope.launch(Dispatchers.Default) {
+            runCatching { core.unregisterPushSubscription(origin, deviceId) }
             runCatching { core.removeSavedLobby(origin) }
             _state.update { it.copy(savedLobbies = core.savedLobbies().toImmutableList()) }
         }
+        emitToast("Removed Lobby from device")
     }
 
     fun cancelEntry() {
@@ -263,37 +345,174 @@ class LobbyAppModel : ViewModel() {
             val next = if (text.isEmpty()) it.drafts - origin else it.drafts + (origin to text)
             it.copy(drafts = next)
         }
+        if (text.isNotBlank()) {
+            val now = System.currentTimeMillis()
+            if (now - lastTypingSentMs >= 3000L) {
+                lastTypingSentMs = now
+                activeSession?.notifyTyping()
+            }
+        }
         viewModelScope.launch(Dispatchers.Default) {
             runCatching { core.saveUnsentDraft(origin, text) }
         }
     }
 
-    fun sendMessage(text: String) {
+    fun sendMessage(text: String, replyToMessageId: String? = null) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        val snap = (_state.value.screen as? AppScreen.Chat)?.snapshot
+        val hasReadyAttachments = snap?.draftAttachments?.isNotEmpty() == true
+        if (trimmed.isEmpty() && !hasReadyAttachments) return
         val session = activeSession
-        val currentOrigin = (_state.value.screen as? AppScreen.Chat)?.snapshot?.origin
+        val currentOrigin = snap?.origin
         if (currentOrigin != null) {
             updateDraft(currentOrigin, "")
         }
-        // Optimistically surface the pending bubble immediately before the FFI round-trip echoes back.
-        mutateCurrentChatSnapshot { snap ->
-            val nonce = "__opt_${++optimisticNonceCounter}"
-            val queued = snap.phase != MobilePhase.CONNECTED
-            snap.copy(
-                pendingMessages = snap.pendingMessages + MobilePendingMessage(
-                    nonce = nonce,
-                    content = trimmed,
-                    queued = queued,
-                ),
-            )
+        if (trimmed.isNotEmpty()) {
+            mutateCurrentChatSnapshot { current ->
+                val nonce = "__opt_${++optimisticNonceCounter}"
+                val queued = current.phase != MobilePhase.CONNECTED
+                current.copy(
+                    pendingMessages = current.pendingMessages + MobilePendingMessage(
+                        nonce = nonce,
+                        content = trimmed,
+                        queued = queued,
+                    ),
+                )
+            }
         }
         if (session != null) {
-            session.sendMessage(trimmed)
-        } else if (currentOrigin != null) {
-            synchronized(preConnectSends) {
-                preConnectSends.getOrPut(currentOrigin) { mutableListOf() }.add(trimmed)
+            if (replyToMessageId != null) {
+                session.replyMessage(replyToMessageId, trimmed)
+            } else {
+                session.sendMessage(trimmed)
             }
+        } else if (currentOrigin != null && trimmed.isNotEmpty()) {
+            synchronized(preConnectSends) {
+                preConnectSends.getOrPut(currentOrigin) { mutableListOf() }.add(trimmed to replyToMessageId)
+            }
+        }
+    }
+
+    fun editMessage(messageId: String, content: String) {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return
+        activeSession?.editMessage(messageId, trimmed)
+    }
+
+    fun deleteMessage(messageId: String) {
+        activeSession?.deleteMessage(messageId)
+    }
+
+    fun toggleReaction(messageId: String, emoji: String, currentlyReacted: Boolean) {
+        activeSession?.setReaction(messageId, emoji, !currentlyReacted)
+    }
+
+    fun attachFile(picked: PickedAttachment) {
+        val session = activeSession ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            session.attachBytes(picked.name, picked.bytes)
+        }
+    }
+
+    fun retryAttachment(draftId: String) {
+        activeSession?.retryAttachment(draftId)
+    }
+
+    fun removeAttachment(draftId: String) {
+        activeSession?.removeAttachment(draftId)
+    }
+
+    fun searchMessages(query: String) {
+        activeSession?.search(query)
+    }
+
+    fun searchMoreMessages() {
+        activeSession?.searchMore()
+    }
+
+    fun clearSearch() {
+        activeSession?.clearSearch()
+    }
+
+    fun setDnd(dnd: Boolean) {
+        mutateCurrentChatSnapshot { it.copy(meDnd = dnd) }
+        activeSession?.setDnd(dnd)
+    }
+
+    fun setNotificationLevel(origin: String, level: MobileNotificationLevel) {
+        _state.update { it.copy(notificationLevels = it.notificationLevels + (origin to level)) }
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { core.setNotificationLevel(origin, level) }
+            syncPushForLobby(origin)
+        }
+    }
+
+    fun consumePendingNavigation() {
+        val openOrigin = consumePendingOpenLobbyOrigin()
+        if (!openOrigin.isNullOrBlank()) {
+            val currentOrigin = (_state.value.screen as? AppScreen.Chat)?.snapshot?.origin
+            if (currentOrigin != openOrigin) {
+                openSavedLobby(openOrigin)
+            }
+        }
+        ingestPendingShareIfAny()
+    }
+
+    private fun syncPushForLobby(origin: String) {
+        val (endpoint, token) = pushRegistration() ?: return
+        val deviceId = pushDeviceId()
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { core.syncPushSubscription(origin, deviceId, endpoint, token) }
+        }
+    }
+
+    private fun syncAllPushSubscriptions() {
+        val (endpoint, token) = pushRegistration() ?: return
+        val deviceId = pushDeviceId()
+        viewModelScope.launch(Dispatchers.Default) {
+            val lobbies = runCatching { core.savedLobbies() }.getOrDefault(emptyList())
+            lobbies.forEach { lobby ->
+                val hasTokens = runCatching { core.hasSession(lobby.origin) }.getOrDefault(false)
+                if (hasTokens) {
+                    runCatching { core.syncPushSubscription(lobby.origin, deviceId, endpoint, token) }
+                }
+            }
+        }
+    }
+
+    fun renameMe(newName: String) {
+        val session = activeSession ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { session.rename(newName.trim()) }
+                .onFailure { err ->
+                    emitToast(err.message ?: "Could not change name")
+                }
+        }
+    }
+
+    fun leaveLobby() {
+        activeSession?.leaveLobby()
+    }
+
+    fun shareAttachment(origin: String, attachment: MobileAttachment) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val ok = runCatching {
+                val path = core.fetchMediaPath(origin, attachment.id, preview = false, fullSize = attachment.size)
+                shareAttachmentFile(path, attachment.mimeType, attachment.name)
+            }.getOrDefault(false)
+            if (!ok) {
+                emitToast("Could not share ${attachment.name}")
+            }
+        }
+    }
+
+    fun saveAttachment(origin: String, attachment: MobileAttachment) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val ok = runCatching {
+                val path = core.fetchMediaPath(origin, attachment.id, preview = false, fullSize = attachment.size)
+                saveAttachmentToDownloads(path, attachment.mimeType, attachment.name)
+            }.getOrDefault(false)
+            emitToast(if (ok) "Saved ${attachment.name}" else "Could not save ${attachment.name}")
         }
     }
 
@@ -358,7 +577,6 @@ class LobbyAppModel : ViewModel() {
     }
 
     fun leaveVoice() {
-        // Optimistically clear active Voice UI immediately.
         mutateCurrentChatSnapshot { snap ->
             snap.copy(
                 inVoice = false,
@@ -377,9 +595,10 @@ class LobbyAppModel : ViewModel() {
     }
 
     fun toggleMute() {
+        val voice = (_state.value.screen as? AppScreen.Chat)?.snapshot?.voice ?: return
+        if (voice.phase == MobileVoicePhase.IDLE || voice.phase == MobileVoicePhase.JOINING) return
         mutateCurrentChatSnapshot { snap ->
             val nextMuted = !snap.voice.muted
-            // Unmuting also undeafens per Lobby's server rule (`deafened => muted`).
             val nextDeafened = if (!nextMuted) false else snap.voice.deafened
             snap.copy(
                 voice = snap.voice.copy(muted = nextMuted, deafened = nextDeafened),
@@ -400,6 +619,8 @@ class LobbyAppModel : ViewModel() {
     }
 
     fun toggleDeafen() {
+        val voice = (_state.value.screen as? AppScreen.Chat)?.snapshot?.voice ?: return
+        if (voice.phase == MobileVoicePhase.IDLE || voice.phase == MobileVoicePhase.JOINING) return
         mutateCurrentChatSnapshot { snap ->
             val nextDeafened = !snap.voice.deafened
             val nextMuted = if (nextDeafened) true else snap.voice.muted
@@ -425,6 +646,10 @@ class LobbyAppModel : ViewModel() {
         voicePlatform.toggleSpeakerphone()
     }
 
+    fun selectAudioRoute(routeId: String) {
+        voicePlatform.selectAudioRoute(routeId)
+    }
+
     fun dismissVoiceNotice() {
         _state.update { it.copy(voiceNotice = null) }
     }
@@ -434,6 +659,7 @@ class LobbyAppModel : ViewModel() {
             snap.copy(accessRequests = snap.accessRequests.filterNot { it.id == requestId })
         }
         activeSession?.vouch(requestId)
+        emitToast("Vouched Member into the Lobby")
     }
 
     fun decline(requestId: String) {
@@ -441,13 +667,16 @@ class LobbyAppModel : ViewModel() {
             snap.copy(accessRequests = snap.accessRequests.filterNot { it.id == requestId })
         }
         activeSession?.decline(requestId)
+        emitToast("Declined request")
     }
 
     fun signOut() {
         sessionGen++
         stopVoicePlatform()
+        setActiveLobbyOrigin(null)
         val session = activeSession ?: return
         val origin = session.origin()
+        val deviceId = pushDeviceId()
         lastSnapshots.remove(origin)
         activeSession = null
         _state.update {
@@ -458,12 +687,14 @@ class LobbyAppModel : ViewModel() {
             )
         }
         viewModelScope.launch(Dispatchers.Default) {
+            runCatching { core.unregisterPushSubscription(origin, deviceId) }
             runCatching { session.signOut() }
             _state.update { it.copy(savedLobbies = core.savedLobbies().toImmutableList()) }
         }
     }
 
     fun backToLobbies() {
+        setActiveLobbyOrigin(null)
         closeSessionAsync()
         _state.update {
             it.copy(
@@ -477,9 +708,14 @@ class LobbyAppModel : ViewModel() {
     private fun openSessionInternal(origin: String) {
         entryGen++
         val mySessionGen = ++sessionGen
+        setActiveLobbyOrigin(origin)
         stopVoicePlatform()
         activeSession?.let { old -> runCatching { old.disconnect() } }
         activeSession = null
+        val savedLevel = runCatching { core.notificationLevel(origin) }
+            .getOrDefault(MobileNotificationLevel.MENTIONS)
+        _state.update { it.copy(notificationLevels = it.notificationLevels + (origin to savedLevel)) }
+        syncPushForLobby(origin)
         runCatching {
             core.connectLobby(
                 origin = origin,
@@ -494,6 +730,12 @@ class LobbyAppModel : ViewModel() {
                                 savedLobbies = core.savedLobbies().toImmutableList(),
                             )
                         }
+                        markStartupReadyIfPopulated(snapshot)
+                    }
+
+                    override fun onEvent(event: MobileSessionEvent) {
+                        if (mySessionGen != sessionGen) return
+                        handleSessionEvent(origin, event)
                     }
                 },
             )
@@ -504,7 +746,13 @@ class LobbyAppModel : ViewModel() {
             }
             activeSession = session
             val queued = synchronized(preConnectSends) { preConnectSends.remove(origin).orEmpty() }
-            queued.forEach { session.sendMessage(it) }
+            queued.forEach { (text, replyTo) ->
+                if (replyTo != null) {
+                    session.replyMessage(replyTo, text)
+                } else {
+                    session.sendMessage(text)
+                }
+            }
             val snap = session.currentSnapshot()
             cacheSnapshot(snap)
             syncVoiceFromSnapshot(snap)
@@ -515,6 +763,7 @@ class LobbyAppModel : ViewModel() {
                     bannerError = null,
                 )
             }
+            markStartupReadyIfPopulated(snap)
         }.onFailure { err ->
             if (mySessionGen != sessionGen) return
             _state.update {
@@ -522,6 +771,99 @@ class LobbyAppModel : ViewModel() {
                     screen = AppScreen.Home,
                     bannerError = err.message ?: "Could not connect to Lobby",
                 )
+            }
+            _startupReady.value = true
+        }
+    }
+
+    private fun handleSessionEvent(origin: String, event: MobileSessionEvent) {
+        val snap = (_state.value.screen as? AppScreen.Chat)?.snapshot
+        val lobbyName = snap?.lobbyName ?: origin.removePrefix("https://").removePrefix("http://")
+        val level = _state.value.notificationLevels[origin] ?: MobileNotificationLevel.MENTIONS
+        when (event) {
+            is MobileSessionEvent.MessageArrived -> {
+                val direct = event.mentionsMe || event.repliedToMe
+                val eligible = when (level) {
+                    MobileNotificationLevel.MENTIONS -> direct
+                    MobileNotificationLevel.ALL -> true
+                    MobileNotificationLevel.MUTED -> false
+                }
+                if (eligible && !event.isFromMe && !isAppInForeground() && snap?.meDnd != true) {
+                    val body = when {
+                        event.content.isNotBlank() -> event.content
+                        event.hasAttachments -> "Sent an attachment"
+                        else -> "New message"
+                    }
+                    val kind = when {
+                        event.mentionsMe -> "mention"
+                        event.repliedToMe -> "reply"
+                        else -> "message"
+                    }
+                    val title = when (kind) {
+                        "mention" -> "${event.authorName} mentioned you"
+                        "reply" -> "${event.authorName} replied to you"
+                        else -> event.authorName
+                    }
+                    showLobbyNotification(
+                        lobbyOrigin = origin,
+                        lobbyName = lobbyName,
+                        title = title,
+                        body = body,
+                        kind = kind,
+                        messageId = event.messageId,
+                    )
+                }
+            }
+
+            is MobileSessionEvent.AccessRequested -> {
+                if (level != MobileNotificationLevel.MUTED && !isAppInForeground() && snap?.meDnd != true) {
+                    showLobbyNotification(
+                        lobbyOrigin = origin,
+                        lobbyName = lobbyName,
+                        title = "${event.username} asks to join",
+                        body = "Tap to Vouch or Decline",
+                        kind = "access_request",
+                        messageId = null,
+                    )
+                } else {
+                    emitToast("${event.username} asked to join $lobbyName")
+                }
+            }
+
+            is MobileSessionEvent.SendFailed -> {
+                if (event.draft.isNotBlank()) {
+                    val existing = _state.value.drafts[origin].orEmpty()
+                    val restored = if (existing.isBlank()) event.draft else "${event.draft}\n$existing"
+                    updateDraft(origin, restored)
+                }
+                emitToast(event.reason)
+            }
+
+            is MobileSessionEvent.Renamed -> {
+                emitToast("Display name updated to ${event.username}")
+            }
+
+            is MobileSessionEvent.NameTaken -> {
+                emitToast("That name is already taken in this Lobby")
+            }
+
+            is MobileSessionEvent.LeftLobby -> {
+                val session = activeSession
+                activeSession = null
+                setActiveLobbyOrigin(null)
+                lastSnapshots.remove(origin)
+                stopVoicePlatform()
+                viewModelScope.launch(Dispatchers.Default) {
+                    runCatching { session?.finishLeaveLobby() }
+                    _state.update {
+                        it.copy(
+                            screen = AppScreen.Home,
+                            savedLobbies = core.savedLobbies().toImmutableList(),
+                            voiceNotice = null,
+                        )
+                    }
+                }
+                emitToast("Left $lobbyName")
             }
         }
     }
@@ -567,6 +909,7 @@ class LobbyAppModel : ViewModel() {
                     }
                 },
                 pendingMessages = emptyList(),
+                typingLine = null,
                 lastIssue = null,
             )
         }
@@ -576,17 +919,25 @@ class LobbyAppModel : ViewModel() {
             phaseDetail = "Connecting…",
             lobbyName = saved?.name,
             lobbyIconBlobId = saved?.iconBlobId,
+            uploadMaxBytes = saved?.uploadMaxBytes ?: 0uL,
             meId = null,
             meUsername = null,
+            meEmail = null,
+            meIsOwner = false,
+            meDnd = false,
             inVoice = false,
             voice = idleVoiceState(),
             members = emptyList(),
             emotes = emptyList(),
             messages = emptyList(),
             pendingMessages = emptyList(),
+            draftAttachments = emptyList(),
             accessRequests = emptyList(),
+            typingLine = null,
+            search = emptySearchState(),
             hasOlder = false,
             loadingOlder = false,
+            historyBeginning = false,
             needsAuthReason = null,
             lastIssue = null,
         )
@@ -608,6 +959,14 @@ class LobbyAppModel : ViewModel() {
         mediaPath = null,
     )
 
+    private fun emptySearchState() = MobileSearchState(
+        query = "",
+        results = emptyList(),
+        hasMore = false,
+        loading = false,
+        error = null,
+    )
+
     private fun syncVoiceFromSnapshot(snapshot: MobileSessionSnapshot) {
         val voice = snapshot.voice
         val active = voice.phase != MobileVoicePhase.IDLE
@@ -615,15 +974,7 @@ class LobbyAppModel : ViewModel() {
             MobileVoicePhase.IDLE -> ""
             MobileVoicePhase.JOINING -> "Joining Voice…"
             MobileVoicePhase.RECONNECTING -> "Reconnecting Voice…"
-            MobileVoicePhase.IN_VOICE -> buildString {
-                append("In Voice")
-                if (voice.rttMs != null) {
-                    append(" · ${voice.rttMs}ms")
-                }
-                if (voice.mediaPath != null) {
-                    append(" ${voice.mediaPath}")
-                }
-            }
+            MobileVoicePhase.IN_VOICE -> "In Voice"
         }
         voicePlatform.syncVoiceSession(
             lobbyName = snapshot.lobbyName ?: snapshot.origin,
@@ -657,7 +1008,10 @@ class LobbyAppModel : ViewModel() {
     override fun onCleared() {
         sessionGen++
         entryGen++
+        setActiveLobbyOrigin(null)
         stopNetworkMonitor()
+        stopPushTokenMonitor()
+        stopNavigationMonitor()
         voicePlatform.release()
         activeEntry = null
         val session = activeSession
@@ -666,5 +1020,9 @@ class LobbyAppModel : ViewModel() {
             runCatching { session.disconnect() }
         }
         super.onCleared()
+    }
+
+    private companion object {
+        const val STARTUP_SPLASH_MAX_MS = 450L
     }
 }
