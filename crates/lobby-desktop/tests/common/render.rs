@@ -17,8 +17,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, Entity, HeadlessAppContext, Pixels, PlatformHeadlessRenderer,
-    PlatformTextSystem as _, Size, px, size,
+    AnyWindowHandle, Bounds, DevicePixels, Entity, Font, FontId, FontMetrics, FontRun, GlyphId,
+    HeadlessAppContext, Hsla, LineLayout, MissingGlyphSink, Pixels, PlatformHeadlessRenderer,
+    PlatformTextSystem, RenderGlyphParams, Result, Size, TextRenderingMode, px, size,
 };
 use lobby_client::{Client, HttpPolicy, MemoryTokenStore, ReconnectPolicy};
 use lobby_desktop::{Shell, TokioRuntime, assets::LobbyAssets, automation, shell::WindowSetup};
@@ -27,6 +28,76 @@ pub const DEFAULT: Size<Pixels> = lobby_desktop::window_bounds::DEFAULT_SIZE;
 
 pub fn enabled() -> bool {
     std::env::var("LOBBY_RENDER_TESTS").is_ok_and(|v| v == "1")
+}
+
+/// Wraps `CosmicTextSystem` without system fonts so probes for missing system families (such as
+/// the kit's default monospace probe) resolve to the bundled Figtree instead of panicking.
+struct BundledTextSystem(gpui_wgpu::CosmicTextSystem);
+
+impl PlatformTextSystem for BundledTextSystem {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.0.add_fonts(fonts)
+    }
+
+    fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
+        self.0.set_missing_glyph_sink(sink);
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &Font) -> Result<FontId> {
+        self.0.font_id(descriptor).or_else(|_| {
+            let mut fallback = descriptor.clone();
+            fallback.family = lobby_desktop::fonts::FAMILY.into();
+            self.0.font_id(&fallback)
+        })
+    }
+
+    fn prewarm_fonts(&self, font_ids: &[FontId]) {
+        self.0.prewarm_fonts(font_ids);
+    }
+
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        self.0.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        self.0.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        self.0.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+        self.0.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        self.0.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        self.0.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.0.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+        self.0.recommended_rendering_mode(font_id, font_size)
+    }
+
+    fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
+        self.0.glyph_dilation_for_color(color)
+    }
 }
 
 pub fn headless(render: bool) -> HeadlessAppContext {
@@ -38,14 +109,17 @@ pub fn headless(render: bool) -> HeadlessAppContext {
             .collect(),
     )
     .expect("the bundled fonts load");
-    let mut cx =
-        HeadlessAppContext::with_platform(Arc::new(text), Arc::new(LobbyAssets), move || {
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(BundledTextSystem(text)),
+        Arc::new(LobbyAssets),
+        move || {
             if !render {
                 return Ok(None);
             }
             gpui_wgpu::WgpuHeadlessRenderer::new()
                 .map(|r| Some(Box::new(r) as Box<dyn PlatformHeadlessRenderer>))
-        });
+        },
+    );
     cx.update(|cx| cx.set_reduce_motion(true));
     cx
 }
@@ -104,7 +178,9 @@ pub fn open(rt: &tokio::runtime::Runtime, o: Opening) -> Rendered {
     );
     let (exit, exits) = super::exit_counter();
     let handle = rt.handle().clone();
-    let (window, shell) = cx.update(|cx| {
+    let opened = Rc::new(Cell::new(None));
+    let slot = opened.clone();
+    cx.update(|cx| {
         cx.set_global(TokioRuntime::borrowed(handle));
         gpui_kit::init(cx);
         lobby_desktop::ui::init(cx);
@@ -112,8 +188,14 @@ pub fn open(rt: &tokio::runtime::Runtime, o: Opening) -> Rendered {
         cx.set_global(lobby_desktop::os_toasts::OsToastRecorder::default());
         cx.set_global(lobby_desktop::files::FileRecorder::default());
         cx.set_global(lobby_desktop::clipboard::CopyRecorder::default());
-        Shell::open(deps, exit, cx).unwrap()
+        let opening = Shell::open(deps, exit, cx);
+        cx.spawn(async move |_| {
+            slot.set(Some(opening.await));
+        })
+        .detach();
     });
+    cx.run_until_parked();
+    let (window, shell) = opened.take().expect("Shell::open finished").unwrap();
     cx.update(|cx| {
         shell.update(cx, |s, _| {
             s.set_idle_source(|| None);

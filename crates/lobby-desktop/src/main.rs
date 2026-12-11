@@ -169,19 +169,23 @@ fn main() -> anyhow::Result<()> {
             cx.set_app_identity(&env.aumid(), APP_NAME);
             deps.window = window_setup(&env, &deps.persisted, cx);
             let exit = Rc::new(|cx: &mut App| cx.quit());
-            match Shell::open(deps, exit, cx) {
+            let opening = Shell::open(deps, exit, cx);
+            cx.spawn(async move |cx| match opening.await {
                 Ok((window, shell)) => {
-                    clock.step("main window");
-                    clock.on_first_frame(window, cx);
-                    host_events_for(&env, &shell, host_events, host_incoming, instance, cx);
-                    start_updates(update_feed, &update_client, &shell, on_exit, cx);
-                    automation(&env, window, shell, cx);
+                    cx.update(|cx| {
+                        clock.step("main window");
+                        clock.on_first_frame(window, cx);
+                        host_events_for(&env, &shell, host_events, host_incoming, instance, cx);
+                        start_updates(update_feed, &update_client, &shell, on_exit, cx);
+                        automation(&env, window, shell, cx);
+                    });
                 }
                 Err(e) => {
                     error!(error = %e, "cannot open the main window");
-                    cx.quit();
+                    cx.update(|cx| cx.quit());
                 }
-            }
+            })
+            .detach();
         });
 
     // The normal return path. On OS logoff `main` never gets here; Shell's `on_app_quit` flushes

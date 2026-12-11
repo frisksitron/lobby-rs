@@ -8,14 +8,14 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 
 use futures_lite::future;
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Bounds, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, Render, Styled as _, Task, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
-    px, size,
+    AnyWindowHandle, AppContext as _, AsyncApp, Bounds, Context, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Styled as _, Task, TitlebarOptions,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
+    point, px, size,
 };
 
 use super::ink::{InkLayer, InkTags, ink_canvas};
-use crate::host::{NativeWindow, OverlayFault, OverlayTarget, WindowWatch, per_monitor_v2};
+use crate::host::{NativeWindow, OverlayFault, OverlayTarget, PerMonitorV2, WindowWatch};
 
 /// Windows says nothing when another app's window is raised without being activated, nor when
 /// a restore lifts it above the overlay after its last event: a shown overlay over a window
@@ -63,7 +63,11 @@ enum Stage {
 impl InkOverlay {
     /// Opens the overlay's window, hidden and not yet click-through: [`InkOverlay::make`] does
     /// the rest, outside any GPUI update.
-    pub fn open(target: OverlayTarget, cx: &mut App) -> gpui_kit::Result<WindowHandle<InkOverlay>> {
+    pub async fn open(
+        target: OverlayTarget,
+        cx: &mut AsyncApp,
+    ) -> gpui_kit::Result<WindowHandle<InkOverlay>> {
+        let _dpi = PerMonitorV2::enter();
         let options = WindowOptions {
             // The host covers the target in physical pixels once the window exists.
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -84,17 +88,42 @@ impl InkOverlay {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
-        per_monitor_v2(|| {
-            cx.open_window(options, |_, cx| {
-                cx.new(|_| InkOverlay {
-                    target,
-                    panes: Vec::new(),
-                    stage: Stage::Opening,
-                    whole_tags: InkTags::default(),
-                    picture_tags: InkTags::default(),
-                })
+        let created = Rc::new(Cell::new(None::<AnyWindowHandle>));
+        let created_in_build = created.clone();
+        let opening = cx.open_window(options, move |window, cx| {
+            created_in_build.set(Some(window.window_handle()));
+            cx.new(|_| InkOverlay {
+                target,
+                panes: Vec::new(),
+                stage: Stage::Opening,
+                whole_tags: InkTags::default(),
+                picture_tags: InkTags::default(),
             })
-        })
+        });
+        // If this future is dropped after `open_window` created the window but before we return
+        // the handle, remove the window on the next turn so it never leaks.
+        struct CloseIfDropped {
+            created: Rc<Cell<Option<AnyWindowHandle>>>,
+            cx: AsyncApp,
+        }
+        impl Drop for CloseIfDropped {
+            fn drop(&mut self) {
+                if let Some(window) = self.created.take() {
+                    self.cx
+                        .spawn(async move |cx| {
+                            let _ = window.update(cx, |_, window, _| window.remove_window());
+                        })
+                        .detach();
+                }
+            }
+        }
+        let guard = CloseIfDropped {
+            created,
+            cx: cx.clone(),
+        };
+        let window = opening.await?;
+        guard.created.set(None);
+        Ok(window)
     }
 
     /// Makes the window the overlay over its target, hidden, and over a window starts following

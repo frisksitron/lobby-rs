@@ -233,10 +233,10 @@ fn pane(stroke: &[(f32, f32)], at: PaneAt) -> OverlayPane {
 
 /// A pop-up shows at once; a normal window, which a share can capture, opens hidden and is shown
 /// without activating it ([`DriveWindow::Restore`]).
-fn open_marker(
+async fn open_marker(
     bounds: Bounds<gpui_kit::Pixels>,
     kind: WindowKind,
-    cx: &mut gpui_kit::App,
+    cx: &mut AsyncApp,
 ) -> WindowHandle<Marker> {
     cx.open_window(
         WindowOptions {
@@ -257,6 +257,7 @@ fn open_marker(
         },
         |_, cx| cx.new(|_| Marker),
     )
+    .await
     .expect("the marker window opens")
 }
 
@@ -305,7 +306,7 @@ async fn monitor_share(
         point(display.right() - px(480.), display.origin.y + px(180.)),
         size(px(400.), px(260.)),
     );
-    let marker = cx.update(|cx| open_marker(marker_bounds, WindowKind::PopUp, cx));
+    let marker = open_marker(marker_bounds, WindowKind::PopUp, cx).await;
     let (marker_native, marker_size, scale) = marker.update(cx, |_, window, _| {
         (
             NativeWindow::of(window),
@@ -317,7 +318,7 @@ async fn monitor_share(
     settle(cx).await;
     let before = grab(hmonitor, cx).await?;
 
-    let overlay = cx.update(|cx| InkOverlay::open(OverlayTarget::Monitor(hmonitor), cx))?;
+    let overlay = InkOverlay::open(OverlayTarget::Monitor(hmonitor), cx).await?;
     let native = InkOverlay::make(overlay, cx)
         .await
         .context("making the overlay")?;
@@ -531,7 +532,7 @@ async fn window_share(
     window.drive(at(0.3, 0.15, 0.3, 0.3));
     settle(cx).await;
 
-    let overlay = cx.update(|cx| InkOverlay::open(OverlayTarget::Window(window.raw()), cx))?;
+    let overlay = InkOverlay::open(OverlayTarget::Window(window.raw()), cx).await?;
     let native = InkOverlay::make(overlay, cx)
         .await
         .context("making the window's overlay")?;
@@ -617,20 +618,23 @@ fn marker_process() {
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         let bounds = Bounds::new(point(px(200.), px(200.)), size(px(320.), px(200.)));
-        let marker = open_marker(bounds, WindowKind::Normal, cx);
-        let hwnd = marker
-            .update(cx, |_, window, _| {
-                NativeWindow::of(window).map(NativeWindow::raw)
-            })
-            .ok()
-            .flatten()
-            .unwrap_or(0);
-        println!("{hwnd}");
-        let _ = std::io::stdout().flush();
-        std::thread::spawn(|| {
-            let _ = std::io::stdin().read_to_end(&mut Vec::new());
-            std::process::exit(0);
-        });
+        cx.spawn(async move |cx| {
+            let marker = open_marker(bounds, WindowKind::Normal, cx).await;
+            let hwnd = marker
+                .update(cx, |_, window, _| {
+                    NativeWindow::of(window).map(NativeWindow::raw)
+                })
+                .ok()
+                .flatten()
+                .unwrap_or(0);
+            println!("{hwnd}");
+            let _ = std::io::stdout().flush();
+            std::thread::spawn(|| {
+                let _ = std::io::stdin().read_to_end(&mut Vec::new());
+                std::process::exit(0);
+            });
+        })
+        .detach();
     });
 }
 

@@ -257,15 +257,19 @@ pub enum OverlayFault {
     Unsupported,
 }
 
-/// Runs `open` so that a window it creates is Per-Monitor V2 DPI aware, whatever the process is.
-pub fn per_monitor_v2<T>(open: impl FnOnce() -> T) -> T {
+/// Keeps the current thread Per-Monitor V2 DPI aware until dropped, so a window created on it is,
+/// whatever the process is.
+pub struct PerMonitorV2 {
     #[cfg(windows)]
-    {
-        win::per_monitor_v2(open)
-    }
-    #[cfg(not(windows))]
-    {
-        open()
+    _guard: win::PerMonitorV2,
+}
+
+impl PerMonitorV2 {
+    pub fn enter() -> Self {
+        Self {
+            #[cfg(windows)]
+            _guard: win::PerMonitorV2::enter(),
+        }
     }
 }
 

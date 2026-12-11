@@ -331,7 +331,7 @@ impl Shell {
         deps: ShellDeps,
         exit: Exit,
         cx: &mut App,
-    ) -> gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)> {
+    ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)>> {
         gpui_kit::base::Root::register_plugin(cx, |_, cx| commands::CommandKeys::new(cx));
         appearance::apply(&deps.persisted.settings, cx);
         voice_shared::follow_settings(&deps.persisted.settings, cx);
@@ -353,17 +353,22 @@ impl Shell {
     fn open_window(
         options: WindowOptions,
         cx: &mut App,
-        build: impl FnOnce(&mut Window, &mut App) -> Entity<Self>,
-    ) -> gpui_kit::Result<(AnyWindowHandle, Entity<Self>)> {
-        let opened = gpui_kit::open_window(options, cx, build)?;
-        #[cfg(target_os = "windows")]
-        opened.0.update(cx, |_, window, cx| {
-            gpui_kit::base::Root::update(window, cx, |root, _, cx| {
-                root.style().background = Some(gpui_kit::transparent_black().into());
-                cx.notify();
-            });
-        })?;
-        Ok(opened)
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<Self> + 'static,
+    ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Self>)>> {
+        let opening = gpui_kit::open_window(options, cx, build);
+        cx.spawn(async move |cx| {
+            let opened = opening.await?;
+            #[cfg(target_os = "windows")]
+            opened.0.update(cx, |_, window, cx| {
+                gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+                    root.style().background = Some(gpui_kit::transparent_black().into());
+                    cx.notify();
+                });
+            })?;
+            #[cfg(not(target_os = "windows"))]
+            let _ = cx;
+            Ok(opened)
+        })
     }
 
     /// `bounds` is where a window that was closed and comes back stood; `None` opens one by

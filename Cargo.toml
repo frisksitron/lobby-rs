@@ -16,10 +16,10 @@ lobby-protocol = { path = "crates/lobby-protocol" }
 lobby-server = { path = "crates/lobby-server" }
 lobby-client = { path = "crates/lobby-client" }
 
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }
 # Rendered tests draw real GPUI frames headlessly through wgpu (dev-dependency only; the version
 # gpui-kit's gpui-fast builds for other platforms).
-gpui-fast-wgpu = "=0.1.20"
+gpui-fast-wgpu = "=0.1.22"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "fs", "io-util"] }
 tokio-util = { version = "=0.7.20", features = ["rt"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "tracing", "matched-path"] }
@@ -136,10 +136,8 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 rustc-hash = "=2.1.4"
 
 # str0m's RustCrypto backend without aws-lc: see vendor/str0m-rust-crypto/Cargo.toml.
-# GPUI's test scheduler without its lock-order deadlock: see vendor/gpui-fast-scheduler/Cargo.toml.
 [patch.crates-io]
 str0m-rust-crypto = { path = "vendor/str0m-rust-crypto" }
-gpui-fast-scheduler = { path = "vendor/gpui-fast-scheduler" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -223,5 +221,5 @@ opt-level = 3
 
 # With debug assertions, gpui's Windows renderer compiles its HLSL shaders when it opens a window:
 # about 175 ms of every debug launch. Without, its build script compiles them once, with fxc.
-[profile.dev.package.gpui-fast-windows]
+[profile.dev.package.gpui-fast-d3d11]
 debug-assertions = false

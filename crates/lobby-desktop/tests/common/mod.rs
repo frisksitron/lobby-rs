@@ -73,7 +73,9 @@ pub fn open_shell_with_client(
         Rc::new(|_, _, _| {}),
     );
     let (exit, _) = exit_counter();
-    let (window, shell) = cx.update(|cx| {
+    let opened = Rc::new(Cell::new(None));
+    let slot = opened.clone();
+    cx.update(|cx| {
         if !cx.has_global::<TokioRuntime>() {
             cx.set_global(TokioRuntime::borrowed(rt.handle().clone()));
             gpui_kit::init(cx);
@@ -84,8 +86,14 @@ pub fn open_shell_with_client(
             cx.set_global(lobby_desktop::files::FileRecorder::default());
             cx.set_global(lobby_desktop::clipboard::CopyRecorder::default());
         }
-        Shell::open(deps, exit, cx).unwrap()
+        let opening = Shell::open(deps, exit, cx);
+        cx.spawn(async move |_| {
+            slot.set(Some(opening.await));
+        })
+        .detach();
     });
+    cx.run_until_parked();
+    let (window, shell) = opened.take().expect("Shell::open finished").unwrap();
     cx.update(|cx| shell.update(cx, |s, _| s.set_idle_source(|| None)));
     Opened {
         window,

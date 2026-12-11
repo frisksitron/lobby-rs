@@ -27,9 +27,9 @@ pub(super) struct Overlay {
 }
 
 pub(super) enum OverlayState {
-    /// The window exists; the host is making it click-through and left out of captures.
+    /// The window is opening, or the host is making it click-through and left out of captures.
     Opening {
-        window: WindowHandle<InkOverlay>,
+        window: Option<WindowHandle<InkOverlay>>,
         _setup: Task<()>,
     },
     Ready {
@@ -48,8 +48,11 @@ impl Overlay {
     /// Closes the window, after the update this runs in.
     fn close(self, cx: &mut App) {
         let window = match self.state {
-            OverlayState::Opening { window, .. } | OverlayState::Ready { window, .. } => window,
-            OverlayState::Failed => return,
+            OverlayState::Opening {
+                window: Some(w), ..
+            }
+            | OverlayState::Ready { window: w, .. } => w,
+            OverlayState::Opening { window: None, .. } | OverlayState::Failed => return,
         };
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -83,23 +86,32 @@ impl LobbyView {
     }
 
     fn open_overlay(target: OverlayTarget, cx: &mut Context<Self>) -> Overlay {
-        let state = match InkOverlay::open(target, cx) {
-            Ok(window) => OverlayState::Opening {
-                window,
-                _setup: cx.spawn(async move |this, cx| {
-                    let made = InkOverlay::make(window, cx).await;
-                    let _ = this.update(cx, |v, cx| {
-                        if let Err(fault) = made {
-                            tracing::warn!(%fault, "drawing unavailable on this share");
-                        }
-                        v.overlay_made(target, made.is_ok(), cx);
-                    });
-                }),
-            },
-            Err(e) => {
-                tracing::warn!(error = %e, "no ink overlay window: drawing unavailable");
-                OverlayState::Failed
-            }
+        let state = OverlayState::Opening {
+            window: None,
+            _setup: cx.spawn(async move |this, cx| {
+                let window = match InkOverlay::open(target, cx).await {
+                    Ok(window) => window,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "no ink overlay window: drawing unavailable");
+                        let _ = this.update(cx, |v, cx| v.overlay_failed(target, cx));
+                        return;
+                    }
+                };
+                let kept = this
+                    .update(cx, |v, _| v.overlay_opened(target, window))
+                    .unwrap_or(false);
+                if !kept {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                    return;
+                }
+                let made = InkOverlay::make(window, cx).await;
+                let _ = this.update(cx, |v, cx| {
+                    if let Err(fault) = made {
+                        tracing::warn!(%fault, "drawing unavailable on this share");
+                    }
+                    v.overlay_made(target, made.is_ok(), cx);
+                });
+            }),
         };
         Overlay {
             target,
@@ -108,11 +120,36 @@ impl LobbyView {
         }
     }
 
+    fn overlay_opened(&mut self, target: OverlayTarget, opened: WindowHandle<InkOverlay>) -> bool {
+        let Some(overlay) = self.overlay.as_mut().filter(|o| o.target == target) else {
+            return false;
+        };
+        let OverlayState::Opening { window, .. } = &mut overlay.state else {
+            return false;
+        };
+        *window = Some(opened);
+        true
+    }
+
+    fn overlay_failed(&mut self, target: OverlayTarget, cx: &mut Context<Self>) {
+        let Some(overlay) = self.overlay.as_mut().filter(|o| o.target == target) else {
+            return;
+        };
+        if matches!(overlay.state, OverlayState::Opening { .. }) {
+            overlay.state = OverlayState::Failed;
+            cx.notify();
+        }
+    }
+
     fn overlay_made(&mut self, target: OverlayTarget, made: bool, cx: &mut Context<Self>) {
         let Some(overlay) = self.overlay.as_mut().filter(|o| o.target == target) else {
             return;
         };
-        let OverlayState::Opening { window, .. } = &overlay.state else {
+        let OverlayState::Opening {
+            window: Some(window),
+            ..
+        } = &overlay.state
+        else {
             return;
         };
         let window = *window;

@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::{AsyncApp, Context, DisplayId, FocusHandle, Task, WeakEntity, Window, WindowBounds};
+use gpui_kit::{AsyncApp, Context, FocusHandle, Task, WeakEntity, Window};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
@@ -51,13 +51,6 @@ pub(super) struct Reopen {
     /// Hide has minimized the window, and neither a replacement nor the Member has brought it back
     /// since.
     minimized_by_hide: bool,
-}
-
-/// What a window that goes leaves for the one that replaces it.
-struct Left {
-    bounds: WindowBounds,
-    display: Option<DisplayId>,
-    focus: Option<FocusHandle>,
 }
 
 impl Shell {
@@ -152,7 +145,7 @@ impl Shell {
                     .read_with(cx, |shell, _| shell.reopen.hidden)
                     .unwrap_or(false)
                 {
-                    replace_window(&this, cx);
+                    replace_window(&this, cx).await;
                 }
                 finish_show(&this, cx);
             }));
@@ -162,7 +155,7 @@ impl Shell {
         self.reopen.check = Some(cx.spawn(async move |this, cx| {
             if asks_desktop && !window_comes_forward(&this, cx).await {
                 info!("the desktop did not bring the window forward: opening a new one");
-                replace_window(&this, cx);
+                replace_window(&this, cx).await;
             }
             finish_show(&this, cx);
         }));
@@ -214,7 +207,7 @@ impl Shell {
         window.close_all_dialogs(cx);
     }
 
-    fn leave_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Left {
+    fn leave_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<FocusHandle> {
         self.dismiss_dialogs(window, cx);
         // The Settings page covers the route's view, and GPUI gives a view the new window only
         // when that draws it: a view left out would find no window for its events (a Member being
@@ -224,11 +217,7 @@ impl Shell {
             self.remember_window(window, cx);
         }
         self.window_subscriptions.clear();
-        Left {
-            bounds: window.window_bounds(),
-            display: window.display(cx).map(|display| display.id()),
-            focus: window.focused(cx),
-        }
+        window.focused(cx)
     }
 
     fn window_is_back(
@@ -282,9 +271,10 @@ async fn window_comes_forward(this: &WeakEntity<Shell>, cx: &mut AsyncApp) -> bo
     true
 }
 
-/// Opens a new window for the Shell, then removes the old one. No await in between: nothing else
-/// runs while the Shell has two windows.
-fn replace_window(this: &WeakEntity<Shell>, cx: &mut AsyncApp) {
+/// Opens a new window for the Shell, then removes the old one. Leaving the old window, removing
+/// it, and binding the new one run inside the new window's build step with no await in between,
+/// so nothing else runs while the Shell has two windows.
+async fn replace_window(this: &WeakEntity<Shell>, cx: &mut AsyncApp) {
     let Ok(old) = this.read_with(cx, |shell, _| {
         (shell.quit == QuitState::Running).then_some(shell.window)
     }) else {
@@ -293,44 +283,38 @@ fn replace_window(this: &WeakEntity<Shell>, cx: &mut AsyncApp) {
     let Some(old) = old else {
         return;
     };
-    let left = old.update(cx, |_, window, cx| {
-        this.update(cx, |shell, cx| shell.leave_window(window, cx))
-    });
-    let Ok(Ok(left)) = left else {
+    let Ok((bounds, display)) = old.update(cx, |_, window, cx| {
+        (window.window_bounds(), window.display(cx).map(|d| d.id()))
+    }) else {
         return;
     };
     let Some(shell) = this.upgrade() else {
         return;
     };
     let mut setup = shell.read_with(cx, |shell, _| shell.setup);
-    setup.display = left.display.or(setup.display);
-    let bounds = left.bounds;
-    let focus = left.focus;
-    let opened = cx.update(|cx| {
+    setup.display = display.or(setup.display);
+    let opening = cx.update(|cx| {
         let options = Shell::window_options(&setup, Some(bounds), cx);
-        Shell::open_window(options, cx, {
-            let shell = shell.clone();
-            move |window, cx| {
-                shell.update(cx, |shell, cx| shell.window_is_back(window, focus, cx));
-                shell
-            }
-        })
-    });
-    match opened {
-        Ok(_) => {
-            info!("a new window for the same Shell");
-            let _ = old.update(cx, |_, window, _| window.remove_window());
-            let _ = this.update(cx, |shell, _| {
+        Shell::open_window(options, cx, move |window, cx| {
+            let focus = old
+                .update(cx, |_, old_window, cx| {
+                    let focus = shell.update(cx, |shell, cx| shell.leave_window(old_window, cx));
+                    old_window.remove_window();
+                    focus
+                })
+                .ok()
+                .flatten();
+            shell.update(cx, |shell, cx| {
+                shell.window_is_back(window, focus, cx);
                 shell.reopen.hidden = false;
                 shell.reopen.minimized_by_hide = false;
             });
-        }
-        Err(error) => {
-            warn!(%error, "cannot open a new window: the old one stays");
-            let _ = old.update(cx, |_, window, cx| {
-                this.update(cx, |shell, cx| shell.bind_window(window, cx))
-            });
-        }
+            shell
+        })
+    });
+    match opening.await {
+        Ok(_) => info!("a new window for the same Shell"),
+        Err(error) => warn!(%error, "cannot open a new window: the old one stays"),
     }
 }
 

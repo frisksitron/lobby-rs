@@ -198,18 +198,32 @@ mod overlay {
         HWND(raw as *mut core::ffi::c_void)
     }
 
-    /// Runs `open` with this thread Per-Monitor V2 DPI aware, so a window it creates is, whatever
-    /// the process is. The thread goes back to what it was; the process never changes.
-    pub fn per_monitor_v2<T>(open: impl FnOnce() -> T) -> T {
-        // SAFETY: only a context constant; the call returns the thread's context before it.
-        let before =
-            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        let opened = open();
-        if !before.0.is_null() {
-            // SAFETY: the context the same call returned for this thread.
-            unsafe { SetThreadDpiAwarenessContext(before) };
+    /// Keeps this thread Per-Monitor V2 DPI aware until dropped, so a window created on it is,
+    /// whatever the process is. The thread goes back to what it was; the process never changes.
+    pub struct PerMonitorV2 {
+        before: windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT,
+        _not_send: std::marker::PhantomData<*const ()>,
+    }
+
+    impl PerMonitorV2 {
+        pub fn enter() -> Self {
+            // SAFETY: only a context constant; the call returns the thread's context before it.
+            let before =
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            Self {
+                before,
+                _not_send: std::marker::PhantomData,
+            }
         }
-        opened
+    }
+
+    impl Drop for PerMonitorV2 {
+        fn drop(&mut self) {
+            if !self.before.0.is_null() {
+                // SAFETY: the context the same call returned for this thread.
+                unsafe { SetThreadDpiAwarenessContext(self.before) };
+            }
+        }
     }
 
     /// Makes the window GPUI created into the overlay over `target`, hidden. Each step must
