@@ -5,12 +5,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -53,6 +49,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -392,7 +389,7 @@ private fun VoiceControlIconButton(
 
 /**
  * Desktop-faithful `MemberRow` (`crates/lobby-desktop/src/components/member_row.rs`):
- * rounded card backed by the Member's full-bleed `right_fade_banner`, with presence/speaking dot
+ * rounded card backed by the Member's full-bleed `right_fade_banner`, with presence dot
  * on the left, live Screen Share badge, crisp speaking or banner rim, and Voice status icons.
  */
 @Composable
@@ -460,39 +457,16 @@ internal fun MemberBannerRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (inVoiceGroup) {
-                val dotAlpha = if (connecting) {
-                    val pulse = rememberInfiniteTransition(label = "voiceJoinDot")
-                    pulse.animateFloat(
-                        initialValue = 0.35f,
-                        targetValue = 0.95f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(650),
-                            repeatMode = RepeatMode.Reverse,
-                        ),
-                        label = "voiceJoinDotAlpha",
-                    ).value
-                } else {
-                    1f
-                }
-                val dotColor = when {
-                    connecting -> LobbyColors.Accent.copy(alpha = dotAlpha)
-                    speaking -> LobbyColors.Success
-                    else -> Color.White.copy(alpha = 0.30f)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-            } else {
-                PresenceDot(
-                    presence = member.presence,
-                    size = 9.dp,
-                    cutout = LobbyColors.Sheet,
-                )
+            val dotCutout = when {
+                banner != null -> LobbyColors.Sheet
+                inVoiceGroup -> LobbyColors.VoiceControlWell.compositeOver(LobbyColors.VoiceCard)
+                else -> LobbyColors.Sheet
             }
+            PresenceDot(
+                presence = member.presence,
+                size = 9.dp,
+                cutout = dotCutout,
+            )
 
             Text(
                 text = member.username,

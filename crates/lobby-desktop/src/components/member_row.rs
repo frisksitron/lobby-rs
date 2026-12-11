@@ -6,8 +6,11 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gpui_kit::{
     AnyElement, App, Bounds, ElementId, FontWeight, Hsla, ImageSource, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, assets::IconName,
-    base::ElementExt as _, div, point, prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    assets::IconName,
+    base::{ElementExt as _, spring},
+    div, point,
+    prelude::FluentBuilder as _,
 };
 use lobby_protocol::{BlobId, Presence, UserId, VoiceState};
 
@@ -291,12 +294,18 @@ impl MemberRow {
 }
 
 impl RenderOnce for MemberRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let row = self.model;
         let in_voice_group = self.in_voice_group;
         let theme = cx.theme();
-        let (fg, muted, danger) = (theme.foreground, ui::chrome_secondary(), theme.danger);
-        let surface = self.surface.unwrap_or_else(|| Surface::Sheet.ink(cx));
+        let (fg, muted, danger, success) = (
+            theme.foreground,
+            ui::chrome_secondary(),
+            theme.danger,
+            theme.success,
+        );
+        let banner_surface = Surface::Sheet.ink(cx);
+        let surface = self.surface.unwrap_or(banner_surface);
         let key = Self::key(&row.id);
         let voice_t = self
             .voice_t
@@ -306,28 +315,26 @@ impl RenderOnce for MemberRow {
         let voice_shown = in_voice_group || row.is_me;
         let voice = row.voice.filter(|_| voice_shown);
         let speaking = self.known && voice.is_some_and(|v| v.speaking && !v.muted && !v.joining);
-        let joining = voice.is_some_and(|v| v.joining);
         let has_banner = self.image.is_some();
-        let dot = if in_voice_group {
-            div()
-                .size(u(DOT_SIZE))
-                .flex_shrink_0()
-                .rounded_full()
-                .when(joining, |d| d.opacity(0.45))
-                .bg(if speaking {
-                    theme.success
-                } else {
-                    gpui_kit::white().opacity(0.30)
-                })
-                .into_any_element()
-        } else {
-            presence_badge_on(row.presence, self.known, DOT_SIZE, surface, cx)
-                .unwrap_or_else(|| div().size(u(DOT_SIZE)).flex_shrink_0().into_any_element())
-        };
-        let rim = if speaking {
-            Some(theme.success.opacity(0.90))
-        } else if has_banner {
-            Some(gpui_kit::white().opacity(0.08))
+        let dot_surface = if has_banner { banner_surface } else { surface };
+        let dot = presence_badge_on(row.presence, self.known, DOT_SIZE, dot_surface, cx)
+            .unwrap_or_else(|| div().size(u(DOT_SIZE)).flex_shrink_0().into_any_element());
+        let speak_t = spring(
+            (SharedString::from(format!("member-rim-{key}")), "speaking"),
+            if speaking { 1. } else { 0. },
+            ui::motion::QUICK,
+            window,
+            cx,
+        );
+        let speaking_rim = success.opacity(0.90);
+        let rim = if has_banner {
+            Some(ui::motion::mix(
+                gpui_kit::white().opacity(0.08),
+                speaking_rim,
+                speak_t,
+            ))
+        } else if speak_t > 0.01 {
+            Some(success.opacity(0.90 * speak_t))
         } else {
             None
         };
@@ -475,7 +482,6 @@ impl RenderOnce for MemberRow {
         let name = row.name.clone();
         let id = row.id.clone();
         let drawn = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-        let banner_surface = Surface::Sheet.ink(cx);
         let trigger = row_button(
             SharedString::from(format!("member-row-btn-{key}")),
             card_radius,
