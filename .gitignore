@@ -7,3 +7,4 @@ target/
 .pending-snap
 /sweep.timestamp
 /dist/
+firebase-sa.json

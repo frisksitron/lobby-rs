@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1.7
+FROM rust:1.100-bookworm AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release -p lobby-push --locked \
+ && install -m 0755 target/release/lobby-push /usr/local/bin/lobby-push
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 --shell /usr/sbin/nologin lobby-push
+COPY --from=build /usr/local/bin/lobby-push /usr/local/bin/lobby-push
+ENV LOBBY_PUSH_BIND=0.0.0.0:8090
+USER lobby-push
+EXPOSE 8090
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["lobby-push"]

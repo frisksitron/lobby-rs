@@ -37,32 +37,46 @@ pub fn check() -> bool {
     ok
 }
 
+const DOCKERFILES: &[&str] = &["deploy/Dockerfile", "deploy/Dockerfile.push"];
+
 fn check_dockerfile(root: &Path) -> bool {
     let read = |file: &str| fs::read_to_string(root.join(file)).map_err(|e| format!("{file}: {e}"));
-    let verdict = read("rust-toolchain.toml")
-        .and_then(|toolchain| builder_matches_toolchain(&toolchain, &read("deploy/Dockerfile")?));
-    match verdict {
-        Ok(channel) => {
-            println!("ok       deploy/Dockerfile builds on rust:{channel}");
-            true
-        }
+    let toolchain = match read("rust-toolchain.toml") {
+        Ok(t) => t,
         Err(why) => {
             println!("drifted  {why}");
-            false
+            return false;
+        }
+    };
+    let mut ok = true;
+    for path in DOCKERFILES {
+        let verdict = read(path).and_then(|df| builder_matches_toolchain(&toolchain, path, &df));
+        match verdict {
+            Ok(channel) => println!("ok       {path} builds on rust:{channel}"),
+            Err(why) => {
+                println!("drifted  {why}");
+                ok = false;
+            }
         }
     }
+    ok
 }
 
-fn builder_matches_toolchain(toolchain: &str, dockerfile: &str) -> Result<String, String> {
+fn builder_matches_toolchain(
+    toolchain: &str,
+    path: &str,
+    dockerfile: &str,
+) -> Result<String, String> {
     let channel =
         toolchain_channel(toolchain).ok_or("rust-toolchain.toml has no `channel = \"…\"` line")?;
-    let tag = builder_tag(dockerfile).ok_or("deploy/Dockerfile has no `FROM rust:<tag>` line")?;
+    let tag =
+        builder_tag(dockerfile).ok_or_else(|| format!("{path} has no `FROM rust:<tag>` line"))?;
     let version = tag.split('-').next().unwrap_or(&tag);
     if version == channel {
         Ok(channel)
     } else {
         Err(format!(
-            "deploy/Dockerfile builds on rust:{tag} but rust-toolchain.toml pins {channel}; change the tag to rust:{channel}-bookworm"
+            "{path} builds on rust:{tag} but rust-toolchain.toml pins {channel}; change the tag to rust:{channel}-bookworm"
         ))
     }
 }
