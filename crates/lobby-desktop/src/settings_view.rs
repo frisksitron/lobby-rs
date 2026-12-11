@@ -56,7 +56,7 @@ const SECTION_TITLE_SIZE: f32 = 16.;
 const SECTION_TITLE_LINE: f32 = 22.;
 const CLOSE_TO_TRAY: &str = "Keep Lobby running in the tray when the window closes";
 /// Sections stand well apart, and each heading sits close to what it names.
-pub(crate) const SECTION_GAP: f32 = 56.;
+pub(crate) const SECTION_GAP: f32 = 80.;
 pub(crate) const HEADING_GAP: f32 = 18.;
 /// Groups inside a section stand apart by less, rows inside a group by less still.
 pub(crate) const GROUP_GAP: f32 = 28.;

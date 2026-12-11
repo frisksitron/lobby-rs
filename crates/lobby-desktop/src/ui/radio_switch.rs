@@ -148,21 +148,17 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for RadioSwitch<T> {
                 .cursor_default()
                 .text_size(u(BODY_TEXT_SIZE))
                 .line_height(u(BODY_LINE_HEIGHT))
+                .font_weight(FontWeight::MEDIUM)
                 .when(first, |r| {
                     r.rounded_tl(u(INNER_RADIUS)).rounded_bl(u(INNER_RADIUS))
                 })
                 .when(last, |r| {
                     r.rounded_tr(u(INNER_RADIUS)).rounded_br(u(INNER_RADIUS))
                 })
-                .when(checked, |r| {
-                    r.bg(selected_bg)
-                        .text_color(selected_fg)
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
+                .when(checked, |r| r.bg(selected_bg).text_color(selected_fg))
                 .when(!checked, |r| {
                     r.bg(clear)
                         .text_color(unselected_fg)
-                        .font_weight(FontWeight::MEDIUM)
                         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                 })
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
