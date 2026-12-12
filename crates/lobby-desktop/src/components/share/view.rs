@@ -9,11 +9,12 @@
 //!
 //! The toolbar shows as a video player's controls do (see [`super::controls`]).
 //!
-//! Each `BGRA` frame becomes a `RenderImage` without a pixel copy. Every `RenderImage` is a new GPU
-//! atlas tile that nothing frees by itself, so the view keeps exactly two (the one painted now and
-//! the one before it, which the GPU may still be drawing) and drops the older one on each new
-//! frame. On close or release the rest go too. Without this the atlas grew about 250 MB/s. Cadence
-//! comes from the decoder, never from GPUI timers.
+//! Live GPU windows upload each `BGRA` frame into a single non-atlas `DynamicTexture` allocated
+//! once per frame dimensions and updated in place, avoiding sprite-atlas churn. It is recreated
+//! only when the frame dimensions change and removed on release or drop. Headless windows without
+//! a `DynamicTexturePlatform` fall back to a 2-slot `RenderImage` ping-pong (current and previous
+//! frame, dropping the older tile on each new frame). Cadence comes from the decoder, never from
+//! GPUI timers.
 
 use std::{
     collections::VecDeque,
@@ -22,11 +23,12 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Render, RenderImage,
-    RenderOnce, SharedString, Size, Stateful, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Task, TestSupportExt as _, Window, assets::IconName, div, ease_out_quint,
-    img, prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, Context, DevicePixels, Div, DynamicTexture, Entity, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, MouseMoveEvent, ObjectFit,
+    ParentElement as _, Pixels, Render, RenderImage, RenderOnce, SharedString, Size, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, TestSupportExt as _,
+    Window, assets::IconName, canvas, div, ease_out_quint, img, point, prelude::FluentBuilder as _,
+    px, size,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use lobby_client::{PaintSize, StrainWarning, VideoFeed, VideoFrame, copy};
@@ -54,15 +56,49 @@ pub struct ViewerStats {
     pub images_dropped: usize,
 }
 
+/// A decoded BGRA frame waiting to upload on the next render.
+struct PendingFrame {
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+}
+
+/// GPU backing for the picture currently on screen.
+enum VideoSurface {
+    /// Non-atlas mutable GPU texture allocated once per dimensions and updated in place.
+    Dynamic {
+        texture: DynamicTexture,
+        width: u32,
+        height: u32,
+    },
+    /// Headless fallback when no `DynamicTexturePlatform` is installed: keeps the current and
+    /// previous `RenderImage` so the GPU never reads a dropped atlas tile.
+    Fallback {
+        shown: Arc<RenderImage>,
+        previous: Option<Arc<RenderImage>>,
+    },
+}
+
+enum PaintedFrame {
+    Dynamic {
+        texture: DynamicTexture,
+        width: u32,
+        height: u32,
+    },
+    Fallback(Arc<RenderImage>),
+}
+
 pub struct ShareView {
     name: SharedString,
     /// Whose pictures it draws: a picture of anyone else's share waits in `held` until the
     /// Session says the view shows them. `None` on a view of one share only.
     sharer: Option<UserId>,
     held: Option<VideoFrame>,
-    latest: Option<Arc<RenderImage>>,
-    shown: Option<Arc<RenderImage>>,
-    previous: Option<Arc<RenderImage>>,
+    pending: Option<PendingFrame>,
+    surface: Option<VideoSurface>,
+    /// Fallback images retired without a `Window`, dropped on the next render or release.
+    retired_images: Vec<Arc<RenderImage>>,
+    dynamic_supported: bool,
     arrivals: VecDeque<Instant>,
     stats: ViewerStats,
     ended: bool,
@@ -124,7 +160,24 @@ impl ShareView {
 
     fn build(name: SharedString, own: bool, feed: VideoFeed, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view: &mut ShareView, cx| {
-            for image in view.take_images() {
+            view.pending = None;
+            if let Some(surface) = view.surface.take() {
+                match surface {
+                    VideoSurface::Dynamic { texture, .. } => {
+                        texture.remove();
+                        view.released += 1;
+                    }
+                    VideoSurface::Fallback { shown, previous } => {
+                        cx.drop_image(shown, None);
+                        view.released += 1;
+                        if let Some(prev) = previous {
+                            cx.drop_image(prev, None);
+                            view.released += 1;
+                        }
+                    }
+                }
+            }
+            for image in view.retired_images.drain(..) {
                 cx.drop_image(image, None);
                 view.released += 1;
             }
@@ -135,9 +188,10 @@ impl ShareView {
             name,
             sharer: None,
             held: None,
-            latest: None,
-            shown: None,
-            previous: None,
+            pending: None,
+            surface: None,
+            retired_images: Vec::new(),
+            dynamic_supported: true,
             arrivals: VecDeque::new(),
             stats: ViewerStats::default(),
             ended: false,
@@ -256,7 +310,8 @@ impl ShareView {
             return;
         }
         self.sharer = Some(sharer);
-        self.latest = None;
+        self.pending = None;
+        self.clear_surface();
         self.stats.shown = 0;
         self.arrivals.clear();
         if let Some(frame) = self.held.take() {
@@ -346,14 +401,21 @@ impl ShareView {
             decoded,
             sharer: _,
         } = frame;
-        let Some(buffer) = RgbaImage::from_raw(width, height, bgra) else {
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if width == 0 || height == 0 || expected != Some(bgra.len()) {
             tracing::warn!(width, height, "a video frame of the wrong size");
             return;
-        };
-        if self.latest.is_none() {
+        }
+        if self.pending.is_none() && self.surface.is_none() {
             tracing::debug!(own = self.own, decoded, "first share picture shown");
         }
-        self.latest = Some(Arc::new(RenderImage::new([ImageFrame::new(buffer)])));
+        self.pending = Some(PendingFrame {
+            width,
+            height,
+            bgra,
+        });
         self.stats.decoded = decoded;
         self.stats.size = Some(source);
         self.stats.shown += 1;
@@ -368,34 +430,162 @@ impl ShareView {
         self.stats.fps = self.arrivals.len() as u32;
     }
 
-    fn take_images(&mut self) -> Vec<Arc<RenderImage>> {
-        let mut images: Vec<Arc<RenderImage>> =
-            [self.previous.take(), self.shown.take(), self.latest.take()]
-                .into_iter()
-                .flatten()
-                .collect();
-        images.dedup_by(|a, b| a.id == b.id);
-        images
+    fn clear_surface(&mut self) {
+        if let Some(surface) = self.surface.take() {
+            match surface {
+                VideoSurface::Dynamic { texture, .. } => texture.remove(),
+                VideoSurface::Fallback { shown, previous } => {
+                    self.retired_images.push(shown);
+                    if let Some(prev) = previous {
+                        self.retired_images.push(prev);
+                    }
+                }
+            }
+        }
     }
 
-    pub fn release(&mut self, window: &mut Window) {
-        for image in self.take_images() {
+    fn drain_retired(&mut self, window: &mut Window) {
+        for image in self.retired_images.drain(..) {
             let _ = window.drop_image(image);
             self.stats.images_dropped += 1;
         }
     }
 
-    fn advance(&mut self, window: &mut Window) -> Option<Arc<RenderImage>> {
-        let latest = self.latest.clone()?;
-        if self.shown.as_ref().is_some_and(|s| s.id == latest.id) {
-            return Some(latest);
+    pub fn release(&mut self, window: &mut Window) {
+        self.pending = None;
+        self.drain_retired(window);
+        if let Some(surface) = self.surface.take() {
+            match surface {
+                VideoSurface::Dynamic { texture, .. } => window.remove_dynamic_texture(texture),
+                VideoSurface::Fallback { shown, previous } => {
+                    let _ = window.drop_image(shown);
+                    self.stats.images_dropped += 1;
+                    if let Some(prev) = previous {
+                        let _ = window.drop_image(prev);
+                        self.stats.images_dropped += 1;
+                    }
+                }
+            }
         }
-        if let Some(old) = self.previous.take() {
-            let _ = window.drop_image(old);
-            self.stats.images_dropped += 1;
+    }
+
+    fn upload_fallback(&mut self, frame: PendingFrame, window: &mut Window) {
+        let Some(buffer) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) else {
+            tracing::warn!(
+                width = frame.width,
+                height = frame.height,
+                "a video frame of the wrong size"
+            );
+            return;
+        };
+        let next = Arc::new(RenderImage::new([ImageFrame::new(buffer)]));
+        match &mut self.surface {
+            Some(VideoSurface::Fallback { shown, previous }) => {
+                if let Some(old) = previous.take() {
+                    let _ = window.drop_image(old);
+                    self.stats.images_dropped += 1;
+                }
+                *previous = Some(std::mem::replace(shown, next));
+            }
+            other => {
+                if let Some(VideoSurface::Dynamic { texture, .. }) = other.take() {
+                    window.remove_dynamic_texture(texture);
+                }
+                *other = Some(VideoSurface::Fallback {
+                    shown: next,
+                    previous: None,
+                });
+            }
         }
-        self.previous = self.shown.replace(latest.clone());
-        Some(latest)
+    }
+
+    fn upload_frame(&mut self, frame: PendingFrame, window: &mut Window) {
+        if !self.dynamic_supported {
+            self.upload_fallback(frame, window);
+            return;
+        }
+        let (Ok(w), Ok(h), Some(bytes_per_row)) = (
+            i32::try_from(frame.width),
+            i32::try_from(frame.height),
+            frame.width.checked_mul(4),
+        ) else {
+            tracing::warn!(
+                width = frame.width,
+                height = frame.height,
+                "a video frame exceeds dynamic texture bounds"
+            );
+            return;
+        };
+        let tex_size = size(DevicePixels(w), DevicePixels(h));
+        if let Some(VideoSurface::Dynamic {
+            texture,
+            width,
+            height,
+        }) = self.surface
+            && width == frame.width
+            && height == frame.height
+        {
+            let bounds = Bounds {
+                origin: point(DevicePixels(0), DevicePixels(0)),
+                size: tex_size,
+            };
+            if let Err(err) =
+                window.update_dynamic_texture(texture, bounds, &frame.bgra, bytes_per_row)
+            {
+                tracing::debug!(?err, width, height, "dynamic texture update skipped");
+            }
+            return;
+        }
+        if let Some(VideoSurface::Dynamic { texture, .. }) = self.surface.take() {
+            window.remove_dynamic_texture(texture);
+        }
+        match window.create_dynamic_texture(tex_size, &frame.bgra, bytes_per_row) {
+            Ok(texture) => {
+                self.surface = Some(VideoSurface::Dynamic {
+                    texture,
+                    width: frame.width,
+                    height: frame.height,
+                });
+            }
+            Err(err) => {
+                tracing::debug!(
+                    ?err,
+                    "dynamic textures unavailable; falling back to RenderImage"
+                );
+                self.dynamic_supported = false;
+                self.upload_fallback(frame, window);
+            }
+        }
+    }
+
+    fn advance(&mut self, window: &mut Window) -> Option<PaintedFrame> {
+        self.drain_retired(window);
+        if let Some(frame) = self.pending.take() {
+            self.upload_frame(frame, window);
+        }
+        match &self.surface {
+            Some(VideoSurface::Dynamic {
+                texture,
+                width,
+                height,
+            }) => Some(PaintedFrame::Dynamic {
+                texture: *texture,
+                width: *width,
+                height: *height,
+            }),
+            Some(VideoSurface::Fallback { shown, .. }) => {
+                Some(PaintedFrame::Fallback(shown.clone()))
+            }
+            None => None,
+        }
+    }
+}
+
+impl Drop for ShareView {
+    fn drop(&mut self) {
+        if let Some(VideoSurface::Dynamic { texture, .. }) = self.surface.take() {
+            texture.remove();
+        }
     }
 }
 
@@ -948,9 +1138,55 @@ impl Render for ShareView {
             ui::nested_radius(radius, inset)
         });
         let body = match frame {
+            Some(PaintedFrame::Dynamic {
+                texture,
+                width,
+                height,
+            }) => {
+                let aspect = stats.size.unwrap_or((width, height));
+                let already_fitted = fitted.is_some();
+                let picture = canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let target = if already_fitted {
+                            bounds
+                        } else {
+                            let fit = contain(bounds.size, aspect);
+                            let dx = (bounds.size.width - fit.width) * 0.5;
+                            let dy = (bounds.size.height - fit.height) * 0.5;
+                            Bounds {
+                                origin: point(bounds.origin.x + dx, bounds.origin.y + dy),
+                                size: fit,
+                            }
+                        };
+                        if let Err(err) = window.paint_dynamic_texture(target, texture) {
+                            tracing::debug!(?err, "dynamic texture paint skipped");
+                        }
+                    },
+                )
+                .size_full();
+                let picture = match fitted {
+                    Some(size) => div()
+                        .relative()
+                        .w(size.width)
+                        .h(size.height)
+                        .child(picture)
+                        .children(self.ink_canvas(size, window, cx))
+                        .into_any_element(),
+                    None => picture.into_any_element(),
+                };
+                div()
+                    .id("viewer-video")
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(picture)
+                    .into_any_element()
+            }
             // Explicit pixels: the kit's image takes its intrinsic aspect ratio, so a percentage
             // size would grow past the tile and crop the picture.
-            Some(image) => {
+            Some(PaintedFrame::Fallback(image)) => {
                 let picture = img(image)
                     .object_fit(ObjectFit::Contain)
                     .when_some(image_radius, |p, radius| p.rounded(u(radius)));
@@ -1019,5 +1255,167 @@ impl Render for ShareView {
                 )
             })
             .test_support()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use gpui_kit::{
+        AppContext as _, Bounds, DevicePixels, DynamicTextureId, DynamicTexturePlatform, Size,
+        TestAppContext, set_dynamic_texture_platform,
+    };
+
+    use super::*;
+
+    fn test_feed() -> (mpsc::Sender<VideoFrame>, VideoFeed) {
+        let (tx, frames) = mpsc::channel(4);
+        (
+            tx,
+            VideoFeed {
+                frames,
+                paint: PaintSize::default(),
+            },
+        )
+    }
+
+    fn frame(width: u32, height: u32, decoded: u64) -> VideoFrame {
+        VideoFrame {
+            width,
+            height,
+            bgra: vec![0x80; (width * height * 4) as usize],
+            source: (width, height),
+            decoded,
+            sharer: None,
+        }
+    }
+
+    #[derive(Default)]
+    struct MockDynamicPlatform {
+        created: Mutex<Vec<(DynamicTextureId, Size<DevicePixels>)>>,
+        updated: Mutex<Vec<(DynamicTextureId, Bounds<DevicePixels>)>>,
+        removed: Mutex<Vec<DynamicTextureId>>,
+    }
+
+    impl DynamicTexturePlatform for MockDynamicPlatform {
+        fn create_texture(
+            &self,
+            id: DynamicTextureId,
+            size: Size<DevicePixels>,
+            _bytes: &[u8],
+        ) -> anyhow::Result<()> {
+            self.created.lock().unwrap().push((id, size));
+            Ok(())
+        }
+
+        fn update_texture(
+            &self,
+            id: DynamicTextureId,
+            bounds: Bounds<DevicePixels>,
+            _bytes: &[u8],
+        ) -> anyhow::Result<()> {
+            self.updated.lock().unwrap().push((id, bounds));
+            Ok(())
+        }
+
+        fn remove_texture(&self, id: DynamicTextureId) {
+            self.removed.lock().unwrap().push(id);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn dynamic_texture_reuses_same_size_recreates_on_resize_and_removes_on_release(
+        cx: &mut TestAppContext,
+    ) {
+        let platform = Arc::new(MockDynamicPlatform::default());
+        set_dynamic_texture_platform(platform.clone());
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::init(cx);
+        });
+        let (_tx, feed) = test_feed();
+        let window = cx.add_window(|_, cx| ShareView::new("Alice", feed, cx));
+        let now = Instant::now();
+
+        let push_and_draw = |cx: &mut TestAppContext, f: VideoFrame| {
+            window
+                .update(cx, |view, _, cx| {
+                    view.push(f, now);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        };
+
+        // First frame allocates one dynamic texture.
+        push_and_draw(cx, frame(8, 8, 1));
+        assert_eq!(platform.created.lock().unwrap().len(), 1);
+        assert_eq!(platform.updated.lock().unwrap().len(), 0);
+        assert_eq!(platform.removed.lock().unwrap().len(), 0);
+
+        // Second frame at the same dimensions updates in place without creating or dropping.
+        push_and_draw(cx, frame(8, 8, 2));
+        assert_eq!(platform.created.lock().unwrap().len(), 1);
+        assert_eq!(platform.updated.lock().unwrap().len(), 1);
+        assert_eq!(platform.removed.lock().unwrap().len(), 0);
+
+        // A dimension change removes the old texture and allocates one at the new size.
+        push_and_draw(cx, frame(16, 12, 3));
+        assert_eq!(platform.created.lock().unwrap().len(), 2);
+        assert_eq!(platform.updated.lock().unwrap().len(), 1);
+        assert_eq!(platform.removed.lock().unwrap().len(), 1);
+
+        // Release removes the live dynamic texture and never touches the RenderImage atlas.
+        let stats = window
+            .update(cx, |view, window, _| {
+                view.release(window);
+                view.stats()
+            })
+            .unwrap();
+        assert_eq!(platform.removed.lock().unwrap().len(), 2);
+        assert_eq!(stats.images_dropped, 0);
+    }
+
+    #[gpui_kit::test]
+    fn headless_window_without_dynamic_platform_falls_back_to_render_image(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            ui::init(cx);
+        });
+        let (_tx, feed) = test_feed();
+        let window = cx.add_window(|_, cx| ShareView::new("Bob", feed, cx));
+        let now = Instant::now();
+
+        for i in 1..=3 {
+            window
+                .update(cx, |view, _, cx| {
+                    view.push(frame(8, 8, i), now);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
+
+        let mid = window.update(cx, |view, _, _| view.stats()).unwrap();
+        assert_eq!(mid.shown, 3);
+        assert_eq!(mid.images_dropped, 1);
+
+        let end = window
+            .update(cx, |view, window, _| {
+                view.release(window);
+                view.stats()
+            })
+            .unwrap();
+        assert_eq!(end.images_dropped, 3);
     }
 }

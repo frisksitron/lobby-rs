@@ -20,7 +20,7 @@ use lobby_client::banner::{BANNER_MAX_ZOOM, BannerError, BannerFraming, BannerSo
 use super::{banner_backdrop, banner_rim, banner_shadowed};
 use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{Icon, Surface};
+use crate::ui::{HeldButtons, Icon, Surface};
 
 /// Exact 6:1 preview stage (2x of a 240 x 40 Member row inner box).
 pub const STAGE_W: f32 = 480.;
@@ -385,49 +385,72 @@ impl RenderOnce for BannerStage {
                 move |bounds, _, _| bounds,
                 move |bounds, _, window, _| {
                     let down_ref = weak.clone();
-                    window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx: &mut App| {
-                        if require_arm
-                            && phase == DispatchPhase::Capture
-                            && !bounds.contains(&ev.position)
-                        {
-                            let _ = down_ref.update(cx, |v, cx| {
-                                if v.drag.is_none() {
-                                    v.disarm_zoom(cx);
-                                }
-                            });
-                            return;
-                        }
-                        if phase == DispatchPhase::Bubble
-                            && ev.button == MouseButton::Left
-                            && bounds.contains(&ev.position)
-                        {
-                            let _ = down_ref.update(cx, |v, cx| {
-                                v.begin_drag(ev.position, bounds, require_arm, cx);
-                            });
-                        }
-                    });
-                    let move_ref = weak.clone();
-                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx: &mut App| {
-                        if phase != DispatchPhase::Bubble {
-                            return;
-                        }
-                        let _ = move_ref.update(cx, |v, cx| {
-                            if v.drag.is_none() {
+                    window.on_mouse_event(
+                        move |ev: &MouseDownEvent, phase, window: &mut Window, cx: &mut App| {
+                            if require_arm
+                                && phase == DispatchPhase::Capture
+                                && !bounds.contains(&ev.position)
+                            {
+                                let _ = down_ref.update(cx, |v, cx| {
+                                    if v.drag.is_none() {
+                                        v.disarm_zoom(cx);
+                                    }
+                                });
                                 return;
                             }
-                            if ev.pressed_button == Some(MouseButton::Left) {
-                                v.move_drag(ev.position, cx);
-                            } else {
-                                v.end_drag(cx);
+                            if phase == DispatchPhase::Bubble
+                                && ev.button == MouseButton::Left
+                                && bounds.contains(&ev.position)
+                            {
+                                let _ = down_ref.update(cx, |v, cx| {
+                                    v.begin_drag(ev.position, bounds, require_arm, cx);
+                                });
+                                let cancel_ref = down_ref.clone();
+                                HeldButtons::on_cancel(
+                                    "banner-drag",
+                                    move |_, cx| {
+                                        let _ = cancel_ref.update(cx, |v, cx| v.end_drag(cx));
+                                    },
+                                    window,
+                                    cx,
+                                );
                             }
-                        });
-                    });
+                        },
+                    );
+                    let move_ref = weak.clone();
+                    window.on_mouse_event(
+                        move |ev: &MouseMoveEvent, phase, window: &mut Window, cx: &mut App| {
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+                            let held = HeldButtons::is_button_held(MouseButton::Left, window, cx)
+                                .unwrap_or(true);
+                            let mut ended = false;
+                            let _ = move_ref.update(cx, |v, cx| {
+                                if v.drag.is_none() {
+                                    return;
+                                }
+                                if ev.pressed_button == Some(MouseButton::Left) && held {
+                                    v.move_drag(ev.position, cx);
+                                } else {
+                                    v.end_drag(cx);
+                                    ended = true;
+                                }
+                            });
+                            if ended {
+                                HeldButtons::clear_cancel("banner-drag", window, cx);
+                            }
+                        },
+                    );
                     let up_ref = weak.clone();
-                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx: &mut App| {
-                        if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
-                            let _ = up_ref.update(cx, |v, cx| v.end_drag(cx));
-                        }
-                    });
+                    window.on_mouse_event(
+                        move |ev: &MouseUpEvent, phase, window: &mut Window, cx: &mut App| {
+                            if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                                let _ = up_ref.update(cx, |v, cx| v.end_drag(cx));
+                                HeldButtons::clear_cancel("banner-drag", window, cx);
+                            }
+                        },
+                    );
                     if require_arm {
                         let scroll_ref = weak.clone();
                         window.on_mouse_event(move |ev: &ScrollEvent, phase, _, cx: &mut App| {

@@ -141,6 +141,7 @@ impl RenderOnce for VoiceStatsList {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .overflow_hidden()
                                     .px_1()
                                     .py_0p5()

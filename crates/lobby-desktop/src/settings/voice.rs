@@ -27,13 +27,13 @@ use gpui_kit::{
 use lobby_client::{
     Compressor, CompressorAmount, DEVICE_POLL, DeviceChoice, DeviceKind, DeviceList, DeviceSetup,
     DeviceWatch, Endpoints, GainUnavailable, InputMode, Intent, MediaError, MicGain, MicLevel,
-    MicMeter, MicReading, MicTest, MicVolume, MonitorControl, NoiseEngine, NoiseSuppression,
-    Settings, VoicePhase, copy,
+    MicMeter, MicTest, MicVolume, MonitorControl, NoiseEngine, NoiseSuppression, Settings,
+    VoicePhase, copy,
 };
 
 use super::{
     GROUP_GAP, group,
-    mic_meter::{Meter, MicMeterBar, lit_segments, mic_hint},
+    mic_meter::{FAKE_RATE, Meter, MicMeterBar, MicMeterView, mic_hint},
     row, section,
     voice_shared::VoiceShared,
 };
@@ -53,13 +53,9 @@ use crate::{
 
 pub type Items = SearchableVec<DeviceOption>;
 
-/// How often the meter redraws, about 30 times a second, and the section takes a new device list
-/// from its watch.
-const METER_FRAME: Duration = Duration::from_millis(33);
-/// Under `LOBBY_FAKE_MEDIA=1` there is no microphone: the meter measures this steady sample
-/// (-20 dBFS, a good level) at the rate below.
-const FAKE_SAMPLE: f32 = 0.1;
-const FAKE_RATE: u32 = 48_000;
+/// How often the section checks for a new device list, mic failure, or Windows input volume.
+/// Live 30 Hz microphone levels live in [`MicMeterView`] so this view never repaints on them.
+const STATUS_POLL: Duration = Duration::from_millis(100);
 /// Fake media's microphone has a volume of its own, so Input level never sets a real microphone's.
 const FAKE_GAIN: f32 = 0.8;
 /// The slider runs in whole percent, as Windows shows the input level.
@@ -304,16 +300,15 @@ pub struct VoiceSettingsView {
     input: Entity<SelectState<Items>>,
     output: Entity<SelectState<Items>>,
     controls: VoiceControls,
+    meter: Entity<MicMeterView>,
     test: Option<(Listening, MicTest)>,
-    fake: Option<MicMeter>,
     /// The chosen microphone's Windows volume.
     volume: MicVolume,
     monitor: MonitorControl,
-    shown: MicReading,
     gain_shown: MicGain,
     failure: Option<MediaError>,
     in_call: bool,
-    _metering: Task<()>,
+    _watching: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -376,17 +371,19 @@ impl VoiceSettingsView {
             let topic = session.read(cx).members_topic();
             subscriptions.push(cx.observe(&topic, |this, _, cx| this.sync_test(cx)));
         }
-        let metering = cx.spawn(async move |this, cx| {
+        let watching = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(METER_FRAME).await;
-                let framed =
-                    crate::in_window::update(&this, cx, |v, window, cx| v.meter_frame(window, cx));
-                if framed.is_none() {
+                cx.background_executor().timer(STATUS_POLL).await;
+                let polled =
+                    crate::in_window::update(&this, cx, |v, window, cx| v.status_frame(window, cx));
+                if polled.is_none() {
                     return;
                 }
             }
         });
         let fake = (devices == VoiceDevices::Fake).then(|| MicMeter::new(FAKE_RATE, level.clone()));
+        let gate_visibility = devices == VoiceDevices::System;
+        let meter = cx.new(|cx| MicMeterView::new(level.clone(), fake, gate_visibility, cx));
         let volume = match devices {
             VoiceDevices::System => MicVolume::start(),
             // Fake media's microphone is no device, so it gets a volume that touches none.
@@ -408,15 +405,14 @@ impl VoiceSettingsView {
             input,
             output,
             controls,
+            meter,
             test: None,
-            fake,
             volume,
             monitor,
-            shown: MicReading::SILENT,
             gain_shown,
             failure: None,
             in_call: false,
-            _metering: metering,
+            _watching: watching,
             _subscriptions: subscriptions,
         };
         view.refresh(window, cx);
@@ -435,6 +431,7 @@ impl VoiceSettingsView {
     #[cfg(feature = "automation")]
     pub fn dump(&self, cx: &App) -> serde_json::Value {
         let settings = self.lobbies.read(cx).settings();
+        let shown = self.meter.read(cx).reading();
         let side = |kind: DeviceKind| {
             let chosen = self.chosen(kind, cx);
             serde_json::json!({
@@ -463,8 +460,8 @@ impl VoiceSettingsView {
             },
             "monitor": self.monitor.is_on(),
             "sounds": settings.sounds,
-            "meter": lit_segments(self.shown.level_db),
-            "mic_quality": format!("{:?}", self.shown.quality),
+            "meter": super::mic_meter::lit_segments(shown.level_db),
+            "mic_quality": format!("{:?}", shown.quality),
             "failure": self.failure.as_ref().map(ToString::to_string),
             "in_call": self.in_call,
             "listening": self.test.as_ref().map(|(listening, _)| format!("{listening:?}")),
@@ -595,7 +592,7 @@ impl VoiceSettingsView {
         }
     }
 
-    fn meter_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn status_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.devices == VoiceDevices::System && !window.is_visible() {
             return;
         }
@@ -603,28 +600,29 @@ impl VoiceSettingsView {
             self.list = Some(list);
             self.refresh(window, cx);
         }
-        if let Some(fake) = &mut self.fake {
-            for _ in 0..FAKE_RATE / 1000 * METER_FRAME.as_millis() as u32 {
-                fake.push(FAKE_SAMPLE);
-            }
-        }
-        let shown = self.level.read();
         let failure = self.test.as_ref().and_then(|(_, test)| test.failure());
         let gain = self.volume.read();
-        if drawn_differently(&shown, &self.shown)
-            || failure != self.failure
-            || gain != self.gain_shown
-        {
-            self.shown = shown;
-            self.failure = failure;
-            if let MicGain::Level(level) = &gain {
-                // The slider stands where Windows says; it sends no change for this.
-                let percent = level * PERCENT_MAX;
-                self.controls
-                    .gain
-                    .update(cx, |slider, cx| slider.set_value(percent, window, cx));
+        let failure_changed = failure != self.failure;
+        let gain_changed = gain != self.gain_shown;
+        if failure_changed || gain_changed {
+            if failure_changed {
+                self.failure = failure;
+                let reason = self
+                    .failure
+                    .as_ref()
+                    .map(|e| SharedString::from(e.to_string()));
+                self.meter.update(cx, |m, cx| m.set_failure(reason, cx));
             }
-            self.gain_shown = gain;
+            if gain_changed {
+                if let MicGain::Level(level) = &gain {
+                    // The slider stands where Windows says; it sends no change for this.
+                    let percent = level * PERCENT_MAX;
+                    self.controls
+                        .gain
+                        .update(cx, |slider, cx| slider.set_value(percent, window, cx));
+                }
+                self.gain_shown = gain;
+            }
             cx.notify();
         }
     }
@@ -668,14 +666,6 @@ impl Drop for VoiceSettingsView {
     }
 }
 
-/// Whether the meter would look any different, so a quiet microphone does not redraw it 20 times
-/// a second.
-fn drawn_differently(a: &MicReading, b: &MicReading) -> bool {
-    a.quality != b.quality
-        || lit_segments(a.level_db) != lit_segments(b.level_db)
-        || lit_segments(a.peak_db) != lit_segments(b.peak_db)
-}
-
 pub fn device_select(
     endpoints: &Endpoints,
     chosen: &DeviceChoice,
@@ -716,13 +706,21 @@ pub enum VoiceChange {
 
 type OnChange = Rc<dyn Fn(VoiceChange, &mut Window, &mut App)>;
 
+enum MeterSlot {
+    Static(Meter),
+    Live {
+        view: Entity<MicMeterView>,
+        failure: Option<SharedString>,
+    },
+}
+
 /// The section: the microphone, the speakers, the three clean-up steps, and the UI sounds.
 #[derive(IntoElement)]
 pub struct VoiceSection {
     input: Entity<SelectState<Items>>,
     output: Entity<SelectState<Items>>,
     controls: VoiceControls,
-    meter: Meter,
+    meter: MeterSlot,
     input_mode: InputMode,
     echo: bool,
     sounds: bool,
@@ -744,7 +742,7 @@ impl VoiceSection {
             input: input.clone(),
             output: output.clone(),
             controls: controls.clone(),
-            meter,
+            meter: MeterSlot::Static(meter),
             input_mode: settings.input_mode,
             echo: settings.echo_cancellation,
             sounds: settings.sounds,
@@ -752,6 +750,20 @@ impl VoiceSection {
             monitor: false,
             on_change: Rc::new(on_change),
         }
+    }
+
+    /// Replaces the static meter snapshot with a live [`MicMeterView`] child entity so 30 Hz
+    /// level ticks only repaint the meter bar.
+    pub fn live_meter(
+        mut self,
+        view: &Entity<MicMeterView>,
+        failure: Option<SharedString>,
+    ) -> Self {
+        self.meter = MeterSlot::Live {
+            view: view.clone(),
+            failure,
+        };
+        self
     }
 
     /// What the microphone's volume row shows: its Windows input level.
@@ -789,6 +801,23 @@ impl VoiceSection {
             .size(ui::Size::Page)
             .variant(ui::Variant::Other)
             .selected(on);
+        let (meter_el, hint_el) = match &self.meter {
+            MeterSlot::Static(meter) => (
+                MicMeterBar::new(meter.clone()).into_any_element(),
+                mic_hint(meter, cx),
+            ),
+            MeterSlot::Live { view, failure } => (
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(view.clone())
+                    .into_any_element(),
+                failure
+                    .as_ref()
+                    .and_then(|why| mic_hint(&Meter::Failed(why.clone()), cx)),
+            ),
+        };
         div()
             .pt(u(4.))
             .pb(u(6.))
@@ -800,12 +829,18 @@ impl VoiceSection {
                     .flex()
                     .items_center()
                     .gap(u(LISTEN_GAP))
-                    .child(MicMeterBar::new(self.meter.clone()))
-                    .child(button.label(copy::MONITOR).toggled(on).on_click(
-                        move |_, window, cx| on_change(VoiceChange::Monitor(!on), window, cx),
-                    )),
+                    .child(meter_el)
+                    .child(
+                        button
+                            .flex_shrink_0()
+                            .label(copy::MONITOR)
+                            .toggled(on)
+                            .on_click(move |_, window, cx| {
+                                on_change(VoiceChange::Monitor(!on), window, cx)
+                            }),
+                    ),
             )
-            .children(mic_hint(&self.meter, cx))
+            .children(hint_el)
             .into_any_element()
     }
 
@@ -814,6 +849,8 @@ impl VoiceSection {
         let usable = match &self.gain {
             MicGain::Unavailable(why) => {
                 return div()
+                    .min_w_0()
+                    .overflow_hidden()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(SharedString::from(why.to_string()))
@@ -977,22 +1014,23 @@ impl RenderOnce for VoiceSection {
 
 impl Render for VoiceSettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let meter = match &self.failure {
-            Some(failure) => Meter::Failed(SharedString::from(failure.to_string())),
-            None => Meter::Level(self.shown),
-        };
+        let failure = self
+            .failure
+            .as_ref()
+            .map(|e| SharedString::from(e.to_string()));
         let this = cx.entity().downgrade();
         let settings = self.lobbies.read(cx).settings();
         VoiceSection::new(
             &self.input,
             &self.output,
             &self.controls,
-            meter,
+            Meter::Level(lobby_client::MicReading::SILENT),
             settings,
             move |change, _, cx| {
                 let _ = this.update(cx, |v, cx| v.change(change, cx));
             },
         )
+        .live_meter(&self.meter, failure)
         .gain(self.gain_shown.clone())
         .monitor(self.monitor.is_on())
     }

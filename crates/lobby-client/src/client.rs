@@ -232,7 +232,21 @@ impl Client {
     /// what it found from when it ends.
     pub fn probe_share(&self) -> ClientTask<Option<crate::MediaError>> {
         ClientTask::spawn(&self.rt, async {
-            tokio::task::spawn_blocking(crate::media::probe_share)
+            tokio::task::spawn_blocking(|| crate::media::probe_share_safe(None))
+                .await
+                .ok()
+                .flatten()
+        })
+    }
+
+    /// Like [`Self::probe_share`], guarding hardware encoder discovery with an unclean-exit
+    /// marker in `data_dir` and a timed `--probe-encoder` subprocess.
+    pub fn probe_share_in(
+        &self,
+        data_dir: std::path::PathBuf,
+    ) -> ClientTask<Option<crate::MediaError>> {
+        ClientTask::spawn(&self.rt, async move {
+            tokio::task::spawn_blocking(move || crate::media::probe_share_safe(Some(&data_dir)))
                 .await
                 .ok()
                 .flatten()

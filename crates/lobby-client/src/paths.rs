@@ -81,6 +81,16 @@ impl Paths {
     pub fn emote_cache_dir(&self) -> PathBuf {
         self.data_dir.join("cache").join("emotes")
     }
+
+    /// Written before probing the hardware H.264 encoder and deleted on clean return.
+    pub fn encoder_probe_active_file(&self) -> PathBuf {
+        self.data_dir.join("encoder-probe.active")
+    }
+
+    /// Recorded after an unclean hardware encoder probe so buggy drivers do not crash-loop.
+    pub fn encoder_probe_disabled_file(&self) -> PathBuf {
+        self.data_dir.join("encoder-probe.disabled")
+    }
 }
 
 fn origin_hash(origin: &LobbyOrigin) -> String {

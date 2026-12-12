@@ -133,6 +133,19 @@ pub struct Manifest {
     pub size: u64,
     /// Lowercase hex.
     pub sha256: String,
+    /// Minisign signature binding the asset filename and version in its trusted comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+}
+
+/// The minisign public key compiled into a published build (`LOBBY_UPDATE_PUBKEY`), if any.
+pub fn compiled_public_key() -> Option<&'static str> {
+    option_env!("LOBBY_UPDATE_PUBKEY").filter(|key| !key.is_empty())
+}
+
+/// Builds the minisign trusted comment binding an asset filename and release version.
+pub fn trusted_comment(asset: &str, version: Version) -> String {
+    format!("file:{asset}\tversion:{version}")
 }
 
 /// Where a build's releases live.
@@ -140,6 +153,7 @@ pub struct Manifest {
 pub struct ReleaseFeed {
     base: Url,
     changelog: Url,
+    public_key: Option<String>,
 }
 
 impl ReleaseFeed {
@@ -148,6 +162,7 @@ impl ReleaseFeed {
         Ok(ReleaseFeed {
             base: Url::parse(&format!("https://github.com/{repo}/releases"))?,
             changelog: Url::parse(&format!("https://github.com/{repo}/blob/main/CHANGELOG.md"))?,
+            public_key: compiled_public_key().map(str::to_owned),
         })
     }
 
@@ -158,7 +173,19 @@ impl ReleaseFeed {
         Ok(ReleaseFeed {
             base: Url::parse(base)?,
             changelog: Url::parse(&format!("{base}/CHANGELOG.md"))?,
+            public_key: None,
         })
+    }
+
+    /// Requires every downloaded update from this feed to verify against `public_key` (either a
+    /// base64 minisign public key or the full `minisign.pub` text).
+    pub fn with_public_key(mut self, public_key: impl Into<String>) -> ReleaseFeed {
+        self.public_key = Some(public_key.into());
+        self
+    }
+
+    pub fn public_key(&self) -> Option<&str> {
+        self.public_key.as_deref()
     }
 
     pub fn manifest_url(&self) -> String {
@@ -185,6 +212,8 @@ pub enum UpdateError {
     Interrupted,
     #[error("the download does not match its manifest")]
     Corrupt,
+    #[error("the update signature could not be verified")]
+    Untrusted,
     #[error("the update could not be saved next to the app")]
     Disk,
 }
@@ -342,7 +371,7 @@ impl Run {
         }
         let staged = self.dir.join(STAGED);
         // Downloaded by an earlier run that was never restarted.
-        if matches!(hash_file(&staged), Ok(found) if found == manifest.sha256) {
+        if self.staged_is_valid(&staged, &manifest).await {
             info!(version = %manifest.version, "the update is already downloaded");
             self.ready(manifest.version, staged);
             return;
@@ -362,6 +391,28 @@ impl Run {
                 });
             }
         }
+    }
+
+    async fn staged_is_valid(&self, staged: &Path, manifest: &Manifest) -> bool {
+        let path = staged.to_owned();
+        let expected_sha = manifest.sha256.clone();
+        let pubkey = self.feed.public_key().map(str::to_owned);
+        let signature = manifest.signature.clone();
+        let version = manifest.version;
+        tokio::task::spawn_blocking(move || {
+            if !matches!(hash_file(&path), Ok(found) if found == expected_sha) {
+                return false;
+            }
+            let Some(pubkey) = pubkey else {
+                return true;
+            };
+            let Some(signature) = signature else {
+                return false;
+            };
+            verify_file_signature(&path, &pubkey, &signature, ASSET, version).is_ok()
+        })
+        .await
+        .unwrap_or(false)
     }
 
     fn ready(&self, version: Version, file: PathBuf) {
@@ -385,6 +436,16 @@ impl Run {
     }
 
     async fn download(&self, manifest: &Manifest, staged: &Path) -> Result<(), UpdateError> {
+        let required_sig = match self.feed.public_key() {
+            Some(pubkey) => {
+                let sig = manifest
+                    .signature
+                    .as_deref()
+                    .ok_or(UpdateError::Untrusted)?;
+                Some((pubkey.to_owned(), sig.to_owned()))
+            }
+            None => None,
+        };
         let (version, total) = (manifest.version, manifest.size);
         let progress = |received| {
             self.tx.send_replace(UpdateStatus::Downloading {
@@ -437,6 +498,14 @@ impl Run {
         if received != total || hex(&hash.finalize()) != manifest.sha256 {
             return Err(UpdateError::Corrupt);
         }
+        if let Some((pubkey, sig)) = required_sig {
+            let check = partial.clone();
+            tokio::task::spawn_blocking(move || {
+                verify_file_signature(&check, &pubkey, &sig, ASSET, version)
+            })
+            .await
+            .map_err(|_| UpdateError::Disk)??;
+        }
         fs::rename(&partial, staged).map_err(|_| UpdateError::Disk)?;
         // What a restart would run is the file, so the file is what gets checked.
         let check = staged.to_owned();
@@ -451,6 +520,62 @@ impl Run {
         progress(total);
         Ok(())
     }
+}
+
+fn parse_public_key(raw: &str) -> Result<minisign_verify::PublicKey, UpdateError> {
+    let trimmed = raw.trim();
+    if trimmed.contains('\n') {
+        minisign_verify::PublicKey::decode(trimmed)
+    } else {
+        minisign_verify::PublicKey::from_base64(trimmed)
+    }
+    .map_err(|_| UpdateError::Untrusted)
+}
+
+fn verify_trusted_comment(comment: &str, expected_asset: &str, expected_version: Version) -> bool {
+    let expected_version_str = expected_version.to_string();
+    let mut file = None;
+    let mut version = None;
+    for field in comment.split('\t') {
+        if let Some(value) = field.strip_prefix("file:") {
+            if file.replace(value).is_some() {
+                return false;
+            }
+        } else if let Some(value) = field.strip_prefix("version:")
+            && version.replace(value).is_some()
+        {
+            return false;
+        }
+    }
+    file == Some(expected_asset) && version == Some(expected_version_str.as_str())
+}
+
+/// Verifies `path` against `signature` with `public_key` using streaming verification, and checks
+/// that the verified trusted comment binds both `expected_asset` and `expected_version`.
+pub fn verify_file_signature(
+    path: &Path,
+    public_key: &str,
+    signature: &str,
+    expected_asset: &str,
+    expected_version: Version,
+) -> Result<(), UpdateError> {
+    let pk = parse_public_key(public_key)?;
+    let sig = minisign_verify::Signature::decode(signature).map_err(|_| UpdateError::Untrusted)?;
+    let mut verifier = pk.verify_stream(&sig).map_err(|_| UpdateError::Untrusted)?;
+    let mut file = fs::File::open(path).map_err(|_| UpdateError::Disk)?;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = io::Read::read(&mut file, &mut buf).map_err(|_| UpdateError::Disk)?;
+        if n == 0 {
+            break;
+        }
+        verifier.update(&buf[..n]);
+    }
+    verifier.finalize().map_err(|_| UpdateError::Untrusted)?;
+    if !verify_trusted_comment(sig.trusted_comment(), expected_asset, expected_version) {
+        return Err(UpdateError::Untrusted);
+    }
+    Ok(())
 }
 
 fn hash_file(path: &Path) -> io::Result<String> {
@@ -577,5 +702,91 @@ mod tests {
         clean_up(&exe);
         assert!(!dir.path().join(OLD).exists());
         assert!(exe.exists());
+    }
+
+    fn sign_bytes(kp: &minisign::KeyPair, payload: &[u8], comment: &str) -> String {
+        minisign::sign(Some(&kp.pk), &kp.sk, payload, Some(comment), None)
+            .expect("sign")
+            .to_string()
+    }
+
+    #[test]
+    fn signature_verification_binds_payload_asset_and_version() {
+        let kp = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .expect("keypair");
+        let pubkey_b64 = kp.pk.to_base64();
+        let pubkey_box = kp.pk.to_box().expect("box").into_string();
+        let version = Version {
+            major: 0,
+            minor: 5,
+            patch: 0,
+        };
+        let payload = b"signed lobby binary payload";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(STAGED);
+        fs::write(&file, payload).unwrap();
+
+        let good_sig = sign_bytes(&kp, payload, &trusted_comment(ASSET, version));
+        assert_eq!(
+            verify_file_signature(&file, &pubkey_b64, &good_sig, ASSET, version),
+            Ok(())
+        );
+        assert_eq!(
+            verify_file_signature(&file, &pubkey_box, &good_sig, ASSET, version),
+            Ok(())
+        );
+
+        // Wrong filename in trusted comment (e.g. Linux binary replayed on Windows).
+        let wrong_file_sig = sign_bytes(&kp, payload, &trusted_comment("other-binary", version));
+        assert_eq!(
+            verify_file_signature(&file, &pubkey_b64, &wrong_file_sig, ASSET, version),
+            Err(UpdateError::Untrusted)
+        );
+
+        // Wrong version in trusted comment (downgrade/replay attack).
+        let older = Version {
+            major: 0,
+            minor: 4,
+            patch: 9,
+        };
+        let wrong_version_sig = sign_bytes(&kp, payload, &trusted_comment(ASSET, older));
+        assert_eq!(
+            verify_file_signature(&file, &pubkey_b64, &wrong_version_sig, ASSET, version),
+            Err(UpdateError::Untrusted)
+        );
+
+        // Duplicate fields in trusted comment are rejected.
+        let dup_comment = format!("file:{ASSET}\tfile:evil\tversion:{version}");
+        let dup_sig = sign_bytes(&kp, payload, &dup_comment);
+        assert_eq!(
+            verify_file_signature(&file, &pubkey_b64, &dup_sig, ASSET, version),
+            Err(UpdateError::Untrusted)
+        );
+
+        // Wrong public key is rejected.
+        let other =
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                .expect("other keypair");
+        assert_eq!(
+            verify_file_signature(&file, &other.pk.to_base64(), &good_sig, ASSET, version),
+            Err(UpdateError::Untrusted)
+        );
+
+        // Malformed public key or signature fails closed.
+        assert_eq!(
+            verify_file_signature(&file, "not-a-key", &good_sig, ASSET, version),
+            Err(UpdateError::Untrusted)
+        );
+        assert_eq!(
+            verify_file_signature(&file, &pubkey_b64, "not-a-sig", ASSET, version),
+            Err(UpdateError::Untrusted)
+        );
+
+        // Tampered file fails verification.
+        fs::write(&file, b"tampered lobby binary payload").unwrap();
+        assert_eq!(
+            verify_file_signature(&file, &pubkey_b64, &good_sig, ASSET, version),
+            Err(UpdateError::Untrusted)
+        );
     }
 }

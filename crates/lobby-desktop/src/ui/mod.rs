@@ -11,6 +11,7 @@ mod focus;
 mod icon;
 mod key;
 pub mod motion;
+mod press_guard;
 mod radio_switch;
 mod separator;
 mod size;
@@ -28,6 +29,7 @@ pub(crate) use chrome_drag::ChromeDrag;
 pub use field::Field;
 pub use focus::ring as focus_ring;
 pub use icon::Icon;
+pub use press_guard::HeldButtons;
 pub use radio_switch::RadioSwitch;
 pub use separator::Separator;
 pub use size::{
@@ -55,5 +57,6 @@ pub fn init(cx: &mut App) {
     use crate::kit::ActiveTheme as _;
     cx.set_global(contrast::Colours::new(cx.theme()));
     button::init(cx);
+    press_guard::init(cx);
     tooltip::init(cx);
 }

@@ -33,8 +33,20 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tracing::{error, info, warn};
 
 const STARTUP_KEYCHAIN_BUDGET: Duration = Duration::from_secs(2);
+const TOKIO_WORKER_THREADS: usize = 2;
+const TOKIO_MAX_BLOCKING_THREADS: usize = 8;
+const TOKIO_THREAD_KEEP_ALIVE: Duration = Duration::from_secs(2);
 
 fn main() -> anyhow::Result<()> {
+    // Self-re-exec hardware encoder probe runs before single-instance, keychain or GPUI init so a
+    // buggy GPU driver cannot crash or wedge the live app.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == lobby_client::media::ENCODER_PROBE_FLAG)
+    {
+        std::process::exit(lobby_client::media::run_encoder_probe());
+    }
+    lobby_desktop::tune_allocator();
     let mut clock = StartupClock::new();
     let env = HostEnv::from_env()?;
     let paths = Paths::resolve(env.instance_id.as_deref(), env.user_data_dir.as_deref())?;
@@ -44,8 +56,9 @@ fn main() -> anyhow::Result<()> {
 
     // Built first: anything that registers with a reactor needs it. Handed to GPUI as a global.
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(8)
+        .worker_threads(TOKIO_WORKER_THREADS)
+        .max_blocking_threads(TOKIO_MAX_BLOCKING_THREADS)
+        .thread_keep_alive(TOKIO_THREAD_KEEP_ALIVE)
         .thread_name("lobby-tokio")
         .enable_all()
         .build()?;
@@ -129,7 +142,11 @@ fn main() -> anyhow::Result<()> {
     let signed_in = signed_in_lobbies(&rt, &client, &persisted);
     // Its connect runs while GPUI and the window come up, which takes a few hundred ms.
     let started = StartedSession::restore(&client, &persisted, &signed_in);
-    let share_probe = client.probe_share();
+    let share_probe = if env.fake_media || env.automation {
+        client.probe_share()
+    } else {
+        client.probe_share_in(paths.data_dir.clone())
+    };
     let mut deps = ShellDeps {
         client,
         paths: paths.clone(),
@@ -175,6 +192,11 @@ fn main() -> anyhow::Result<()> {
                     cx.update(|cx| {
                         clock.step("main window");
                         clock.on_first_frame(window, cx);
+                        lobby_desktop::frame_probe::FrameProbe::attach(
+                            env.frame_log.as_deref(),
+                            window,
+                            cx,
+                        );
                         host_events_for(&env, &shell, host_events, host_incoming, instance, cx);
                         start_updates(update_feed, &update_client, &shell, on_exit, cx);
                         automation(&env, window, shell, cx);

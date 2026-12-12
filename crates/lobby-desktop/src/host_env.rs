@@ -26,6 +26,9 @@ pub struct HostEnv {
     /// `LOBBY_UPDATE_URL`: a release feed laid out like GitHub Releases, in place of the one a
     /// published build knows. For trying the updater against a local server.
     pub update_url: Option<String>,
+    /// `LOBBY_FRAME_LOG`: path to write opt-in JSONL frame-timing summaries. Zero overhead when
+    /// unset.
+    pub frame_log: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -68,6 +71,9 @@ impl HostEnv {
                 "LOBBY_UPDATE_URL" if !value.is_empty() => {
                     env.update_url = Some(value.into_owned());
                 }
+                "LOBBY_FRAME_LOG" if !value.is_empty() => {
+                    env.frame_log = Some(PathBuf::from(value.as_ref()));
+                }
                 _ => {}
             }
         }
@@ -95,4 +101,24 @@ fn flag(value: &str) -> bool {
         value.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_frame_log_path_and_ignores_empty_value() {
+        let vars = [(OsString::from("LOBBY_FRAME_LOG"), OsString::from(""))];
+        assert_eq!(HostEnv::from_vars(vars).unwrap().frame_log, None);
+
+        let vars = [(
+            OsString::from("LOBBY_FRAME_LOG"),
+            OsString::from("/tmp/lobby-frames.jsonl"),
+        )];
+        assert_eq!(
+            HostEnv::from_vars(vars).unwrap().frame_log,
+            Some(PathBuf::from("/tmp/lobby-frames.jsonl"))
+        );
+    }
 }

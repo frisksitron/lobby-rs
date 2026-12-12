@@ -28,6 +28,7 @@ use crate::components::{
 };
 use crate::kit::oklch;
 use crate::scale::u;
+use crate::ui::HeldButtons;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PenInput {
@@ -266,6 +267,34 @@ fn screen_runs(stroke: &InkStroke, bounds: Bounds<Pixels>) -> Vec<Vec<Point<Pixe
         .collect()
 }
 
+/// Cap points per path so long strokes stay below GPUI's 16-bit vertex index limit.
+const MAX_PATH_POINTS: usize = 256;
+
+fn point_chunks(points: &[Point<Pixels>]) -> impl Iterator<Item = &[Point<Pixels>]> {
+    let mut start = 0usize;
+    let mut done = points.is_empty();
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let end = (start + MAX_PATH_POINTS).min(points.len());
+        let chunk = &points[start..end];
+        if end >= points.len() {
+            done = true;
+        } else {
+            // Share one endpoint between adjacent chunks so round joins meet seamlessly.
+            start = end - 1;
+        }
+        Some(chunk)
+    })
+}
+
+fn ink_paths(points: &[Point<Pixels>], width: f32) -> Vec<Path> {
+    point_chunks(points)
+        .filter_map(|chunk| ink_path(chunk, width))
+        .collect()
+}
+
 fn build_stroke_paths(
     runs: &[Vec<Point<Pixels>>],
     bounds: Bounds<Pixels>,
@@ -275,12 +304,8 @@ fn build_stroke_paths(
     let mut rim = Vec::with_capacity(runs.len());
     let mut fill = Vec::with_capacity(runs.len());
     for points in runs {
-        if let Some(path) = ink_path(points, rim_width) {
-            rim.push(path);
-        }
-        if let Some(path) = ink_path(points, width) {
-            fill.push(path);
-        }
+        rim.extend(ink_paths(points, rim_width));
+        fill.extend(ink_paths(points, width));
     }
     (rim, fill)
 }
@@ -645,6 +670,8 @@ pub fn ink_canvas(
         .test_support()
 }
 
+const INK_PRESS_KEY: &str = "ink-pen";
+
 fn listen(
     pen: Callback<PenInput>,
     pressing: Rc<Cell<bool>>,
@@ -665,6 +692,18 @@ fn listen(
                 && hitbox.is_hovered(window)
             {
                 down_pressing.set(true);
+                let cancel_pen = down_pen.clone();
+                let cancel_pressing = down_pressing.clone();
+                HeldButtons::on_cancel(
+                    INK_PRESS_KEY,
+                    move |window, cx| {
+                        if cancel_pressing.replace(false) {
+                            cancel_pen(PenInput::Up(None), window, cx);
+                        }
+                    },
+                    window,
+                    cx,
+                );
                 down_pen(PenInput::Down(on_picture(e.position)), window, cx);
             }
         },
@@ -675,19 +714,24 @@ fn listen(
             if phase != DispatchPhase::Bubble || !move_pressing.get() {
                 return;
             }
-            if e.pressed_button == Some(MouseButton::Left) {
+            let still_held = e.pressed_button == Some(MouseButton::Left)
+                && HeldButtons::is_button_held(MouseButton::Left, window, cx).unwrap_or(true);
+            if still_held {
                 move_pen(PenInput::Move(on_picture(e.position)), window, cx);
-            } else {
+            } else if move_pressing.replace(false) {
                 // The button came up where this window did not hear it.
-                move_pressing.set(false);
+                HeldButtons::clear_cancel(INK_PRESS_KEY, window, cx);
                 move_pen(PenInput::Up(None), window, cx);
             }
         },
     );
     window.on_mouse_event(
         move |e: &MouseUpEvent, phase, window: &mut Window, cx: &mut App| {
-            if phase == DispatchPhase::Bubble && e.button == MouseButton::Left && pressing.get() {
-                pressing.set(false);
+            if phase == DispatchPhase::Bubble
+                && e.button == MouseButton::Left
+                && pressing.replace(false)
+            {
+                HeldButtons::clear_cancel(INK_PRESS_KEY, window, cx);
                 pen(PenInput::Up(Some(on_picture(e.position))), window, cx);
             }
         },
@@ -711,8 +755,121 @@ mod tests {
         });
         let width = INK_WIDTH_MAX + 2. * INK_RIM;
         for scribble in [zigzag.collect::<Vec<_>>(), loops.collect()] {
-            assert!(ink_path(&scribble, width).is_some());
+            let expected = point_chunks(&scribble).count();
+            assert!(expected > 1);
+            assert_eq!(ink_paths(&scribble, width).len(), expected);
         }
+    }
+
+    #[test]
+    fn long_stroke_chunks_into_overlapping_paths() {
+        let long: Vec<Point<Pixels>> = (0..700)
+            .map(|i| {
+                let t = i as f32 * 0.15;
+                point(px(i as f32 * 2.), px(100. + 40. * t.sin()))
+            })
+            .collect();
+        let chunks: Vec<&[Point<Pixels>]> = point_chunks(&long).collect();
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].len(), MAX_PATH_POINTS);
+        assert_eq!(chunks[1].len(), MAX_PATH_POINTS);
+        assert_eq!(chunks[2].len(), 700 - 2 * (MAX_PATH_POINTS - 1));
+        for pair in chunks.windows(2) {
+            assert_eq!(pair[0].last(), pair[1].first());
+        }
+
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui_kit::size(px(800.), px(600.)));
+        let (rim, fill) = build_stroke_paths(&[long], bounds);
+        assert_eq!(rim.len(), 3);
+        assert_eq!(fill.len(), 3);
+    }
+
+    #[gpui_kit::test]
+    fn deactivating_window_mid_stroke_lifts_the_pen(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, Modifiers, Render, VisualTestContext, base::Root, size};
+
+        struct CanvasHost {
+            pen: Callback<PenInput>,
+            pressing: Rc<Cell<bool>>,
+            tags: InkTags,
+        }
+
+        impl Render for CanvasHost {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                cx: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                let area = size(px(200.), px(200.));
+                div()
+                    .relative()
+                    .w(area.width)
+                    .h(area.height)
+                    .child(ink_canvas(
+                        Vec::new(),
+                        area,
+                        Some(self.pen.clone()),
+                        self.pressing.clone(),
+                        None,
+                        &self.tags,
+                        cx,
+                    ))
+            }
+        }
+
+        struct Empty;
+        impl Render for Empty {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::init(cx);
+        });
+        let events: Rc<RefCell<Vec<PenInput>>> = Rc::default();
+        let recorded = events.clone();
+        let pen: Callback<PenInput> = Rc::new(move |input, _, _| recorded.borrow_mut().push(input));
+        let pressing = Rc::new(Cell::new(false));
+        let host_pressing = pressing.clone();
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|_| CanvasHost {
+                pen,
+                pressing: host_pressing,
+                tags: InkTags::default(),
+            });
+            Root::new(view, window, cx)
+        });
+        {
+            let mut visual = VisualTestContext::from_window(window.into(), cx);
+            visual.update(|window, cx| {
+                window.activate_window();
+                window.draw(cx).clear(cx);
+            });
+            visual.simulate_mouse_down(
+                point(px(50.), px(50.)),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
+        }
+        assert!(pressing.get());
+        assert_eq!(events.borrow().len(), 1);
+        assert!(matches!(events.borrow()[0], PenInput::Down(_)));
+
+        // Focus moves to another window mid-stroke: the press guard lifts the pen immediately.
+        let other = cx.add_window(|_, _| Empty);
+        cx.update_window(other.into(), |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+
+        assert!(!pressing.get());
+        assert_eq!(events.borrow().len(), 2);
+        assert_eq!(events.borrow()[1], PenInput::Up(None));
     }
 
     #[test]

@@ -16,8 +16,9 @@ drive = ["dep:lobby-server", "dep:tokio", "dep:keyring"]
 [dependencies]
 lobby-server = { workspace = true, features = ["test-support"], optional = true }
 serde_json.workspace = true
-# `dist` writes the SHA-256 the app checks its update against.
+# `dist` writes the SHA-256 and minisign signature the app checks its update against.
 sha2.workspace = true
+minisign.workspace = true
 tokio = { workspace = true, optional = true }
 
 # `drive` on Linux removes a driven client's saved sessions from the Secret Service, as the

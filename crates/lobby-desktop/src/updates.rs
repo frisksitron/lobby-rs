@@ -28,6 +28,11 @@ pub fn published_repo() -> Option<&'static str> {
     option_env!("LOBBY_UPDATE_REPO").filter(|repo| !repo.is_empty())
 }
 
+/// The minisign public key compiled into a published build (`LOBBY_UPDATE_PUBKEY`), if any.
+pub fn published_pubkey() -> Option<&'static str> {
+    option_env!("LOBBY_UPDATE_PUBKEY").filter(|key| !key.is_empty())
+}
+
 pub fn current_version() -> Version {
     env!("CARGO_PKG_VERSION")
         .parse()
@@ -36,10 +41,14 @@ pub fn current_version() -> Version {
 
 /// `LOBBY_UPDATE_URL`, else the published build's GitHub Releases.
 pub fn feed(env: &HostEnv) -> Option<ReleaseFeed> {
-    match &env.update_url {
-        Some(url) => ReleaseFeed::at(url).ok(),
-        None => published_repo().and_then(|repo| ReleaseFeed::github(repo).ok()),
-    }
+    let feed = match &env.update_url {
+        Some(url) => ReleaseFeed::at(url).ok()?,
+        None => published_repo().and_then(|repo| ReleaseFeed::github(repo).ok())?,
+    };
+    Some(match published_pubkey() {
+        Some(key) => feed.with_public_key(key),
+        None => feed,
+    })
 }
 
 /// The downloaded update to swap in as the app exits, and whether to start it.

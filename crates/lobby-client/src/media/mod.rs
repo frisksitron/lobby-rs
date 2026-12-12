@@ -50,6 +50,7 @@ mod win;
 
 use std::{
     net::SocketAddr,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -92,6 +93,21 @@ use crate::{NoiseSuppression, session::SessionEvent};
 
 static SHARE_BLOCKED: Mutex<Option<MediaError>> = Mutex::new(None);
 
+/// CLI flag used when re-execing the app to probe the hardware H.264 encoder out of process.
+pub const ENCODER_PROBE_FLAG: &str = "--probe-encoder";
+
+#[cfg(any(windows, test))]
+const ENCODER_PROBE_ACTIVE: &str = "encoder-probe.active";
+#[cfg(any(windows, test))]
+const ENCODER_PROBE_DISABLED: &str = "encoder-probe.disabled";
+#[cfg(windows)]
+const ENCODER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(any(windows, test))]
+const PROBE_EXIT_OK: i32 = 0;
+#[cfg(any(windows, test))]
+const PROBE_EXIT_NO_ENCODER: i32 = 2;
+const PROBE_EXIT_UNSUPPORTED: i32 = 3;
+
 /// Why this computer cannot share a screen, as the latest probe found ([`Client::probe_share`]);
 /// `None` before one has ended. Screen Share needs Windows and a GPU with a hardware H.264
 /// encoder.
@@ -109,16 +125,180 @@ pub fn watch_blocked() -> Option<MediaError> {
     cfg!(not(windows)).then_some(MediaError::WatchUnsupported)
 }
 
-pub(crate) fn probe_share() -> Option<MediaError> {
+/// Runs the hardware H.264 encoder probe for the `--probe-encoder` child process and returns its
+/// exit code: `0` when an encoder is found, `2` when none is found, and `3` when Screen Share is
+/// unsupported on this OS.
+pub fn run_encoder_probe() -> i32 {
     #[cfg(windows)]
-    let blocked = hardware_encoder()
-        .is_none()
-        .then_some(MediaError::NoHardwareEncoder);
+    {
+        if hardware_encoder().is_some() {
+            PROBE_EXIT_OK
+        } else {
+            PROBE_EXIT_NO_ENCODER
+        }
+    }
     #[cfg(not(windows))]
-    let blocked = Some(MediaError::ShareUnsupported);
+    {
+        PROBE_EXIT_UNSUPPORTED
+    }
+}
+
+/// Probes whether this computer can Screen Share, guarding hardware encoder discovery with an
+/// unclean-exit marker in `data_dir` and a timed `--probe-encoder` subprocess when `data_dir` is
+/// provided and fake media is not active.
+pub fn probe_share_safe(data_dir: Option<&Path>) -> Option<MediaError> {
+    #[cfg(windows)]
+    let blocked = match data_dir {
+        Some(dir) => probe_with_marker(dir, probe_hardware_windows),
+        None => hardware_encoder()
+            .is_none()
+            .then_some(MediaError::NoHardwareEncoder),
+    };
+    #[cfg(not(windows))]
+    let blocked = {
+        let _ = data_dir;
+        Some(MediaError::ShareUnsupported)
+    };
     tracing::info!(blocked = ?blocked, "screen share probed");
     *SHARE_BLOCKED.lock().unwrap_or_else(|e| e.into_inner()) = blocked.clone();
     blocked
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProbeOutcome {
+    Clean(Option<MediaError>),
+    Unclean(&'static str),
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SubprocessResult {
+    Ran(ProbeOutcome),
+    SpawnFailed,
+}
+
+#[cfg(windows)]
+fn is_fake_media_env() -> bool {
+    std::env::var("LOBBY_FAKE_MEDIA").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+}
+
+#[cfg(windows)]
+fn probe_hardware_windows() -> ProbeOutcome {
+    if cfg!(test) || is_fake_media_env() {
+        return ProbeOutcome::Clean(
+            hardware_encoder()
+                .is_none()
+                .then_some(MediaError::NoHardwareEncoder),
+        );
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg(ENCODER_PROBE_FLAG);
+        if let SubprocessResult::Ran(outcome) = run_subprocess_probe(cmd, ENCODER_PROBE_TIMEOUT) {
+            return outcome;
+        }
+    }
+    ProbeOutcome::Clean(
+        hardware_encoder()
+            .is_none()
+            .then_some(MediaError::NoHardwareEncoder),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn probe_with_marker(dir: &Path, run: impl FnOnce() -> ProbeOutcome) -> Option<MediaError> {
+    let active = dir.join(ENCODER_PROBE_ACTIVE);
+    let disabled = dir.join(ENCODER_PROBE_DISABLED);
+    if disabled.exists() {
+        tracing::warn!(
+            marker = %disabled.display(),
+            "skipping hardware encoder probe: previous probe disabled it"
+        );
+        return Some(MediaError::NoHardwareEncoder);
+    }
+    if active.exists() {
+        tracing::warn!(
+            marker = %active.display(),
+            "previous hardware encoder probe did not exit cleanly; disabling hardware encoder"
+        );
+        let _ = std::fs::write(
+            &disabled,
+            concat!("unclean-exit ", env!("CARGO_PKG_VERSION")),
+        );
+        let _ = std::fs::remove_file(&active);
+        return Some(MediaError::NoHardwareEncoder);
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(&active, env!("CARGO_PKG_VERSION"));
+    match run() {
+        ProbeOutcome::Clean(blocked) => {
+            let _ = std::fs::remove_file(&active);
+            blocked
+        }
+        ProbeOutcome::Unclean(reason) => {
+            tracing::warn!(
+                reason,
+                "hardware encoder probe failed uncleanly; disabling hardware encoder"
+            );
+            let _ = std::fs::write(&disabled, format!("{reason} {}", env!("CARGO_PKG_VERSION")));
+            let _ = std::fs::remove_file(&active);
+            Some(MediaError::NoHardwareEncoder)
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn run_subprocess_probe(mut cmd: std::process::Command, timeout: Duration) -> SubprocessResult {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return SubprocessResult::SpawnFailed;
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    const POLL_INTERVAL: Duration = Duration::from_millis(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let outcome = match status.code() {
+                    Some(PROBE_EXIT_OK) => ProbeOutcome::Clean(None),
+                    Some(PROBE_EXIT_NO_ENCODER) => {
+                        ProbeOutcome::Clean(Some(MediaError::NoHardwareEncoder))
+                    }
+                    Some(PROBE_EXIT_UNSUPPORTED) => {
+                        ProbeOutcome::Clean(Some(MediaError::ShareUnsupported))
+                    }
+                    _ => ProbeOutcome::Unclean("crashed"),
+                };
+                return SubprocessResult::Ran(outcome);
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return SubprocessResult::Ran(ProbeOutcome::Unclean("timed-out"));
+                }
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return SubprocessResult::Ran(ProbeOutcome::Unclean("wait-failed"));
+            }
+        }
+    }
 }
 
 /// How long opening the microphone and speakers may take. The devices open
@@ -549,4 +729,133 @@ pub enum MediaError {
     NoDecoder,
     #[error("Video error: {0}")]
     Video(String),
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn clean_probe_removes_active_marker_and_keeps_encoder_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join(ENCODER_PROBE_ACTIVE);
+        let disabled = dir.path().join(ENCODER_PROBE_DISABLED);
+
+        let blocked = probe_with_marker(dir.path(), || {
+            assert!(active.exists(), "active marker exists while probing");
+            ProbeOutcome::Clean(None)
+        });
+        assert_eq!(blocked, None);
+        assert!(!active.exists());
+        assert!(!disabled.exists());
+
+        let no_enc = probe_with_marker(dir.path(), || {
+            ProbeOutcome::Clean(Some(MediaError::NoHardwareEncoder))
+        });
+        assert_eq!(no_enc, Some(MediaError::NoHardwareEncoder));
+        assert!(!active.exists());
+        assert!(!disabled.exists());
+    }
+
+    #[test]
+    fn stale_active_marker_disables_future_probes_without_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join(ENCODER_PROBE_ACTIVE);
+        let disabled = dir.path().join(ENCODER_PROBE_DISABLED);
+        std::fs::write(&active, "0.4.2").unwrap();
+
+        let ran = AtomicBool::new(false);
+        let blocked = probe_with_marker(dir.path(), || {
+            ran.store(true, Ordering::SeqCst);
+            ProbeOutcome::Clean(None)
+        });
+        assert_eq!(blocked, Some(MediaError::NoHardwareEncoder));
+        assert!(!ran.load(Ordering::SeqCst));
+        assert!(!active.exists());
+        assert!(disabled.exists());
+
+        // Subsequent runs also skip the probe while disabled marker exists.
+        let again = probe_with_marker(dir.path(), || {
+            ran.store(true, Ordering::SeqCst);
+            ProbeOutcome::Clean(None)
+        });
+        assert_eq!(again, Some(MediaError::NoHardwareEncoder));
+        assert!(!ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn unclean_probe_writes_disabled_marker_and_prevents_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join(ENCODER_PROBE_ACTIVE);
+        let disabled = dir.path().join(ENCODER_PROBE_DISABLED);
+
+        let blocked = probe_with_marker(dir.path(), || ProbeOutcome::Unclean("crashed"));
+        assert_eq!(blocked, Some(MediaError::NoHardwareEncoder));
+        assert!(!active.exists());
+        assert!(disabled.exists());
+
+        let ran = AtomicBool::new(false);
+        let next = probe_with_marker(dir.path(), || {
+            ran.store(true, Ordering::SeqCst);
+            ProbeOutcome::Clean(None)
+        });
+        assert_eq!(next, Some(MediaError::NoHardwareEncoder));
+        assert!(!ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn subprocess_probe_maps_exit_codes_and_timeouts() {
+        let make_exit = |code: i32| {
+            #[cfg(windows)]
+            {
+                let mut cmd = std::process::Command::new("cmd");
+                cmd.args(["/C", &format!("exit {code}")]);
+                cmd
+            }
+            #[cfg(not(windows))]
+            {
+                let mut cmd = std::process::Command::new("sh");
+                cmd.args(["-c", &format!("exit {code}")]);
+                cmd
+            }
+        };
+
+        assert_eq!(
+            run_subprocess_probe(make_exit(PROBE_EXIT_OK), Duration::from_secs(5)),
+            SubprocessResult::Ran(ProbeOutcome::Clean(None))
+        );
+        assert_eq!(
+            run_subprocess_probe(make_exit(PROBE_EXIT_NO_ENCODER), Duration::from_secs(5)),
+            SubprocessResult::Ran(ProbeOutcome::Clean(Some(MediaError::NoHardwareEncoder)))
+        );
+        assert_eq!(
+            run_subprocess_probe(make_exit(PROBE_EXIT_UNSUPPORTED), Duration::from_secs(5)),
+            SubprocessResult::Ran(ProbeOutcome::Clean(Some(MediaError::ShareUnsupported)))
+        );
+        assert_eq!(
+            run_subprocess_probe(make_exit(101), Duration::from_secs(5)),
+            SubprocessResult::Ran(ProbeOutcome::Unclean("crashed"))
+        );
+
+        let slow = {
+            #[cfg(windows)]
+            {
+                let mut cmd = std::process::Command::new("ping");
+                cmd.args(["-n", "6", "127.0.0.1"]);
+                cmd
+            }
+            #[cfg(not(windows))]
+            {
+                let mut cmd = std::process::Command::new("sleep");
+                cmd.arg("5");
+                cmd
+            }
+        };
+        assert_eq!(
+            run_subprocess_probe(slow, Duration::from_millis(100)),
+            SubprocessResult::Ran(ProbeOutcome::Unclean("timed-out"))
+        );
+    }
 }

@@ -29,6 +29,7 @@ tracing.workspace = true
 url.workspace = true
 directories.workspace = true
 sha2.workspace = true
+minisign-verify.workspace = true
 rand.workspace = true
 chrono.workspace = true
 # The Markdown-shortcut composer (`compose`).
@@ -85,6 +86,7 @@ libc.workspace = true
 lobby-client = { path = ".", features = ["test-support"] }
 lobby-server = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+minisign.workspace = true
 # A paused clock for `pen_baseline`.
 tokio = { workspace = true, features = ["test-util"] }
 # The share bench's `RUST_LOG` output.

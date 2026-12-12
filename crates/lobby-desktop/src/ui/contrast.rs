@@ -376,4 +376,256 @@ mod tests {
             }
         });
     }
+
+    #[gpui_kit::test]
+    fn look_json_text_and_mark_pairs_meet_wcag_aa(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::appearance::apply(&lobby_client::Settings::default(), cx);
+            let theme = cx.theme();
+            let derived = colours(cx);
+
+            let check = |name: &str, ink: Hsla, surface: Hsla, floor: f64| {
+                let got = ratio(bytes(ink), bytes(surface));
+                assert!(
+                    got >= floor,
+                    "{name} contrast is {got:.2}:1 (needs >= {floor:.1}:1)"
+                );
+            };
+
+            let surfaces = [
+                ("background", theme.background),
+                ("sidebar", theme.sidebar),
+                ("popover", theme.popover),
+                ("accent", theme.accent),
+                ("muted", theme.muted),
+                ("list_hover", theme.list_hover),
+                ("title_bar", theme.title_bar),
+            ];
+            let inks = [
+                ("body", theme.foreground),
+                ("muted", theme.muted_foreground),
+                ("secondary", theme.secondary_foreground),
+                ("destructive", theme.danger),
+                ("link", theme.link),
+                ("link.hover", theme.link_hover),
+                ("link.active", theme.link_active),
+            ];
+            for (surface_name, surface) in surfaces {
+                for (ink_name, ink) in inks {
+                    check(
+                        &format!("{ink_name} text on {surface_name}"),
+                        ink,
+                        surface,
+                        TEXT,
+                    );
+                }
+            }
+
+            let paired_text = [
+                ("popover text", theme.popover_foreground, theme.popover),
+                ("sidebar text", theme.sidebar_foreground, theme.sidebar),
+                (
+                    "sidebar accent text",
+                    theme.sidebar_accent_foreground,
+                    theme.sidebar_accent,
+                ),
+                (
+                    "sidebar primary text",
+                    theme.sidebar_primary_foreground,
+                    theme.sidebar_primary,
+                ),
+                ("accent text", theme.accent_foreground, theme.accent),
+                ("primary rest", theme.primary_foreground, theme.primary),
+                (
+                    "primary hover",
+                    theme.primary_foreground,
+                    theme.primary_hover,
+                ),
+                (
+                    "primary active",
+                    theme.primary_foreground,
+                    theme.primary_active,
+                ),
+                (
+                    "button primary rest",
+                    theme.button_primary_foreground,
+                    theme.button_primary,
+                ),
+                (
+                    "button primary hover",
+                    theme.button_primary_foreground,
+                    theme.button_primary_hover,
+                ),
+                (
+                    "button primary active",
+                    theme.button_primary_foreground,
+                    theme.button_primary_active,
+                ),
+                (
+                    "button danger rest",
+                    theme.button_danger_foreground,
+                    theme.button_danger,
+                ),
+                (
+                    "button danger hover",
+                    theme.button_danger_foreground,
+                    theme.button_danger_hover,
+                ),
+                (
+                    "button danger active",
+                    theme.button_danger_foreground,
+                    theme.button_danger_active,
+                ),
+                ("button rest", theme.button_foreground, theme.button),
+                ("button hover", theme.button_foreground, theme.button_hover),
+                (
+                    "button active",
+                    theme.button_foreground,
+                    theme.button_active,
+                ),
+                (
+                    "secondary rest",
+                    theme.secondary_foreground,
+                    theme.secondary,
+                ),
+                (
+                    "secondary hover",
+                    theme.secondary_foreground,
+                    theme.secondary_hover,
+                ),
+                (
+                    "secondary active",
+                    theme.secondary_foreground,
+                    theme.secondary_active,
+                ),
+                ("danger badge", theme.danger_foreground, theme.danger),
+                (
+                    "danger badge hover",
+                    theme.danger_foreground,
+                    theme.danger_hover,
+                ),
+                (
+                    "danger badge active",
+                    theme.danger_foreground,
+                    theme.danger_active,
+                ),
+                ("success badge", theme.success_foreground, theme.success),
+                ("warning badge", theme.warning_foreground, theme.warning),
+                ("info badge", theme.info_foreground, theme.info),
+            ];
+            for (name, ink, bg) in paired_text {
+                check(name, ink, bg, TEXT);
+            }
+
+            let normal_and_elevated = [
+                ("background", theme.background),
+                ("sidebar", theme.sidebar),
+                ("popover", theme.popover),
+                ("accent", theme.accent),
+            ];
+            for (surface_name, surface) in normal_and_elevated {
+                for (mark_name, mark) in [
+                    ("ring", theme.ring),
+                    ("caret", theme.caret),
+                    ("danger mark", theme.danger),
+                    ("success mark", theme.success),
+                    ("warning mark", theme.warning),
+                    ("info mark", theme.info),
+                ] {
+                    check(
+                        &format!("{mark_name} on {surface_name}"),
+                        mark,
+                        surface,
+                        MARK,
+                    );
+                }
+            }
+
+            for (surface_name, surface) in [
+                ("background", theme.background),
+                ("sidebar", theme.sidebar),
+                ("popover", theme.popover),
+            ] {
+                check(
+                    &format!("field_edge on {surface_name}"),
+                    derived.field_edge,
+                    surface,
+                    MARK,
+                );
+            }
+            for (surface_name, surface) in [
+                ("background", theme.background),
+                ("sidebar", theme.sidebar),
+                ("popover", theme.popover),
+                ("sidebar_accent", theme.sidebar_accent),
+            ] {
+                check(
+                    &format!("focus ring on {surface_name}"),
+                    derived.focus,
+                    surface,
+                    MARK,
+                );
+                check(
+                    &format!("offline_ring on {surface_name}"),
+                    derived.offline_ring,
+                    surface,
+                    MARK,
+                );
+            }
+            check("dnd_bar on red", derived.dnd_bar, theme.red, MARK);
+            check(
+                "cached_dnd_bar on muted_foreground",
+                derived.cached_dnd_bar,
+                theme.muted_foreground,
+                MARK,
+            );
+            check(
+                "meter_unlit vs primary",
+                derived.meter_unlit,
+                theme.primary,
+                MARK,
+            );
+            check(
+                "own_mention on mention fill",
+                derived.own_mention,
+                theme
+                    .primary
+                    .blend(gpui_kit::white().opacity(MENTION_FILL_OPACITY)),
+                TEXT,
+            );
+            check(
+                "waiting_text on picture_backdrop",
+                derived.waiting_text,
+                derived.picture_backdrop,
+                TEXT,
+            );
+            check(
+                "switch thumb on off track",
+                derived.switch_thumbs[0],
+                derived.switch_tracks[0],
+                MARK,
+            );
+            check(
+                "switch thumb on on track",
+                derived.switch_thumbs[SAMPLES - 1],
+                derived.switch_tracks[SAMPLES - 1],
+                MARK,
+            );
+            for (i, &ink) in derived.new_labels.iter().enumerate() {
+                check(
+                    &format!("new_labels[{i}] on background"),
+                    ink,
+                    theme.background,
+                    TEXT,
+                );
+                check(
+                    &format!("new_labels[{i}] on sidebar"),
+                    ink,
+                    theme.sidebar,
+                    TEXT,
+                );
+            }
+        });
+    }
 }

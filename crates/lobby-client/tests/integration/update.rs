@@ -8,8 +8,8 @@ use lobby_client::{
     MemoryTokenStore,
     testing::{FakeReleases, test_client},
     update::{
-        Check, Manifest, ReleaseFeed, UpdateError, UpdateStatus, UpdateTiming, Version, sha256_hex,
-        swap_in,
+        ASSET, Check, Manifest, ReleaseFeed, UpdateError, UpdateStatus, UpdateTiming, Version,
+        sha256_hex, swap_in, trusted_comment,
     },
 };
 use tokio::sync::watch;
@@ -63,6 +63,7 @@ async fn a_newer_release_downloads_with_progress_and_swaps_in() {
         version: NEWER,
         size: asset.len() as u64,
         sha256: sha256_hex(&asset),
+        signature: None,
     };
     let releases = FakeReleases::holding_halfway(manifest, asset.clone()).await;
     let dir = tempfile::tempdir().unwrap();
@@ -96,6 +97,7 @@ async fn a_download_that_does_not_match_its_manifest_is_thrown_away() {
         version: NEWER,
         size: asset.len() as u64,
         sha256: sha256_hex(b"some other app"),
+        signature: None,
     };
     let releases = FakeReleases::start(manifest, asset).await;
     let dir = tempfile::tempdir().unwrap();
@@ -124,6 +126,7 @@ async fn the_running_release_is_never_downloaded() {
         version: CURRENT,
         size: asset.len() as u64,
         sha256: sha256_hex(&asset),
+        signature: None,
     };
     let releases = FakeReleases::start(manifest, asset).await;
     let dir = tempfile::tempdir().unwrap();
@@ -165,4 +168,109 @@ async fn a_feed_that_does_not_answer_is_reported_unreachable() {
         *s == UpdateStatus::Current(Check::Unreachable)
     })
     .await;
+}
+
+fn test_keypair() -> minisign::KeyPair {
+    minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+        .expect("keypair")
+}
+
+fn sign_asset(kp: &minisign::KeyPair, payload: &[u8], comment: &str) -> String {
+    minisign::sign(Some(&kp.pk), &kp.sk, payload, Some(comment), None)
+        .expect("sign")
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_signed_release_verifies_and_stages() {
+    let kp = test_keypair();
+    let asset = app();
+    let manifest = Manifest {
+        version: NEWER,
+        size: asset.len() as u64,
+        sha256: sha256_hex(&asset),
+        signature: Some(sign_asset(&kp, &asset, &trusted_comment(ASSET, NEWER))),
+    };
+    let releases = FakeReleases::start(manifest, asset.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = test_client(&MemoryTokenStore::new());
+    let feed = releases.feed().with_public_key(kp.pk.to_base64());
+    let updater = client.updater(feed, CURRENT, dir.path().to_owned(), timing());
+    let mut status = updater.status();
+
+    let ready = until(&mut status, |s| matches!(s, UpdateStatus::Ready { .. })).await;
+    let UpdateStatus::Ready { version, file } = ready else {
+        unreachable!()
+    };
+    assert_eq!(version, NEWER);
+    assert_eq!(fs::read(&file).unwrap(), asset);
+}
+
+#[tokio::test]
+async fn a_signed_feed_rejects_tampered_payload_wrong_comment_and_missing_signature() {
+    let kp = test_keypair();
+    let pubkey = kp.pk.to_base64();
+    let asset = app();
+    let mut tampered = asset.clone();
+    tampered[0] ^= 0xFF;
+
+    // 1. Tampered payload (even when the manifest's sha256 matches the tampered bytes).
+    let tampered_manifest = Manifest {
+        version: NEWER,
+        size: tampered.len() as u64,
+        sha256: sha256_hex(&tampered),
+        signature: Some(sign_asset(&kp, &asset, &trusted_comment(ASSET, NEWER))),
+    };
+    // 2. Wrong asset filename in the trusted comment.
+    let wrong_asset_manifest = Manifest {
+        version: NEWER,
+        size: asset.len() as u64,
+        sha256: sha256_hex(&asset),
+        signature: Some(sign_asset(
+            &kp,
+            &asset,
+            &trusted_comment("wrong-asset.exe", NEWER),
+        )),
+    };
+    // 3. Wrong version in the trusted comment (replay of an older signed binary).
+    let wrong_version_manifest = Manifest {
+        version: NEWER,
+        size: asset.len() as u64,
+        sha256: sha256_hex(&asset),
+        signature: Some(sign_asset(&kp, &asset, &trusted_comment(ASSET, CURRENT))),
+    };
+    // 4. Missing signature on a keyed feed.
+    let missing_sig_manifest = Manifest {
+        version: NEWER,
+        size: asset.len() as u64,
+        sha256: sha256_hex(&asset),
+        signature: None,
+    };
+
+    for (manifest, served, expect_downloads) in [
+        (tampered_manifest, tampered, 1),
+        (wrong_asset_manifest, asset.clone(), 1),
+        (wrong_version_manifest, asset.clone(), 1),
+        (missing_sig_manifest, asset, 0),
+    ] {
+        let releases = FakeReleases::start(manifest, served).await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = test_client(&MemoryTokenStore::new());
+        let feed = releases.feed().with_public_key(pubkey.clone());
+        let updater = client.updater(feed, CURRENT, dir.path().to_owned(), timing());
+        let failed = until(&mut updater.status(), |s| {
+            matches!(s, UpdateStatus::Failed { .. })
+        })
+        .await;
+        assert_eq!(
+            failed,
+            UpdateStatus::Failed {
+                version: NEWER,
+                error: UpdateError::Untrusted,
+            }
+        );
+        assert_eq!(releases.downloads(), expect_downloads);
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert!(left.is_empty(), "nothing is kept: {left:?}");
+    }
 }

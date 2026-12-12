@@ -3,6 +3,9 @@
 
 pub(crate) mod keys;
 
+#[allow(unused_imports)]
+pub(crate) use keys::parse_keybinding;
+
 use lobby_client::compose::Format;
 
 pub(crate) fn dispatch(id: Id, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {

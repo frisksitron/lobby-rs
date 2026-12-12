@@ -14,13 +14,19 @@
 //! notes are the Windows job's.
 
 use std::{
-    fs,
+    env, fs,
+    io::Cursor,
     path::{Path, PathBuf},
 };
 
+use minisign::{PublicKey, PublicKeyBox, SecretKey, SecretKeyBox};
 use sha2::{Digest as _, Sha256};
 
 use crate::{changelog, git};
+
+const SIGNING_KEY_ENV: &str = "LOBBY_SIGNING_KEY";
+const SIGNING_PASSWORD_ENV: &str = "LOBBY_SIGNING_PASSWORD";
+const UPDATE_PUBKEY_ENV: &str = "LOBBY_UPDATE_PUBKEY";
 
 const NOTES: &str = "release-notes.md";
 const DLL_CRT: &[u8] = b"vcruntime140.dll";
@@ -137,12 +143,90 @@ fn without_debug_info(built: &Path, scratch: &Path) -> Result<Vec<u8>, String> {
     bytes
 }
 
+fn non_empty_env(name: &str) -> Option<String> {
+    env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn parse_public_key(raw: &str) -> Result<PublicKey, String> {
+    let trimmed = raw.trim();
+    let pk = if trimmed.contains('\n') {
+        PublicKey::from_box(PublicKeyBox::from_string(trimmed).map_err(|e| e.to_string())?)
+    } else {
+        PublicKey::from_base64(trimmed)
+    };
+    pk.map_err(|e| format!("{UPDATE_PUBKEY_ENV}: {e}"))
+}
+
+fn load_signing_key(
+    raw_key: &str,
+    password: Option<String>,
+    expected_pubkey: Option<&str>,
+) -> Result<(PublicKey, SecretKey), String> {
+    let trimmed = raw_key.trim();
+    let boxed = if trimmed.contains('\n') {
+        trimmed.to_owned()
+    } else {
+        format!("untrusted comment: minisign secret key\n{trimmed}")
+    };
+    let sk_box =
+        SecretKeyBox::from_string(&boxed).map_err(|e| format!("{SIGNING_KEY_ENV}: {e}"))?;
+    let sk = match password {
+        Some(pw) => sk_box.into_secret_key(Some(pw)),
+        None => sk_box.into_unencrypted_secret_key(),
+    }
+    .map_err(|e| format!("{SIGNING_KEY_ENV}: {e}"))?;
+    let pk = PublicKey::from_secret_key(&sk).map_err(|e| format!("{SIGNING_KEY_ENV}: {e}"))?;
+    if let Some(expected) = expected_pubkey {
+        let parsed = parse_public_key(expected)?;
+        if parsed != pk {
+            return Err(format!(
+                "{UPDATE_PUBKEY_ENV} does not match {SIGNING_KEY_ENV}"
+            ));
+        }
+    }
+    Ok((pk, sk))
+}
+
+fn sign_release(
+    pk: &PublicKey,
+    sk: &SecretKey,
+    app: &[u8],
+    asset: &str,
+    version: &str,
+) -> Result<String, String> {
+    let trusted_comment = format!("file:{asset}\tversion:{version}");
+    let untrusted_comment = format!("Lobby {version} ({asset})");
+    minisign::sign(
+        Some(pk),
+        sk,
+        Cursor::new(app),
+        Some(&trusted_comment),
+        Some(&untrusted_comment),
+    )
+    .map(|sig| sig.to_string())
+    .map_err(|e| format!("minisign sign: {e}"))
+}
+
 /// Builds the release app for `repo` (`owner/name`) and writes `dist/` at the workspace root.
 pub fn dist(workspace: &Path, repo: &str) -> Result<PathBuf, String> {
     let target = host_target()?;
     if repo.split('/').filter(|part| !part.is_empty()).count() != 2 {
         return Err(format!("--repo wants owner/name, got {repo:?}"));
     }
+    let configured_pubkey = non_empty_env(UPDATE_PUBKEY_ENV);
+    let signing = match non_empty_env(SIGNING_KEY_ENV) {
+        Some(raw) => Some(load_signing_key(
+            &raw,
+            non_empty_env(SIGNING_PASSWORD_ENV),
+            configured_pubkey.as_deref(),
+        )?),
+        None => None,
+    };
+    let build_pubkey = match (&signing, configured_pubkey.as_deref()) {
+        (Some((pk, _)), _) => Some(pk.to_base64()),
+        (None, Some(raw)) => Some(parse_public_key(raw)?.to_base64()),
+        (None, None) => None,
+    };
     let entries = changelog::parse(&changelog::read(workspace)?)?;
     let newest = match entries.first() {
         Some(entry) if entry.version == env!("CARGO_PKG_VERSION") => entry,
@@ -154,7 +238,8 @@ pub fn dist(workspace: &Path, repo: &str) -> Result<PathBuf, String> {
             ));
         }
     };
-    let status = crate::workspace_cargo(env!("CARGO"))
+    let mut build = crate::workspace_cargo(env!("CARGO"));
+    build
         .args([
             "build",
             "--release",
@@ -164,9 +249,11 @@ pub fn dist(workspace: &Path, repo: &str) -> Result<PathBuf, String> {
             "lobby",
         ])
         .env("LOBBY_UPDATE_REPO", repo)
-        .current_dir(workspace)
-        .status()
-        .map_err(|e| format!("cargo build: {e}"))?;
+        .current_dir(workspace);
+    if let Some(pubkey) = &build_pubkey {
+        build.env(UPDATE_PUBKEY_ENV, pubkey);
+    }
+    let status = build.status().map_err(|e| format!("cargo build: {e}"))?;
     if !status.success() {
         return Err("cargo build failed".into());
     }
@@ -186,11 +273,18 @@ pub fn dist(workspace: &Path, repo: &str) -> Result<PathBuf, String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let manifest = serde_json::json!({
+    let signature = signing
+        .as_ref()
+        .map(|(pk, sk)| sign_release(pk, sk, &app, target.asset, env!("CARGO_PKG_VERSION")))
+        .transpose()?;
+    let mut manifest = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "size": app.len(),
         "sha256": sha256,
     });
+    if let Some(sig) = signature {
+        manifest["signature"] = serde_json::Value::String(sig);
+    }
     let manifest = serde_json::to_string_pretty(&manifest).expect("JSON");
     fs::write(out.join(target.manifest), manifest + "\n")
         .map_err(|e| format!("{}: {e}", target.manifest))?;
@@ -287,5 +381,32 @@ mod tests {
         );
 
         assert_eq!(glibc_needed(&strings(&["libc.so.6"])), None);
+    }
+
+    #[test]
+    fn signing_binds_asset_and_version_and_checks_public_key_match() {
+        let kp = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .expect("keypair");
+        let sk_box = kp.sk.to_box(None).expect("secret box").into_string();
+        let pk_b64 = kp.pk.to_base64();
+
+        let (pk, sk) = load_signing_key(&sk_box, None, Some(&pk_b64)).expect("load key");
+        assert_eq!(pk, kp.pk);
+
+        let payload = b"release payload bytes";
+        let sig_text = sign_release(&pk, &sk, payload, "LobbySetup.exe", "0.4.2").expect("sign");
+        let sig_box = minisign::SignatureBox::from_string(&sig_text).expect("signature box");
+        assert_eq!(
+            sig_box.trusted_comment().expect("trusted comment"),
+            "file:LobbySetup.exe\tversion:0.4.2"
+        );
+        minisign::verify(&pk, &sig_box, Cursor::new(payload), true, false, false)
+            .expect("signature verifies");
+
+        let other =
+            minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                .expect("other keypair");
+        let err = load_signing_key(&sk_box, None, Some(&other.pk.to_base64())).unwrap_err();
+        assert!(err.contains("does not match"), "{err}");
     }
 }

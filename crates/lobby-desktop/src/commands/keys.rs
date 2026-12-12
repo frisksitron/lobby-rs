@@ -1,16 +1,68 @@
 //! Built-in window keyboard shortcuts. GPUI's shared keymap (including text and menu bindings)
 //! stays untouched.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use gpui_kit::{
-    App, AsKeystroke as _, KeyBinding, KeybindingKeystroke, Keystroke, OperatingSystem,
-    PlatformKeyboardMapper, actions,
+    Action, App, AsKeystroke as _, KeyBinding, KeyBindingContextPredicate, KeybindingKeystroke,
+    Keystroke, OperatingSystem, PlatformKeyboardMapper, actions,
 };
+use tracing::warn;
 
 use super::{Args, COMMANDS, Call, Id, Scope};
 
 actions!(lobby, [BoundCommand]);
+
+/// Validates every keystroke in `keystrokes` before constructing a [`KeyBinding`]. Logs a warning
+/// and returns `None` on invalid or empty input instead of panicking inside `KeyBinding::new`.
+pub(crate) fn parse_keybinding<A: Action>(
+    keystrokes: &str,
+    action: A,
+    context: Option<&str>,
+    cx: &App,
+) -> Option<KeyBinding> {
+    let mut any = false;
+    for stroke in keystrokes.split_whitespace() {
+        any = true;
+        match Keystroke::parse_with_os(stroke, os()) {
+            Ok(parsed) if !parsed.key.is_empty() => {}
+            Ok(_) => {
+                warn!(keystrokes, stroke, "skipping keybinding with empty key");
+                return None;
+            }
+            Err(err) => {
+                warn!(keystrokes, stroke, %err, "skipping invalid keybinding");
+                return None;
+            }
+        }
+    }
+    if !any {
+        warn!(keystrokes, "skipping empty keybinding");
+        return None;
+    }
+    let predicate = match context {
+        Some(ctx) => match KeyBindingContextPredicate::parse(ctx) {
+            Ok(pred) => Some(Rc::new(pred)),
+            Err(err) => {
+                warn!(
+                    keystrokes,
+                    context = ctx,
+                    %err,
+                    "skipping keybinding with invalid context"
+                );
+                return None;
+            }
+        },
+        None => None,
+    };
+    match KeyBinding::load(keystrokes, Box::new(action), predicate, false, None, cx) {
+        Ok(binding) => Some(binding),
+        Err(err) => {
+            warn!(keystrokes, %err, "skipping unloadable keybinding");
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Binding {
@@ -26,13 +78,20 @@ impl Keys {
         let mut bindings = BTreeMap::new();
         for command in COMMANDS {
             for key in command.keys {
-                bindings.insert(
-                    identity(key, mapper).expect("default keys parse"),
-                    Binding {
-                        call: Call::new(command.id, Args::None),
-                        scope: command.scope,
-                    },
-                );
+                match identity(key, mapper) {
+                    Ok(canonical) => {
+                        bindings.insert(
+                            canonical,
+                            Binding {
+                                call: Call::new(command.id, Args::None),
+                                scope: command.scope,
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        warn!(key, %err, "skipping invalid default command keybinding");
+                    }
+                }
             }
         }
         for place in 1..=9 {
@@ -51,12 +110,10 @@ impl Keys {
         self.0
             .iter()
             .filter_map(|(key, binding)| {
-                KeyBinding::load(key, Box::new(BoundCommand), None, false, None, cx)
-                    .ok()
-                    .map(|key| LoadedBinding {
-                        key,
-                        binding: binding.clone(),
-                    })
+                parse_keybinding(key, BoundCommand, None, cx).map(|key| LoadedBinding {
+                    key,
+                    binding: binding.clone(),
+                })
             })
             .collect()
     }
@@ -107,5 +164,40 @@ impl LoadedBinding {
 
     pub(crate) fn call(&self) -> &Call {
         &self.binding.call
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{NoAction, TestAppContext};
+
+    #[gpui_kit::test]
+    fn parse_keybinding_accepts_valid_and_skips_invalid(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            assert!(parse_keybinding("ctrl-k", NoAction, None, cx).is_some());
+            assert!(parse_keybinding("ctrl--", NoAction, None, cx).is_some());
+            assert!(parse_keybinding("ctrl-shift-8", NoAction, Some("Composer"), cx).is_some());
+            assert!(parse_keybinding("", NoAction, None, cx).is_none());
+            assert!(parse_keybinding("   ", NoAction, None, cx).is_none());
+            assert!(parse_keybinding("notamod-x", NoAction, None, cx).is_none());
+            assert!(parse_keybinding("ctrl-", NoAction, None, cx).is_none());
+            assert!(parse_keybinding("ctrl-k", NoAction, Some("((broken"), cx).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn all_default_command_keys_parse_and_load(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            for command in COMMANDS {
+                for key in command.keys {
+                    assert!(
+                        parse_keybinding(key, BoundCommand, None, cx).is_some(),
+                        "default key {key:?} for {:?} must parse",
+                        command.id
+                    );
+                }
+            }
+        });
     }
 }

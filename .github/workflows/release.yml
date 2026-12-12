@@ -38,9 +38,13 @@ jobs:
             exit 1
           fi
 
-      # The app learns its repository here: it installs itself and reads this repository's
-      # Releases for updates.
+      # The app learns its repository and update signing key here: it installs itself and reads
+      # this repository's Releases for signed updates.
       - name: Build LobbySetup.exe and latest.json
+        env:
+          LOBBY_SIGNING_KEY: ${{ secrets.LOBBY_SIGNING_KEY }}
+          LOBBY_SIGNING_PASSWORD: ${{ secrets.LOBBY_SIGNING_PASSWORD }}
+          LOBBY_UPDATE_PUBKEY: ${{ secrets.LOBBY_UPDATE_PUBKEY || vars.LOBBY_UPDATE_PUBKEY }}
         run: cargo xtask dist --repo ${{ github.repository }}
 
       - uses: actions/upload-artifact@v7
@@ -80,8 +84,12 @@ jobs:
             exit 1
           fi
 
-      # The app learns its repository here, as the Windows one does.
+      # The app learns its repository and update signing key here, as the Windows one does.
       - name: Build lobby-linux-x86_64 and latest-linux.json
+        env:
+          LOBBY_SIGNING_KEY: ${{ secrets.LOBBY_SIGNING_KEY }}
+          LOBBY_SIGNING_PASSWORD: ${{ secrets.LOBBY_SIGNING_PASSWORD }}
+          LOBBY_UPDATE_PUBKEY: ${{ secrets.LOBBY_UPDATE_PUBKEY || vars.LOBBY_UPDATE_PUBKEY }}
         run: cargo xtask dist --repo ${{ github.repository }}
 
       - name: The installer

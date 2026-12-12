@@ -12,9 +12,16 @@ use crate::logging;
 /// How long the Quit flow waits for the session's shutdown. Quitting must take under two seconds
 /// in all, and the Tokio runtime's own shutdown after it takes up to 250 ms.
 pub const QUIT_BUDGET: Duration = Duration::from_millis(1500);
+/// Bounded wait inside [`Shell::on_app_quit`] so a hung session or keychain never blocks flushing
+/// the log before GPUI's 200 ms OS-logoff exit deadline.
+const ON_APP_QUIT_BUDGET: Duration = Duration::from_millis(150);
 const _: () = assert!(
     QUIT_BUDGET.as_millis() + crate::runtime::DROP_SHUTDOWN.as_millis() < 2000,
     "quitting must take under two seconds in all"
+);
+const _: () = assert!(
+    ON_APP_QUIT_BUDGET.as_millis() < 200,
+    "on_app_quit must leave headroom to flush logs before GPUI's 200 ms logoff deadline"
 );
 
 impl Shell {
@@ -97,23 +104,45 @@ impl Shell {
     }
 
     /// GPUI runs this on every quit. After the Quit flow nothing is left to do. Otherwise this is
-    /// the OS logoff path: GPUI gives the future 200 ms, then calls `std::process::exit`, so
-    /// `main` never returns and the log is flushed here.
+    /// the OS logoff path (or an overlapping quit while the Quit flow is still running): GPUI
+    /// gives the future 200 ms, then calls `std::process::exit`, so `main` never returns. Drain
+    /// session/keychain work within [`ON_APP_QUIT_BUDGET`], then flush the log here.
     pub(super) fn on_app_quit(
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl Future<Output = ()> + use<> {
-        let (shutdown, flush) = match self.quit {
-            QuitState::Done { .. } => (None, false),
+        let (running_shutdown, keychain_drain, flush) = match self.quit {
+            QuitState::Done { .. } => (None, None, false),
             QuitState::Running => {
                 info!("quitting without the Quit flow (OS logoff)");
-                (Some(self.begin_quit(cx)), true)
+                (Some(self.begin_quit(cx)), None, true)
             }
-            QuitState::Quitting => (None, true),
+            QuitState::Quitting => (None, Some(self.client.shutdown()), true),
         };
+        let budget = flush.then(|| cx.background_executor().timer(ON_APP_QUIT_BUDGET));
         async move {
-            if let Some(shutdown) = shutdown {
-                shutdown.await;
+            let drain = async {
+                if let Some(shutdown) = running_shutdown {
+                    shutdown.await;
+                } else if let Some(keychain) = keychain_drain {
+                    let _ = keychain.await;
+                }
+            };
+            if let Some(budget) = budget {
+                let within_budget = futures_lite::future::or(
+                    async {
+                        drain.await;
+                        true
+                    },
+                    async {
+                        budget.await;
+                        false
+                    },
+                )
+                .await;
+                if !within_budget {
+                    warn!("on_app_quit shutdown exceeded the quit budget");
+                }
             }
             if flush {
                 logging::flush_and_drop();
