@@ -9,17 +9,20 @@ pub mod selection;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::VecDeque,
     ops::Range,
     rc::Rc,
 };
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, DefiniteLength, DispatchPhase, ElementId, FocusHandle,
-    Font, FontStyle, FontWeight, HighlightStyle, Hsla, ImageSource, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Rems,
-    RenderOnce, SharedString, StrikethroughStyle, StyleRefinement, Styled, TextRun, UnderlineStyle,
-    Window, canvas, div, font, prelude::FluentBuilder as _, px, rems,
+    Font, FontStyle, FontWeight, Global, HighlightStyle, Hsla, ImageSource,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Rems, RenderOnce, SharedString, StrikethroughStyle,
+    StyleRefinement, Styled, TextRun, UnderlineStyle, Window, WindowId, canvas, div, font,
+    prelude::FluentBuilder as _, px, rems,
 };
+use rustc_hash::FxHashMap;
 
 use crate::scale::{CONTROL_RADIUS, u};
 use crate::ui::{
@@ -48,6 +51,117 @@ type HeadingStyleFn = Rc<dyn Fn(u8) -> StyleRefinement>;
 type ImageSourceFn = Rc<dyn Fn(&str) -> ImageSource>;
 
 const CODE_BLOCK_PAD_X: f32 = 10.;
+/// Bounded per-window parsed Markdown + shaped-text cache so scrolling past thousands of messages
+/// never leaks memory while visible rows skip re-parsing, re-highlighting, and re-shaping.
+const MAX_CACHED_DOCS: usize = 128;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DocCacheKey {
+    view_id: SharedString,
+    source: SharedString,
+    plugin_count: usize,
+    font_size_bits: u32,
+    mono_font_size_bits: u32,
+    fg_bits: [u32; 4],
+}
+
+#[derive(Clone)]
+struct CachedDoc {
+    blocks: Rc<Vec<Block>>,
+    selectable_blocks: Rc<Vec<SelectableBlock>>,
+    block_caches: Vec<Rc<RefCell<RichTextLayoutCache>>>,
+    code_runs: Rc<RefCell<FxHashMap<usize, Vec<TextRun>>>>,
+}
+
+struct WindowDocCache {
+    focus_handle: FocusHandle,
+    entries: FxHashMap<DocCacheKey, CachedDoc>,
+    order: VecDeque<DocCacheKey>,
+}
+
+impl WindowDocCache {
+    fn new(focus_handle: FocusHandle) -> Self {
+        Self {
+            focus_handle,
+            entries: FxHashMap::default(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get_or_parse(
+        &mut self,
+        key: DocCacheKey,
+        source: &str,
+        plugins: &[Rc<dyn MarkdownPlugin>],
+    ) -> CachedDoc {
+        if let Some(entry) = self.entries.get(&key) {
+            return entry.clone();
+        }
+        let blocks = Rc::new(parse_markdown(source, plugins));
+        let mut selectable = Vec::new();
+        collect_selectable_blocks(&blocks, &mut selectable);
+        let block_count = selectable.len();
+        let selectable_blocks = Rc::new(selectable);
+        let block_caches: Vec<_> = (0..block_count)
+            .map(|_| Rc::new(RefCell::new(RichTextLayoutCache::default())))
+            .collect();
+        let code_runs = Rc::new(RefCell::new(FxHashMap::default()));
+        let doc = CachedDoc {
+            blocks,
+            selectable_blocks,
+            block_caches,
+            code_runs,
+        };
+
+        self.entries.insert(key.clone(), doc.clone());
+        self.order.push_back(key);
+        while self.order.len() > MAX_CACHED_DOCS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        doc
+    }
+}
+
+#[derive(Default)]
+struct MarkdownDocCache {
+    by_window: FxHashMap<WindowId, WindowDocCache>,
+}
+
+// global: bounded per-window parsed Markdown and shaped-text cache shared across list slots
+impl Global for MarkdownDocCache {}
+
+impl MarkdownDocCache {
+    fn get_or_parse(
+        window: &Window,
+        cx: &mut App,
+        key: DocCacheKey,
+        source: &str,
+        plugins: &[Rc<dyn MarkdownPlugin>],
+        need_focus: bool,
+    ) -> (CachedDoc, Option<FocusHandle>) {
+        let wid = window.window_handle().window_id();
+        if cx.try_global::<Self>().is_none() {
+            cx.set_global(Self::default());
+        }
+        let needs_entry = !cx.global::<Self>().by_window.contains_key(&wid);
+        if needs_entry {
+            let focus = cx.focus_handle();
+            cx.global_mut::<Self>()
+                .by_window
+                .insert(wid, WindowDocCache::new(focus));
+        }
+        let win_cache = cx
+            .global_mut::<Self>()
+            .by_window
+            .get_mut(&wid)
+            .expect("inserted above");
+        let focus = need_focus.then(|| win_cache.focus_handle.clone());
+        let doc = win_cache.get_or_parse(key, source, plugins);
+        (doc, focus)
+    }
+}
 const CODE_BLOCK_PAD_Y: f32 = 6.;
 const CODE_BLOCK_RADIUS: f32 = CONTROL_RADIUS;
 const INLINE_CODE_PAD: f32 = 4.;
@@ -319,15 +433,36 @@ struct RenderState<'a> {
     all_blocks: Rc<Vec<SelectableBlock>>,
     block_cursor: usize,
     total_blocks: usize,
+    reused_caches: Vec<Rc<RefCell<RichTextLayoutCache>>>,
+    code_runs: Rc<RefCell<FxHashMap<usize, Vec<TextRun>>>>,
     caches: Vec<Rc<RefCell<RichTextLayoutCache>>>,
+}
+
+impl RenderState<'_> {
+    fn cache_for(&mut self, block_ix: usize) -> Rc<RefCell<RichTextLayoutCache>> {
+        let cache = self
+            .reused_caches
+            .get(block_ix)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(RefCell::new(RichTextLayoutCache::default())));
+        self.caches.push(Rc::clone(&cache));
+        cache
+    }
 }
 
 impl RenderOnce for MarkdownView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
+        let fallback_theme;
+        let theme = match cx.try_global::<Theme>() {
+            Some(t) => t,
+            None => {
+                fallback_theme = Theme::default();
+                &fallback_theme
+            }
+        };
         let tv = self
             .text_style
-            .unwrap_or_else(|| TextViewStyle::from_theme_ref(&theme));
+            .unwrap_or_else(|| TextViewStyle::from_theme_ref(theme));
 
         let rem = window.rem_size();
         let inherited_text = window.text_style();
@@ -384,27 +519,42 @@ impl RenderOnce for MarkdownView {
             inline_code_radius,
         };
 
-        let blocks = parse_markdown(&self.source, &self.plugins);
-        let mut selectable_blocks = Vec::new();
-        collect_selectable_blocks(&blocks, &mut selectable_blocks);
-        let total_blocks = selectable_blocks.len();
         let view_id = SharedString::from(self.id.to_string());
-        let focus_handle = self.selectable.then(|| {
-            window
-                .use_keyed_state(
-                    SharedString::from(format!("md-focus-{view_id}")),
-                    cx,
-                    |_, cx| cx.focus_handle(),
-                )
-                .read(cx)
-                .clone()
-        });
+        let cache_key = DocCacheKey {
+            view_id: view_id.clone(),
+            source: self.source.clone(),
+            plugin_count: self.plugins.len(),
+            font_size_bits: f32::from(font_size).to_bits(),
+            mono_font_size_bits: f32::from(mono_font_size).to_bits(),
+            fg_bits: [
+                foreground.h.to_bits(),
+                foreground.s.to_bits(),
+                foreground.l.to_bits(),
+                foreground.a.to_bits(),
+            ],
+        };
+        let (
+            CachedDoc {
+                blocks,
+                selectable_blocks: all_blocks,
+                block_caches: reused_caches,
+                code_runs,
+            },
+            focus_handle,
+        ) = MarkdownDocCache::get_or_parse(
+            window,
+            cx,
+            cache_key,
+            &self.source,
+            &self.plugins,
+            self.selectable,
+        );
+        let total_blocks = all_blocks.len();
 
         if self.selectable {
-            SelectionStore::refresh_blocks(window, cx, &view_id, &selectable_blocks);
+            SelectionStore::refresh_blocks(window, cx, &view_id, &all_blocks);
         }
 
-        let all_blocks = Rc::new(selectable_blocks);
         let mut state = RenderState {
             view_id: view_id.clone(),
             selectable: self.selectable,
@@ -416,6 +566,8 @@ impl RenderOnce for MarkdownView {
             all_blocks,
             block_cursor: 0,
             total_blocks,
+            reused_caches,
+            code_runs,
             caches: Vec::new(),
         };
 
@@ -748,20 +900,34 @@ fn render_code_block(
     state: &mut RenderState<'_>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
-    let code_fg = theme
-        .highlight_theme
-        .editor_foreground
-        .unwrap_or(state.resolved.foreground);
-    let runs = highlight_to_runs(
-        code,
-        lang,
-        state.resolved.mono_font.clone(),
-        code_fg,
-        &theme.highlight_theme,
-    );
-    let cache = Rc::new(RefCell::new(RichTextLayoutCache::default()));
-    state.caches.push(Rc::clone(&cache));
+    let runs = {
+        let mut cached_runs = state.code_runs.borrow_mut();
+        cached_runs
+            .entry(block_ix)
+            .or_insert_with(|| {
+                let fallback_theme;
+                let theme = match cx.try_global::<Theme>() {
+                    Some(t) => t,
+                    None => {
+                        fallback_theme = Theme::default();
+                        &fallback_theme
+                    }
+                };
+                let code_fg = theme
+                    .highlight_theme
+                    .editor_foreground
+                    .unwrap_or(state.resolved.foreground);
+                highlight_to_runs(
+                    code,
+                    lang,
+                    state.resolved.mono_font.clone(),
+                    code_fg,
+                    &theme.highlight_theme,
+                )
+            })
+            .clone()
+    };
+    let cache = state.cache_for(block_ix);
 
     let code_lh = state.resolved.mono_font_size * 1.45;
     let selection = state.selectable.then(|| BlockSelection {
@@ -781,60 +947,26 @@ fn render_code_block(
         .text_size(state.resolved.mono_font_size)
         .line_height(DefiniteLength::Absolute(code_lh.into()));
 
-    let mut container = div()
+    let lang_label = lang.filter(|l| !l.trim().is_empty());
+    div()
         .w_full()
         .min_w_0()
+        .when(lang_label.is_some(), |d| d.flex().flex_col())
         .bg(state.resolved.code_background)
         .border_1()
         .border_color(state.resolved.border)
         .refine_style(&state.resolved.code_block)
-        .child(rich);
-
-    if let Some(lang_label) = lang.filter(|l| !l.trim().is_empty()) {
-        container = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .bg(state.resolved.code_background)
-            .border_1()
-            .border_color(state.resolved.border)
-            .refine_style(&state.resolved.code_block)
-            .child(
+        .when_some(lang_label, |d, label| {
+            d.child(
                 div()
                     .text_xs()
                     .text_color(state.resolved.muted_foreground)
                     .mb(u(3.))
-                    .child(lang_label.to_owned()),
+                    .child(label.to_owned()),
             )
-            .child(
-                RichTextElement::new(
-                    SharedString::from(code.to_owned()),
-                    highlight_to_runs(
-                        code,
-                        lang,
-                        state.resolved.mono_font.clone(),
-                        code_fg,
-                        &theme.highlight_theme,
-                    ),
-                )
-                .with_cache(Rc::clone(state.caches.last().expect("pushed above")))
-                .selection(state.selectable.then(|| BlockSelection {
-                    view_id: state.view_id.clone(),
-                    block_ix,
-                    total_blocks: state.total_blocks,
-                    format: state.selection_format,
-                    selection_color: state.resolved.selection,
-                    all_blocks: Rc::clone(&state.all_blocks),
-                    focus_handle: state.focus_handle.clone(),
-                }))
-                .wrap_text(true)
-                .text_size(state.resolved.mono_font_size)
-                .line_height(DefiniteLength::Absolute(code_lh.into())),
-            );
-    }
-
-    container.into_any_element()
+        })
+        .child(rich)
+        .into_any_element()
 }
 
 fn render_table(
@@ -1039,8 +1171,7 @@ fn render_inlines_element(
     );
     b.finish_segments();
 
-    let cache = Rc::new(RefCell::new(RichTextLayoutCache::default()));
-    state.caches.push(Rc::clone(&cache));
+    let cache = state.cache_for(block_ix);
 
     let selection = state.selectable.then(|| BlockSelection {
         view_id: state.view_id.clone(),
@@ -1583,5 +1714,72 @@ pub fn hello() -> usize { 42 }
             let selected = TextSelection::selected_text(window, cx);
             assert_eq!(selected, "Hey @alice, check fuel now!");
         });
+    }
+
+    #[gpui::test]
+    fn shrink_to_fit_and_trailing_widget_shape_once_across_frames_and_list_shifts(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(Theme::init);
+        let caches = Rc::new(RefCell::new(Vec::new()));
+        let slot = Rc::new(Cell::new(0usize));
+
+        struct ShiftHost {
+            caches: LayoutCaches,
+            slot: Rc<Cell<usize>>,
+        }
+
+        impl Render for ShiftHost {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let s = self.slot.get();
+                div()
+                    .w(px(640.))
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("list-slot-{s}")))
+                            .flex()
+                            .flex_col()
+                            .max_w(px(520.))
+                            .child(
+                                MarkdownView::new(
+                                    "msg-42-text",
+                                    "Short shrink-to-fit message with trailing meta [@t](lobby-mention:t)",
+                                )
+                                .selectable(true)
+                                .plugin(MentionTestPlugin)
+                                .with_layout_caches(Rc::clone(&self.caches)),
+                            ),
+                    )
+            }
+        }
+
+        let (_, visual) = cx.add_window_view({
+            let caches = Rc::clone(&caches);
+            let slot = Rc::clone(&slot);
+            move |_, _| ShiftHost { caches, slot }
+        });
+
+        for frame in 0..5usize {
+            slot.set(frame);
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        let list = caches.borrow();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            list[0].borrow().shape_count(),
+            1,
+            "shrink-to-fit paragraph with trailing widget must shape once across redraws and list index shifts"
+        );
     }
 }

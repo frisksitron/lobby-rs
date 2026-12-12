@@ -166,6 +166,12 @@ lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"
 
+[profile.release.package.lobby-desktop]
+opt-level = 3
+
+[profile.release.package.markdown]
+opt-level = 3
+
 [profile.release.package.gpui-fast]
 opt-level = 3
 

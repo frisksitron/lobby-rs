@@ -79,6 +79,7 @@ struct WrappedTextLayout {
     y_offsets: Vec<Pixels>,
     line_height: Pixels,
     size: Size<Pixels>,
+    had_wrap: bool,
 }
 
 /// One placed visual piece on a row of a mixed text+widget paragraph.
@@ -89,7 +90,7 @@ enum PlacedFlowItem {
         x: Pixels,
         y_offset: Pixels,
         width: Pixels,
-        line: Box<ShapedLine>,
+        line: Rc<ShapedLine>,
     },
     WrappedText {
         byte_start: usize,
@@ -117,6 +118,20 @@ struct MixedFlowLayout {
     rows: Vec<PlacedFlowRow>,
     line_height: Pixels,
     size: Size<Pixels>,
+    had_wrap: bool,
+}
+
+/// Fast-path descriptor when a paragraph is pure text plus a single trailing widget (such as
+/// Lobby's `MetaRoom` timestamp spacer): shapes the text in one `shape_text` call instead of
+/// splitting every word into individual `shape_line` calls.
+#[derive(Clone)]
+struct TrailingWidgetSpec {
+    byte_start: usize,
+    text: SharedString,
+    runs: Vec<TextRun>,
+    widget_byte_range: Range<usize>,
+    widget_ix: usize,
+    widget_size: Size<Pixels>,
 }
 
 /// Pre-shaped atomic token cached once per `font_size` for mixed text+widget paragraphs.
@@ -126,7 +141,7 @@ enum FlowAtom {
         byte_start: usize,
         text: SharedString,
         runs: Vec<TextRun>,
-        shaped: Box<ShapedLine>,
+        shaped: Rc<ShapedLine>,
     },
     Widget {
         byte_range: Range<usize>,
@@ -145,6 +160,7 @@ enum CachedMode {
 pub struct RichTextLayoutCache {
     key: Option<LayoutKey>,
     mode: CachedMode,
+    unwrapped_size: Option<(Pixels, Pixels, Size<Pixels>)>,
     bounds: Option<Bounds<Pixels>>,
     atoms_font_size: Option<Pixels>,
     atoms: Vec<FlowAtom>,
@@ -158,6 +174,7 @@ impl Default for RichTextLayoutCache {
         Self {
             key: None,
             mode: CachedMode::Empty,
+            unwrapped_size: None,
             bounds: None,
             atoms_font_size: None,
             atoms: Vec::new(),
@@ -590,6 +607,7 @@ pub struct RichTextLayoutState {
     font_size: Pixels,
     line_height: Pixels,
     is_mixed: bool,
+    trailing_widget: Option<TrailingWidgetSpec>,
 }
 
 pub struct RichTextPrepaintState {
@@ -633,6 +651,7 @@ impl Element for RichTextElement {
             .unwrap_or_else(|| text_style.line_height_in_pixels(rem_size));
 
         let is_mixed = !self.widgets.is_empty();
+        let mut trailing_widget: Option<TrailingWidgetSpec> = None;
         if is_mixed {
             // Measure every inline widget ONCE before Taffy's measure callback runs.
             let widget_sizes: Vec<Size<Pixels>> = self
@@ -646,19 +665,42 @@ impl Element for RichTextElement {
                     )
                 })
                 .collect();
-            prepare_mixed_atoms(
-                &mut self.cache.borrow_mut(),
-                &self.segments,
-                &widget_sizes,
-                font_size,
-                window,
-            );
+            if self.segments.len() == 2
+                && let InlineSegment::Text {
+                    byte_start,
+                    text,
+                    runs,
+                } = &self.segments[0]
+                && let InlineSegment::Widget {
+                    byte_range,
+                    widget_ix,
+                } = &self.segments[1]
+            {
+                let widget_size = widget_sizes.get(*widget_ix).copied().unwrap_or_default();
+                trailing_widget = Some(TrailingWidgetSpec {
+                    byte_start: *byte_start,
+                    text: text.clone(),
+                    runs: runs.clone(),
+                    widget_byte_range: byte_range.clone(),
+                    widget_ix: *widget_ix,
+                    widget_size,
+                });
+            } else {
+                prepare_mixed_atoms(
+                    &mut self.cache.borrow_mut(),
+                    &self.segments,
+                    &widget_sizes,
+                    font_size,
+                    window,
+                );
+            }
         }
 
         let cache = Rc::clone(&self.cache);
         let text = self.text.clone();
         let runs = self.runs.clone();
         let wrap_text = self.wrap_text;
+        let trailing_measure = trailing_widget.clone();
 
         let layout_id = window.request_measured_layout(
             style,
@@ -680,7 +722,9 @@ impl Element for RichTextElement {
                     line_height,
                 };
                 let mut cache = cache.borrow_mut();
-                if is_mixed {
+                if let Some(spec) = &trailing_measure {
+                    layout_trailing_widget(&mut cache, key, spec, window)
+                } else if is_mixed {
                     layout_mixed_flow(&mut cache, key, window)
                 } else {
                     layout_wrapped_text(&mut cache, key, &text, &runs, window)
@@ -694,6 +738,7 @@ impl Element for RichTextElement {
                 font_size,
                 line_height,
                 is_mixed,
+                trailing_widget,
             },
         )
     }
@@ -707,8 +752,8 @@ impl Element for RichTextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        // Only reshape if final layout width differs from the cached width (normally already
-        // identical from `request_measured_layout`, so zero reshaping occurs).
+        // Only reshape if final layout width is incompatible with the cached layout (shrink-to-fit
+        // bubbles and repeated redraws hit the cached layout with zero reshaping).
         let final_wrap = self.wrap_text.then_some(bounds.size.width);
         let final_key = LayoutKey {
             wrap_width: final_wrap,
@@ -717,17 +762,11 @@ impl Element for RichTextElement {
         };
         {
             let mut cache = self.cache.borrow_mut();
-            let width_differs = cache.key.is_none_or(|prev| {
-                prev.font_size != final_key.font_size
-                    || prev.line_height != final_key.line_height
-                    || match (prev.wrap_width, final_key.wrap_width) {
-                        (Some(a), Some(b)) => f32::from(a - b).abs() > 0.5,
-                        (None, None) => false,
-                        _ => true,
-                    }
-            });
-            if width_differs {
-                if layout_state.is_mixed {
+            let cache_ok = cache.matches_key(final_key, layout_state.is_mixed);
+            if !cache_ok {
+                if let Some(spec) = &layout_state.trailing_widget {
+                    layout_trailing_widget(&mut cache, final_key, spec, window);
+                } else if layout_state.is_mixed {
                     layout_mixed_flow(&mut cache, final_key, window);
                 } else {
                     layout_wrapped_text(&mut cache, final_key, &self.text, &self.runs, window);
@@ -1147,6 +1186,45 @@ impl Element for RichTextElement {
     }
 }
 
+const WRAP_EPSILON: Pixels = px(0.5); // px: sub-pixel wrap-width cache tolerance
+
+fn layout_key_matches(
+    cached_key: LayoutKey,
+    cached_size: Size<Pixels>,
+    had_wrap: bool,
+    req: LayoutKey,
+) -> bool {
+    if cached_key.font_size != req.font_size || cached_key.line_height != req.line_height {
+        return false;
+    }
+    match (cached_key.wrap_width, req.wrap_width) {
+        (None, None) => true,
+        (Some(a), Some(b)) if f32::from(a - b).abs() <= 0.5 => true,
+        (None, Some(req_w)) => cached_size.width <= req_w + WRAP_EPSILON,
+        (Some(_), None) => !had_wrap,
+        (Some(prev_w), Some(req_w)) => {
+            if !had_wrap {
+                req_w >= cached_size.width - WRAP_EPSILON
+            } else {
+                req_w >= cached_size.width - WRAP_EPSILON && req_w <= prev_w + WRAP_EPSILON
+            }
+        }
+    }
+}
+
+impl RichTextLayoutCache {
+    fn matches_key(&self, req: LayoutKey, is_mixed: bool) -> bool {
+        let Some(prev) = self.key else {
+            return false;
+        };
+        match (&self.mode, is_mixed) {
+            (CachedMode::Wrapped(w), false) => layout_key_matches(prev, w.size, w.had_wrap, req),
+            (CachedMode::Mixed(m), true) => layout_key_matches(prev, m.size, m.had_wrap, req),
+            _ => false,
+        }
+    }
+}
+
 fn layout_wrapped_text(
     cache: &mut RichTextLayoutCache,
     key: LayoutKey,
@@ -1154,21 +1232,33 @@ fn layout_wrapped_text(
     runs: &[TextRun],
     window: &mut Window,
 ) -> Size<Pixels> {
-    if cache.key == Some(key)
+    if cache.matches_key(key, false)
         && let CachedMode::Wrapped(wrapped) = &cache.mode
     {
         return wrapped.size;
     }
+    // Taffy probes `MaxContent` (`wrap_width: None`) before definite layout on every frame.
+    // Serve repeated unwrapped probes from `unwrapped_size` without evicting the wrapped layout.
+    if key.wrap_width.is_none()
+        && let Some((fs, lh, sz)) = cache.unwrapped_size
+        && fs == key.font_size
+        && lh == key.line_height
+        && matches!(cache.mode, CachedMode::Wrapped(_))
+    {
+        return sz;
+    }
 
-    cache.key = Some(key);
     if text.is_empty() {
         let empty_size = size(Pixels::ZERO, key.line_height);
+        cache.key = Some(key);
+        cache.unwrapped_size = Some((key.font_size, key.line_height, empty_size));
         cache.mode = CachedMode::Wrapped(WrappedTextLayout {
             lines: Vec::new(),
             byte_starts: Vec::new(),
             y_offsets: Vec::new(),
             line_height: key.line_height,
             size: empty_size,
+            had_wrap: false,
         });
         return empty_size;
     }
@@ -1185,7 +1275,11 @@ fn layout_wrapped_text(
     let mut byte_cursor = 0usize;
     let mut y = Pixels::ZERO;
     let mut max_w = Pixels::ZERO;
+    let mut had_wrap = false;
     for (ix, line) in shaped.iter().enumerate() {
+        if !line.wrap_boundaries.is_empty() {
+            had_wrap = true;
+        }
         byte_starts.push(byte_cursor);
         y_offsets.push(y);
         let line_size = line.size(key.line_height);
@@ -1197,12 +1291,166 @@ fn layout_wrapped_text(
         }
     }
     let total = size(max_w.ceil(), y.max(key.line_height).ceil());
+    if key.wrap_width.is_none() || !had_wrap {
+        cache.unwrapped_size = Some((key.font_size, key.line_height, total));
+    }
+    if key.wrap_width.is_none() && matches!(cache.mode, CachedMode::Wrapped(_)) {
+        return total;
+    }
+    cache.key = Some(key);
     cache.mode = CachedMode::Wrapped(WrappedTextLayout {
         lines: shaped,
         byte_starts,
         y_offsets,
         line_height: key.line_height,
         size: total,
+        had_wrap,
+    });
+    total
+}
+
+fn layout_trailing_widget(
+    cache: &mut RichTextLayoutCache,
+    key: LayoutKey,
+    spec: &TrailingWidgetSpec,
+    window: &mut Window,
+) -> Size<Pixels> {
+    if cache.matches_key(key, true)
+        && let CachedMode::Mixed(mixed) = &cache.mode
+    {
+        return mixed.size;
+    }
+    if key.wrap_width.is_none()
+        && let Some((fs, lh, sz)) = cache.unwrapped_size
+        && fs == key.font_size
+        && lh == key.line_height
+        && matches!(cache.mode, CachedMode::Mixed(_))
+    {
+        return sz;
+    }
+
+    let max_w = key.wrap_width.unwrap_or(Pixels::MAX);
+    let line_h = key.line_height;
+    let w_size = spec.widget_size;
+
+    let shaped: Vec<WrappedLine> = if spec.text.is_empty() {
+        Vec::new()
+    } else {
+        cache.shape_count += 1;
+        window
+            .text_system()
+            .shape_text(
+                spec.text.clone(),
+                key.font_size,
+                &spec.runs,
+                key.wrap_width,
+                None,
+            )
+            .map(|lines| lines.into_iter().collect())
+            .unwrap_or_default()
+    };
+
+    let mut rows: Vec<PlacedFlowRow> = Vec::with_capacity(shaped.len() + 1);
+    let mut byte_cursor = spec.byte_start;
+    let mut y = Pixels::ZERO;
+    let mut widest = Pixels::ZERO;
+    let mut had_wrap = false;
+
+    for (ix, line) in shaped.into_iter().enumerate() {
+        if !line.wrap_boundaries.is_empty() {
+            had_wrap = true;
+        }
+        let line_len = line.len();
+        let line_size = line.size(line_h);
+        widest = widest.max(line_size.width);
+        let row_h = line_size.height.max(line_h);
+        rows.push(PlacedFlowRow {
+            y,
+            height: row_h,
+            items: vec![PlacedFlowItem::WrappedText {
+                byte_start: byte_cursor,
+                byte_end: byte_cursor + line_len,
+                x: Pixels::ZERO,
+                y_offset: Pixels::ZERO,
+                line,
+            }],
+        });
+        y += row_h;
+        byte_cursor += line_len;
+        let rel_cursor = byte_cursor - spec.byte_start;
+        if ix + 1 < rows.capacity() && spec.text.as_bytes().get(rel_cursor) == Some(&b'\n') {
+            byte_cursor += 1;
+        }
+    }
+
+    // Place the trailing widget inline on the last visual sub-line if it fits, else wrap it onto
+    // a new row below.
+    let mut placed_inline = false;
+    if let Some(last_row) = rows.last_mut()
+        && let Some(PlacedFlowItem::WrappedText { line, .. }) = last_row.items.first()
+    {
+        let (last_sub_w, last_sub_y) = if let Some(b) = line.wrap_boundaries.last() {
+            let start_b = line.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index;
+            let w = line.unwrapped_layout.width - line.unwrapped_layout.x_for_index(start_b);
+            (
+                w.max(Pixels::ZERO),
+                line_h * line.wrap_boundaries.len() as f32,
+            )
+        } else {
+            (line.unwrapped_layout.width, Pixels::ZERO)
+        };
+        if last_sub_w + w_size.width <= max_w {
+            let widget_y = last_sub_y + ((line_h - w_size.height) / 2.).max(Pixels::ZERO);
+            let needed_h = last_sub_y + w_size.height.max(line_h);
+            if needed_h > last_row.height {
+                y += needed_h - last_row.height;
+                last_row.height = needed_h;
+            }
+            widest = widest.max(last_sub_w + w_size.width);
+            last_row.items.push(PlacedFlowItem::Widget {
+                byte_range: spec.widget_byte_range.clone(),
+                widget_ix: spec.widget_ix,
+                x: last_sub_w,
+                y_offset: widget_y,
+                size: w_size,
+            });
+            placed_inline = true;
+        } else {
+            had_wrap = true;
+        }
+    }
+
+    if !placed_inline {
+        let row_h = w_size.height.max(line_h);
+        let widget_y = ((row_h - w_size.height) / 2.).max(Pixels::ZERO);
+        widest = widest.max(w_size.width);
+        rows.push(PlacedFlowRow {
+            y,
+            height: row_h,
+            items: vec![PlacedFlowItem::Widget {
+                byte_range: spec.widget_byte_range.clone(),
+                widget_ix: spec.widget_ix,
+                x: Pixels::ZERO,
+                y_offset: widget_y,
+                size: w_size,
+            }],
+        });
+        y += row_h;
+    }
+
+    let total = size(widest.ceil(), y.max(line_h).ceil());
+    if key.wrap_width.is_none() || !had_wrap {
+        cache.unwrapped_size = Some((key.font_size, key.line_height, total));
+    }
+    if key.wrap_width.is_none() && matches!(cache.mode, CachedMode::Mixed(_)) {
+        return total;
+    }
+    cache.key = Some(key);
+    cache.mode = CachedMode::Mixed(MixedFlowLayout {
+        rows,
+        line_height: line_h,
+        size: total,
+        had_wrap,
     });
     total
 }
@@ -1291,7 +1539,7 @@ fn split_text_into_atoms(
             byte_start: base_byte + token_start,
             text: sub_text,
             runs: sub_runs,
-            shaped: Box::new(shaped),
+            shaped: Rc::new(shaped),
         });
     }
 }
@@ -1321,12 +1569,19 @@ fn layout_mixed_flow(
     key: LayoutKey,
     window: &mut Window,
 ) -> Size<Pixels> {
-    if cache.key == Some(key)
+    if cache.matches_key(key, true)
         && let CachedMode::Mixed(mixed) = &cache.mode
     {
         return mixed.size;
     }
-    cache.key = Some(key);
+    if key.wrap_width.is_none()
+        && let Some((fs, lh, sz)) = cache.unwrapped_size
+        && fs == key.font_size
+        && lh == key.line_height
+        && matches!(cache.mode, CachedMode::Mixed(_))
+    {
+        return sz;
+    }
 
     let max_w = key.wrap_width.unwrap_or(Pixels::MAX);
     let line_h = key.line_height;
@@ -1336,6 +1591,7 @@ fn layout_mixed_flow(
     let mut cur_y = Pixels::ZERO;
     let mut cur_h = line_h;
     let mut widest = Pixels::ZERO;
+    let mut had_wrap = false;
 
     let flush_row = |rows: &mut Vec<PlacedFlowRow>,
                      items: &mut Vec<PlacedFlowItem>,
@@ -1394,6 +1650,7 @@ fn layout_mixed_flow(
                 let w = shaped.width();
                 let is_space = text.chars().all(char::is_whitespace);
                 if cur_x > Pixels::ZERO && cur_x + w > max_w {
+                    had_wrap = true;
                     flush_row(
                         &mut rows,
                         &mut cur_items,
@@ -1407,6 +1664,7 @@ fn layout_mixed_flow(
                     }
                 }
                 if cur_x == Pixels::ZERO && w > max_w && key.wrap_width.is_some() {
+                    had_wrap = true;
                     // Single unbreakable word wider than the container: wrap it cleanly.
                     if let Ok(wrapped_lines) = window.text_system().shape_text(
                         text.clone(),
@@ -1443,7 +1701,7 @@ fn layout_mixed_flow(
                     x: cur_x,
                     y_offset: Pixels::ZERO,
                     width: w,
-                    line: shaped.clone(),
+                    line: Rc::clone(shaped),
                 });
                 cur_x += w;
             }
@@ -1453,6 +1711,7 @@ fn layout_mixed_flow(
                 size: w_size,
             } => {
                 if cur_x > Pixels::ZERO && cur_x + w_size.width > max_w {
+                    had_wrap = true;
                     flush_row(
                         &mut rows,
                         &mut cur_items,
@@ -1487,10 +1746,18 @@ fn layout_mixed_flow(
     }
 
     let total = size(widest.ceil(), cur_y.max(line_h).ceil());
+    if key.wrap_width.is_none() || !had_wrap {
+        cache.unwrapped_size = Some((key.font_size, key.line_height, total));
+    }
+    if key.wrap_width.is_none() && matches!(cache.mode, CachedMode::Mixed(_)) {
+        return total;
+    }
+    cache.key = Some(key);
     cache.mode = CachedMode::Mixed(MixedFlowLayout {
         rows,
         line_height: line_h,
         size: total,
+        had_wrap,
     });
     total
 }

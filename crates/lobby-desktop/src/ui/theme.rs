@@ -1101,7 +1101,13 @@ impl Theme {
             light_theme: config_rc,
             font_family: SharedString::new_static(".SystemUIFont"),
             font_size: px(BASE_REM), // px: theme base rem size
-            mono_font_family: SharedString::new_static("monospace"),
+            mono_font_family: SharedString::new_static(if cfg!(target_os = "windows") {
+                "Consolas"
+            } else if cfg!(target_os = "macos") {
+                "Menlo"
+            } else {
+                "monospace"
+            }),
             mono_font_size: px(13.), // px: theme monospace base size
             radius: px(8.),          // px: theme control radius
             radius_lg: px(8.),       // px: theme large radius
