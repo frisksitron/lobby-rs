@@ -19,8 +19,7 @@ use gpui::{
     A11ySubtreeBuilder, App, Bounds, Element, ElementId, FocusHandle, GlobalElementId,
     InspectorElementId, InteractiveElement, Interactivity, KeyUpEvent, Keystroke, LayoutId,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    PlatformInput, Point, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Window,
+    PlatformInput, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
 };
 
 #[cfg(not(any(feature = "automation", test)))]
@@ -198,10 +197,9 @@ fn is_visible(bounds: Bounds<Pixels>, window: &Window) -> bool {
     if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
         return false;
     }
-    let viewport = Bounds::new(Point::default(), window.viewport_size());
-    let clipped = bounds
-        .intersect(&window.content_mask().bounds)
-        .intersect(&viewport);
+    // `window.content_mask().bounds` already clips normal elements to the window viewport and
+    // widens to the display room for `Deferred::beyond_window()` popups.
+    let clipped = bounds.intersect(&window.content_mask().bounds);
     clipped.size.width > Pixels::ZERO && clipped.size.height > Pixels::ZERO
 }
 

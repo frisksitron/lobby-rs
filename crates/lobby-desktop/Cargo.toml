@@ -17,7 +17,12 @@ path = "src/main.rs"
 [features]
 # The opt-in automation channel for `cargo drive` and the scenario tests. Dev builds only: a
 # release build with it refuses to compile.
-automation = ["gpui/test-support", "lobby-client/test-support", "image/png"]
+automation = [
+    "gpui/test-support",
+    "gpui-fast-platform/test-support",
+    "lobby-client/test-support",
+    "image/png",
+]
 
 [dependencies]
 lobby-client.workspace = true
