@@ -9,6 +9,7 @@ use super::{
         PENDING_REQ_BY_EMAIL, PENDING_REQ_BY_USERNAME, USERS, USERS_BY_EMAIL, USERS_BY_USERNAME,
         UserRow,
     },
+    settings,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -291,6 +292,7 @@ pub fn insert(
         }
         by_name.insert(name_lower.as_str(), id.as_str())?;
     }
+    let default_avatar = settings::default_avatar(tx)?;
     let row = UserRow {
         id: id.clone(),
         username: username.clone(),
@@ -298,11 +300,35 @@ pub fn insert(
         created_at: now,
         updated_at: None,
         deactivated_at: None,
-        avatar_blob_id: None,
+        avatar_blob_id: default_avatar,
     };
     let mut users = USERS.open_write(tx)?;
     USERS.insert_in(&mut users, id.as_str(), &row)?;
     Ok(Profile::from(row))
+}
+
+/// Assigns `default` to every active User row that currently has no avatar.
+pub fn backfill_default_avatar(
+    tx: &WriteTransaction,
+    default: &BlobId,
+    now: UnixMs,
+) -> Result<usize, DbError> {
+    let mut users = USERS.open_write(tx)?;
+    let mut missing = Vec::new();
+    for entry in users.iter()? {
+        let (_, val) = entry?;
+        let mut row: UserRow = codec::decode(val.value())?;
+        if row.deactivated_at.is_none() && row.avatar_blob_id.is_none() {
+            row.avatar_blob_id = Some(default.clone());
+            row.updated_at = Some(now);
+            missing.push(row);
+        }
+    }
+    let count = missing.len();
+    for row in missing {
+        USERS.insert_in(&mut users, row.id.as_str(), &row)?;
+    }
+    Ok(count)
 }
 
 pub fn deactivate(tx: &WriteTransaction, user: &UserId, now: UnixMs) -> Result<bool, DbError> {

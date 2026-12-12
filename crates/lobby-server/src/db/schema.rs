@@ -69,6 +69,8 @@ pub const PUSH_SUBSCRIPTIONS: TypedTable<(&str, &str), PushSubscriptionRow> =
 pub struct LobbySettingsRow {
     pub instance_id: LobbyInstanceId,
     pub icon_blob_id: Option<BlobId>,
+    #[serde(default)]
+    pub default_avatar_blob_id: Option<BlobId>,
     pub owner_id: Option<UserId>,
     pub created_at: UnixMs,
     pub updated_at: UnixMs,

@@ -129,8 +129,8 @@ async fn an_upload_is_201_with_its_attachment_and_every_refusal_is_a_400() {
     assert_eq!(broken["mimeType"], "image/png");
     assert!(broken.get("preview").is_none());
 
-    // Only the accepted uploads left files behind: the image and its preview, then four more.
-    assert_eq!(blob_files(&env).await.len(), 6);
+    // Only the accepted uploads (6) plus the server-seeded default banner (1) left files behind.
+    assert_eq!(blob_files(&env).await.len(), 7);
     assert!(env.shutdown().await.is_clean());
 }
 
@@ -201,15 +201,16 @@ async fn an_oversized_upload_is_a_413_by_content_length_and_when_streamed() {
     )
     .await;
     assert_eq!(res.status, 413, "{}", String::from_utf8_lossy(&res.body));
-    assert!(
-        blob_files(&env).await.is_empty(),
-        "a refused upload leaves no file"
+    assert_eq!(
+        blob_files(&env).await.len(),
+        1,
+        "a refused upload leaves no file beyond the seeded default banner"
     );
 
     let exact = vec![b'a'; MAX_UPLOAD];
     let ok = upload(&env, &token, "exact.txt", &exact).await;
     assert_eq!(ok["size"], MAX_UPLOAD);
-    assert_eq!(blob_files(&env).await.len(), 1);
+    assert_eq!(blob_files(&env).await.len(), 2);
     assert!(env.shutdown().await.is_clean());
 }
 
@@ -511,8 +512,8 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
     next_chat_event(&mut b, "created").await;
     assert_eq!(
         blob_files(&env).await.len(),
-        2,
-        "the picture and its preview"
+        3,
+        "the picture, its preview, and the seeded default banner"
     );
 
     let edit = |rid: &str, content: &str| {
@@ -591,7 +592,11 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
             .status,
         404
     );
-    assert!(blob_files(&env).await.is_empty(), "its files went with it");
+    assert_eq!(
+        blob_files(&env).await.len(),
+        1,
+        "its files went with it, leaving only the seeded default banner"
+    );
     send_text(&mut a, &delete("a3")).await;
     assert_eq!(next_of(&mut a, "ERROR").await["code"], "NOT_FOUND");
     assert!(env.shutdown().await.is_clean());

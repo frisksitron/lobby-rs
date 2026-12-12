@@ -58,3 +58,22 @@ pub fn set_icon(tx: &WriteTransaction, icon: Option<&BlobId>, now: UnixMs) -> Re
     LOBBY_SETTINGS.insert_in(&mut table, SETTINGS_KEY, &row)?;
     Ok(())
 }
+
+pub fn default_avatar(tx: &impl ReadTx) -> Result<Option<BlobId>, DbError> {
+    Ok(read_row(tx)?.default_avatar_blob_id)
+}
+
+pub fn set_default_avatar(
+    tx: &WriteTransaction,
+    blob: &BlobId,
+    now: UnixMs,
+) -> Result<(), DbError> {
+    let mut table = LOBBY_SETTINGS.open_write(tx)?;
+    let mut row = LOBBY_SETTINGS
+        .get_in(&table, SETTINGS_KEY)?
+        .ok_or_else(|| DbError::Corrupt("missing lobby_settings row".into()))?;
+    row.default_avatar_blob_id = Some(blob.clone());
+    row.updated_at = now;
+    LOBBY_SETTINGS.insert_in(&mut table, SETTINGS_KEY, &row)?;
+    Ok(())
+}

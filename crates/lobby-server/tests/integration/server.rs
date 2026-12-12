@@ -28,11 +28,19 @@ async fn health_and_hello() {
             .is_some_and(|id| id.parse::<lobby_protocol::LobbyInstanceId>().is_ok()),
         "{instance_id}"
     );
+    let default_avatar = info["defaultAvatar"].take();
+    assert!(
+        default_avatar
+            .as_str()
+            .is_some_and(|id| id.parse::<lobby_protocol::BlobId>().is_ok()),
+        "{default_avatar}"
+    );
     assert_eq!(
         info,
         json!({
             "instanceId": null,
             "name": "Test Lobby",
+            "defaultAvatar": null,
             "uploadMaxBytes": 10_485_760,
             "magicCodeSends": 1000,
             "joinRequestsEnabled": true,

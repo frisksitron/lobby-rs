@@ -300,6 +300,7 @@ fn init_fresh(db: &Database) -> Result<(), DbError> {
             &LobbySettingsRow {
                 instance_id: LobbyInstanceId::random(),
                 icon_blob_id: None,
+                default_avatar_blob_id: None,
                 owner_id: None,
                 created_at: now,
                 updated_at: now,

@@ -36,6 +36,7 @@ fn lobby_info() -> LobbyInfo {
         instance_id: "lby_aaaaaaaaaaaaaaaaaaaaaaaa".parse().unwrap(),
         name: "Test".into(),
         icon: None,
+        default_avatar: None,
         upload_max_bytes: 1024,
         magic_code_sends: 3,
         join_requests_enabled: true,

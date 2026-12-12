@@ -26,6 +26,7 @@ fn info(name: &str, instance: &str) -> LobbyInfo {
         instance_id: instance.parse().unwrap(),
         name: name.into(),
         icon: Some("blb_0123456789abcdef01234567".parse().unwrap()),
+        default_avatar: None,
         upload_max_bytes: 10 * 1024 * 1024,
         magic_code_sends: 3,
         join_requests_enabled: true,

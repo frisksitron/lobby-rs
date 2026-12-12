@@ -102,19 +102,28 @@ impl Domain {
                 return Err(WriteError::Removed);
             };
             let mut user = profile.user();
-            if new.is_none() && profile.avatar.is_none() {
+            let default_avatar = settings::default_avatar(&tx)?;
+            let id = new
+                .as_ref()
+                .map(|n| n.blob.id.clone())
+                .or_else(|| default_avatar.clone());
+            if id == profile.avatar {
                 return Ok(user);
             }
             if let Some(new) = &new {
                 insert_row(&tx, new, &me, now)?;
             }
-            let id = new.as_ref().map(|n| n.blob.id.clone());
             users::set_avatar(&tx, &me, id.as_ref(), now)?;
-            let old = delete_row(&tx, profile.avatar.as_ref())?;
+            let old = if profile.avatar != default_avatar {
+                delete_row(&tx, profile.avatar.as_ref())?
+            } else {
+                None
+            };
             tx.commit().map_err(DbError::from)?;
+            let custom = new.is_some();
             settle(&w.blobs, new, old);
             w.lobby.avatar_changed(&me, id.clone());
-            info!(user = %me, set = id.is_some(), "avatar changed");
+            info!(user = %me, custom, "avatar changed");
             user.avatar = id;
             Ok(user)
         })

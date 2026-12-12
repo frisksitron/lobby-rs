@@ -14,6 +14,9 @@ pub struct LobbyInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<BlobId>,
+    /// Shared default banner seeded by the server for Members without a custom banner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_avatar: Option<BlobId>,
     pub upload_max_bytes: u64,
     /// Magic Codes mailed per email and client in `limits::MAGIC_CODE_SEND_WINDOW`.
     pub magic_code_sends: u32,
