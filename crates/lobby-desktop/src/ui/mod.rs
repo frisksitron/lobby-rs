@@ -6,7 +6,6 @@
 mod button;
 mod chrome_drag;
 pub(crate) mod contrast;
-mod empty;
 mod field;
 mod focus;
 mod icon;
@@ -26,7 +25,6 @@ use gpui_kit::App;
 
 pub use button::{Button, ClickHandler, PRESSABLE, PressLink, Variant};
 pub(crate) use chrome_drag::ChromeDrag;
-pub use empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle};
 pub use field::Field;
 pub use focus::ring as focus_ring;
 pub use icon::Icon;

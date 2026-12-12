@@ -4,7 +4,7 @@
 use gpui_kit::{
     AnyElement, App, Corners, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, TestSupportExt as _, WeakEntity, assets::IconName, div,
-    prelude::FluentBuilder as _, relative,
+    prelude::FluentBuilder as _, relative, rems,
 };
 
 use super::LobbyView;
@@ -14,10 +14,7 @@ use crate::components::{
 };
 use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{
-    self, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, Icon,
-    Skeleton,
-};
+use crate::ui::{self, Icon, Skeleton};
 
 const EMPTY_TEXT_MAX: f32 = 420.;
 
@@ -45,7 +42,7 @@ pub(crate) fn feed_placeholder(
         lobby_client::History::Loading | lobby_client::History::NotLoaded
     );
     if let Some((color, notice)) = unreached.filter(|_| loading) {
-        return unreached_lobby(lobby, color, &notice, view);
+        return unreached_lobby(lobby, color, &notice, view, cx);
     }
     if loading {
         return loading_rows(cx);
@@ -63,6 +60,7 @@ pub(crate) fn feed_placeholder(
         lobby_client::copy::NO_MESSAGES_YET.to_owned(),
         lobby_client::copy::say_hello(lobby),
         None,
+        cx,
     )
 }
 
@@ -73,6 +71,7 @@ pub(super) fn unreached_lobby(
     color: Hsla,
     notice: &ConnectionNotice,
     view: WeakEntity<LobbyView>,
+    cx: &App,
 ) -> AnyElement {
     let button = |action: ConnectionAction, primary: bool, enabled: bool| {
         let view = view.clone();
@@ -105,7 +104,8 @@ pub(super) fn unreached_lobby(
         Avatar::lobby(lobby.to_owned(), color).size(AvatarSize::Hero),
         notice.title.to_string(),
         notice.detail.to_string(),
-        Some(EmptyContent::new().child(buttons)),
+        Some(empty_content().child(buttons)),
+        cx,
     )
 }
 
@@ -171,7 +171,7 @@ fn invite_people(
         format!("Invite people to {lobby}"),
         "Send them this address. Their requests to join show up under the bell.".to_owned(),
         Some(
-            EmptyContent::new().max_w(u(420.)).child(
+            empty_content().max_w(u(420.)).child(
                 div()
                     .w_full()
                     .flex()
@@ -211,6 +211,7 @@ fn invite_people(
                     ),
             ),
         ),
+        cx,
     )
 }
 
@@ -251,46 +252,92 @@ fn hello_note(lobby: &str, muted: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+fn empty_content() -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .max_w(rems(24.))
+        .gap_2p5()
+        .text_sm()
+}
+
 fn empty_state(
     id: &'static str,
     media: impl IntoElement,
     title: String,
     description: String,
-    content: Option<EmptyContent>,
+    content: Option<gpui_kit::Div>,
+    cx: &App,
 ) -> AnyElement {
-    let empty = Empty::new().gap_4().p_0().px_6().header(
-        EmptyHeader::new()
-            .max_w(u(EMPTY_TEXT_MAX))
-            .media(EmptyMedia::new().mb_1().child(media))
-            .title(
-                EmptyTitle::new()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .line_clamp(2)
-                    .text_base()
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(feed_chip().max_w_full().child(title)),
-            )
-            .description(
-                EmptyDescription::new()
-                    .flex()
-                    .justify_center()
-                    .text_size(u(BODY_TEXT_SIZE))
-                    .line_height(u(BODY_LINE_HEIGHT))
-                    .child(feed_chip().max_w_full().child(description)),
-            ),
-    );
+    let theme = cx.theme();
+    let header = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .max_w(u(EMPTY_TEXT_MAX))
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .mb_1()
+                .child(media),
+        )
+        .child(
+            div()
+                .max_w_full()
+                .min_w_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .line_clamp(2)
+                .whitespace_normal()
+                .text_base()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(feed_chip().max_w_full().child(title)),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .justify_center()
+                .whitespace_normal()
+                .text_color(theme.muted_foreground)
+                .text_size(u(BODY_TEXT_SIZE))
+                .line_height(u(BODY_LINE_HEIGHT))
+                .child(feed_chip().max_w_full().child(description)),
+        );
+    let body = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .flex_1()
+        .justify_center()
+        .gap_4()
+        .px_6()
+        .rounded(u(crate::scale::CONTROL_RADIUS))
+        .text_center()
+        .text_color(theme.foreground)
+        .child(header)
+        .children(content);
     div()
         .id(id)
         .debug_selector(move || id.into())
         .size_full()
         .flex()
         .flex_col()
-        .child(match content {
-            Some(content) => empty.content(content),
-            None => empty,
-        })
+        .child(body)
         .test_support()
         .into_any_element()
 }

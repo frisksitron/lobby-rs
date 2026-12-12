@@ -13,7 +13,7 @@ use super::LobbyView;
 use crate::components::{VoiceStatsDialog, stats_dialog_width};
 use crate::kit::{WindowExt as _, dialog};
 use crate::scale::{design_viewport, device};
-use crate::voice_shared::VoiceShared;
+use crate::settings::VoiceShared;
 
 /// Which devices Voice uses: the ones Settings chose on this computer, or `LOBBY_FAKE_MEDIA=1`'s
 /// tone, no speakers and a fixed list of pretend devices.
@@ -130,7 +130,7 @@ impl LobbyView {
         let lobby = cx.weak_entity();
         let body = cx.new(|cx| VoiceStatsDialog::new(self.session.clone(), cx));
         let view = body.clone();
-        dialog::open(window, cx, move |dialog, window, _| {
+        let dialog_id = dialog::open(window, cx, move |dialog, window, _| {
             let lobby = lobby.clone();
             dialog
                 .close_button(false)
@@ -150,13 +150,13 @@ impl LobbyView {
                     });
                 })
         });
-        self.voice_stats = Some(view);
+        self.voice_stats = Some((view, dialog_id));
         cx.notify();
     }
 
     pub(super) fn close_voice_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.voice_stats.take().is_some() {
-            window.close_dialog(cx);
+        if let Some((_, id)) = self.voice_stats.take() {
+            window.close_dialog_by_id(id, cx);
             cx.notify();
         }
     }

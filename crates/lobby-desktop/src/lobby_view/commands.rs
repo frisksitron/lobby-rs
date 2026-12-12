@@ -41,7 +41,7 @@ impl LobbyView {
                 if !self.session.read(cx).state().is_some_and(|state| {
                     matches!(crate::components::voice_bar_model(state),
                         crate::components::VoiceBarModel::InVoice(voice)
-                            if crate::components::voice_bar::share_start_enabled(&voice.share, voice.reconnecting))
+                            if crate::components::voice::share_start_enabled(&voice.share, voice.reconnecting))
                 }) {
                     return Err(Refused::State("Screen Share is not available now."));
                 }

@@ -6,9 +6,10 @@ use lobby_client::{Chip, ChipAt, Phase, Variant, picture};
 use serde_json::{Map, Value, json};
 
 use crate::{
+    auth::Feedback,
     components::{
-        FeedRow, Feedback, ShareControl, Tile, VoiceBarModel, Whose, card_id, notification_rows,
-        picture_box, stats_lines, voice_bar_model,
+        FeedRow, ShareControl, Tile, VoiceBarModel, Whose, card_id, notification_rows, picture_box,
+        stats_lines, voice_bar_model,
     },
     files::FilePrompt,
     lobby_view::{LobbyView, MembersAt},
@@ -166,7 +167,7 @@ fn model(shell: &Shell, window: &Window, cx: &App) -> Value {
         },
         "lobbies": lobbies,
         "add_lobby_open": shell.add_lobby.is_some(),
-        "add_lobby_url": shell.add_lobby.as_ref().map(|v| v.read(cx).url.read(cx).value().to_string()),
+        "add_lobby_url": shell.add_lobby.as_ref().map(|(v, _)| v.read(cx).url.read(cx).value().to_string()),
         "settings": settings(shell, cx),
         "switch_asks": shell.pending_switch.is_some(),
         "errand": shell.errand_on().map(ToString::to_string),
@@ -265,7 +266,7 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
     let voice = match voice_bar_model(state) {
         VoiceBarModel::Idle { can_join } => json!({"controls": "join", "can_join": can_join}),
         VoiceBarModel::Connecting => json!({"controls": "connecting"}),
-        VoiceBarModel::InVoice(crate::components::voice_bar::VoiceCall {
+        VoiceBarModel::InVoice(crate::components::voice::VoiceCall {
             muted,
             deafened,
             members,
@@ -536,7 +537,7 @@ fn chat(v: &LobbyView, state: &lobby_client::LobbyState, cx: &App) -> Value {
 }
 
 fn attachment_dialog(v: &LobbyView, cx: &App) -> Value {
-    let Some(dialog) = &v.attachment_dialog else {
+    let Some((dialog, _)) = &v.attachment_dialog else {
         return json!({"open": false});
     };
     let d = dialog.read(cx);

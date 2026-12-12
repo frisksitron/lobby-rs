@@ -44,7 +44,7 @@ enum Stage {
     /// Until the Lobby's READY, then `Job`.
     Connecting(Job),
     /// The Leave dialog asks.
-    Asking,
+    Asking(Option<dialog::DialogId>),
     /// The Session took the Intent numbered `n`; done once nothing of `op` runs.
     Running { n: u64, op: AccountOp },
 }
@@ -195,7 +195,9 @@ impl Shell {
             return;
         }
         match self.open_session(&origin) {
-            Some(session) => self.open_leave_dialog(origin, session, window, cx),
+            Some(session) => {
+                self.open_leave_dialog(origin, session, window, cx);
+            }
             None => self.start_errand(origin, Job::AskToLeave, window, cx),
         }
     }
@@ -253,7 +255,8 @@ impl Shell {
         };
         match &errand.stage {
             Stage::Connecting(_) if state.phase == Phase::Connected && state.lobby.is_some() => {
-                let Stage::Connecting(job) = std::mem::replace(&mut errand.stage, Stage::Asking)
+                let Stage::Connecting(job) =
+                    std::mem::replace(&mut errand.stage, Stage::Asking(None))
                 else {
                     return;
                 };
@@ -264,7 +267,12 @@ impl Shell {
                     }
                     Job::AskToLeave => {
                         let (origin, session) = (errand.origin.clone(), errand.session.clone());
-                        self.open_leave_dialog(origin, session, window, cx);
+                        let dialog_id = self.open_leave_dialog(origin, session, window, cx);
+                        if let Some(errand) = self.errand.as_mut()
+                            && matches!(errand.stage, Stage::Asking(_))
+                        {
+                            errand.stage = Stage::Asking(dialog_id);
+                        }
                     }
                 }
             }
@@ -322,8 +330,8 @@ impl Shell {
             return;
         };
         let issue = Issue::new(errand.kind(), message).in_lobby(&errand.origin);
-        if matches!(errand.stage, Stage::Asking) {
-            window.close_dialog(cx);
+        if let Stage::Asking(Some(dialog_id)) = errand.stage {
+            window.close_dialog_by_id(dialog_id, cx);
         }
         self.end_errand(cx);
         self.raise_issue(issue, window, cx);
@@ -387,10 +395,8 @@ impl Shell {
         session: Entity<SessionEntity>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(state) = session.read(cx).state() else {
-            return;
-        };
+    ) -> Option<dialog::DialogId> {
+        let state = session.read(cx).state()?;
         let live = state.lobby.as_ref().map(|l| l.name.as_str());
         let title = copy::leave_title(&self.lobbies.read(cx).display_name(&origin, live));
         let owner = state.is_owner();
@@ -406,7 +412,7 @@ impl Shell {
             }
         };
         let Some(heirs) = heirs else {
-            dialog::open_alert(window, cx, move |alert, _, _| {
+            let dialog_id = dialog::open_alert(window, cx, move |alert, _, _| {
                 let (ok, origin, closed) = (ok.clone(), origin.clone(), closed.clone());
                 let alert = alert
                     .title(title.clone())
@@ -423,10 +429,10 @@ impl Shell {
                     },
                 )
             });
-            return;
+            return Some(dialog_id);
         };
         let initial = heirs.clone();
-        dialog::open(window, cx, move |dialog, window, cx| {
+        let dialog_id = dialog::open(window, cx, move |dialog, window, cx| {
             let (ok, origin, closed) = (ok.clone(), origin.clone(), closed.clone());
             let hand_over = move |heir, cx: &mut gpui_kit::App| {
                 let intent = Intent::HandOverAndLeave(heir);
@@ -459,6 +465,7 @@ impl Shell {
                 .on_close(move |_, _, cx| closed(cx))
         });
         initial.update(cx, |v, cx| v.focus_first(window, cx));
+        Some(dialog_id)
     }
 
     /// The Leave goes to the open Lobby's Session, or to the errand that asked.
@@ -470,7 +477,7 @@ impl Shell {
         }
         if let Some(errand) = self.errand.as_mut()
             && errand.origin == *origin
-            && matches!(errand.stage, Stage::Asking)
+            && matches!(errand.stage, Stage::Asking(_))
         {
             let n = errand.session.update(cx, |s, cx| s.dispatch(intent, cx));
             errand.stage = Stage::Running {
@@ -485,7 +492,7 @@ impl Shell {
         if self
             .errand
             .as_ref()
-            .is_some_and(|e| e.origin == *origin && matches!(e.stage, Stage::Asking))
+            .is_some_and(|e| e.origin == *origin && matches!(e.stage, Stage::Asking(_)))
         {
             self.end_errand(cx);
         }

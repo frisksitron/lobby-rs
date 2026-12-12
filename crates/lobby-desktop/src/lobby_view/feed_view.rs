@@ -20,12 +20,12 @@ use crate::{
 pub struct FeedView {
     pub feed: Feed,
     session: Entity<SessionEntity>,
-    images: Entity<MediaImages>,
-    emotes: Entity<EmoteImages>,
-    lobby: WeakEntity<LobbyView>,
     /// The content column, set by the Lobby view as it lays the main column out. A new width is
     /// a new size for this view too, so it renders again with it.
     pub column: ContentColumn,
+    /// Stable callbacks and image loaders built once so `render` allocates no closures per frame.
+    on_load: FeedAction,
+    cards: Cards,
     last_older: Option<lobby_client::Older>,
     _subscriptions: [Subscription; 3],
     _midnight: Task<()>,
@@ -63,13 +63,42 @@ impl FeedView {
                 }
             }
         });
+        let on_load: FeedAction = {
+            let lobby = lobby.clone();
+            Rc::new(move |window, cx| {
+                let _ = lobby.update(cx, |v, cx| {
+                    v.command(crate::commands::Id::FeedOlder, window, cx)
+                });
+            })
+        };
+        let cards = {
+            let opening = lobby.clone();
+            let changing = lobby.clone();
+            let mentioning = lobby;
+            Cards {
+                images: previews(images.clone()),
+                avatars: pictures(images),
+                emotes: Some(emote_pictures(emotes)),
+                max_w: 0.,
+                on_open: Rc::new(move |a: &Attachment, action, window, cx| {
+                    let a = a.clone();
+                    let _ = opening.update(cx, |v, cx| v.attachment_action(a, action, window, cx));
+                }),
+                on_change: Rc::new(move |id, change, window, cx| {
+                    let _ = changing.update(cx, |v, cx| v.change_message(id, change, window, cx));
+                }),
+                on_mention: Some(Arc::new(move |name, at, window, cx| {
+                    let _ =
+                        mentioning.update(cx, |v, cx| v.open_mention_card(name, at, window, cx));
+                })),
+            }
+        };
         let mut this = Self {
             feed: Feed::new(seen_before, cx),
             session,
-            images,
-            emotes,
-            lobby,
             column: ContentColumn::default(),
+            on_load,
+            cards,
             last_older: None,
             _subscriptions: subscriptions,
             _midnight: midnight,
@@ -117,34 +146,17 @@ impl Render for FeedView {
         let Some(older) = self.session.read(cx).state().map(effective_older) else {
             return gpui_kit::Empty.into_any_element();
         };
-        let lobby = self.lobby.clone();
-        let on_load: FeedAction = Rc::new(move |window, cx| {
-            let _ = lobby.update(cx, |v, cx| {
-                v.command(crate::commands::Id::FeedOlder, window, cx)
-            });
-        });
-        let on_link: fn(&str, &mut gpui_kit::App) = crate::links::open_external;
-        let lobby = self.lobby.clone();
-        let changing = self.lobby.clone();
-        let mentioning = self.lobby.clone();
-        let cards = Cards {
-            images: previews(self.images.clone()),
-            avatars: pictures(self.images.clone()),
-            emotes: Some(emote_pictures(self.emotes.clone())),
-            max_w: self.column.card_max_w(),
-            on_open: Rc::new(move |a: &Attachment, action, window, cx| {
-                let a = a.clone();
-                let _ = lobby.update(cx, |v, cx| v.attachment_action(a, action, window, cx));
-            }),
-            on_change: Rc::new(move |id, change, window, cx| {
-                let _ = changing.update(cx, |v, cx| v.change_message(id, change, window, cx));
-            }),
-            on_mention: Some(Arc::new(move |name, at, window, cx| {
-                let _ = mentioning.update(cx, |v, cx| v.open_mention_card(name, at, window, cx));
-            })),
-        };
-        self.feed
-            .render(older, on_load, on_link, cards, self.column, window, cx)
+        let mut cards = self.cards.clone();
+        cards.max_w = self.column.card_max_w();
+        self.feed.render(
+            older,
+            self.on_load.clone(),
+            crate::links::open_external,
+            cards,
+            self.column,
+            window,
+            cx,
+        )
     }
 }
 

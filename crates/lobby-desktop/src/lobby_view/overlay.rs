@@ -12,8 +12,10 @@ use super::{
 use crate::{
     components::{
         Whose,
-        ink::InkLayer,
-        ink_overlay::{InkOverlay, InkSpot, OverlayPane, PaneAt},
+        share::{
+            ink::InkLayer,
+            ink_overlay::{InkOverlay, InkSpot, OverlayPane, PaneAt},
+        },
     },
     host::OverlayTarget,
 };
@@ -165,6 +167,7 @@ impl LobbyView {
                 OverlayState::Failed
             }
         };
+        self.paint_overlay(cx);
         cx.notify();
     }
 

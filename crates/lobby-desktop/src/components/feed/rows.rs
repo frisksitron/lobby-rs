@@ -21,7 +21,7 @@ use lobby_protocol::{
     Username, parse_seventv_reaction,
 };
 
-use super::super::emote_images::{SnippetPart, snippet_parts};
+use crate::components::emotes::{SnippetPart, snippet_parts};
 
 pub const GROUP_WITHIN_MS: i64 = 5 * 60 * 1000;
 /// A group ends once a Message comes this long after its first, however steady the trickle: one
@@ -158,7 +158,7 @@ impl Converted {
         let emote_only = text.is_emote_only();
         let mut markdown = text.markdown.clone();
         if inline_meta {
-            markdown.push_str(super::super::meta_room::MARKER);
+            markdown.push_str(super::meta_room::MARKER);
         }
         let (day, time, full_time) = local_stamp(at);
         Self {

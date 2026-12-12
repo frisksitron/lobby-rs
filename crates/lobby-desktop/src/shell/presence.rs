@@ -10,7 +10,7 @@ use tracing::info;
 
 use super::{IdleSource, QuitState, Route, Shell};
 use crate::host::{self, HostEvent, HotkeyAction, HotkeyEvent, single_instance};
-use crate::voice_shared::VoiceShared;
+use crate::settings::VoiceShared;
 use crate::window_bounds;
 
 /// No keyboard or mouse input this long means idle presence.
@@ -238,7 +238,7 @@ impl Shell {
         if self.session().is_some_and(|s| s.read(cx).idle()) {
             self.apply_idle(Duration::ZERO, cx);
         } else {
-            crate::components::emote_images::set_os_idle(false, cx);
+            crate::components::emotes::set_os_idle(false, cx);
         }
     }
 
@@ -250,7 +250,7 @@ impl Shell {
 
     pub fn apply_idle(&mut self, idle_for: Duration, cx: &mut Context<Self>) {
         let idle = idle_for >= IDLE_AFTER;
-        crate::components::emote_images::set_os_idle(idle, cx);
+        crate::components::emotes::set_os_idle(idle, cx);
         if let Some(session) = self.session().cloned() {
             session.update(cx, |s, cx| s.dispatch(Intent::SetIdle(idle), cx));
         }

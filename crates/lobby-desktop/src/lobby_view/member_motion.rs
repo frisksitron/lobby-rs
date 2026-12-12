@@ -11,7 +11,7 @@ use lobby_protocol::UserId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::member_list::MemberGroups;
-use crate::components::member_row::{
+use crate::components::members::{
     COMPACT_ROW_HEIGHT, MEMBER_ROW_GAP, MEMBER_ROW_STRIDE, VOICE_TRANSITION,
 };
 use crate::ui::motion::ease_out;
@@ -316,16 +316,6 @@ impl MemberMotion {
         }
     }
 
-    pub fn is_row_animating(&self, id: &UserId, now: Instant) -> bool {
-        let Some(track) = self.rows.get(id) else {
-            return false;
-        };
-        track.y.is_active(now)
-            || track.voice_t.is_active(now)
-            || track.arrive.is_active(now)
-            || track.portal.is_some_and(|p| p.sample(now).is_some())
-    }
-
     pub fn is_animating(&self, now: Instant) -> bool {
         self.box_h.is_active(now)
             || self.box_outset.is_active(now)
@@ -341,7 +331,7 @@ impl MemberMotion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{MemberRowModel, member_row::VOICE_BOX_OUTSET};
+    use crate::components::{MemberRowModel, members::row::VOICE_BOX_OUTSET};
     use lobby_protocol::{Presence, VoiceState};
 
     fn uid(name: &str) -> UserId {

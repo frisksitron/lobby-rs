@@ -53,14 +53,14 @@ pub use voice::VoiceDevices;
 use crate::kit::{ActiveTheme as _, Theme, WindowExt as _, dialog};
 use crate::scale::{design_viewport, device, u, window_scale};
 use crate::{
-    components::attachment_dialog::dialog_width,
+    auth::busy_screen,
+    components::attachments::dialog_width,
     components::{
         ActionContext, AppTitleBar, AttachmentDialog, Callback, CardAction, ConnectionNotice,
-        ContentColumn, EmoteImages, EmotePickAction, EmotePickerEvent, EmotePickerView,
+        ContentColumn, EmoteImages, EmotePick, EmotePickAction, EmotePickerEvent, EmotePickerView,
         LobbySwitcher, MediaImages, MessageChange, PICKER_PAD, PICKER_RADIUS, PICKER_WIDTH,
         SwitcherCurrent, SwitcherPick, TITLE_BAR_HEIGHT, TypingLine, VoiceBarActions,
-        VoiceBarModel, VoiceStatsDialog, busy_screen, connection_notice, open_emote_manager,
-        voice_bar_model,
+        VoiceBarModel, VoiceStatsDialog, connection_notice, open_emote_manager, voice_bar_model,
     },
     issues::IssueCenter,
     lobbies::Lobbies,
@@ -128,7 +128,7 @@ fn saved_or_live_name(
 
 type CachedInkAuthors = (
     Weak<BTreeMap<UserId, Member>>,
-    crate::components::ink::InkAuthors,
+    crate::components::share::ink::InkAuthors,
 );
 
 #[derive(Clone, Copy)]
@@ -164,8 +164,8 @@ pub struct LobbyView {
     seventv: SevenTvClient,
     /// The saved Lobbies' icons, for the title bar's switcher.
     icons: Entity<LobbyIcons>,
-    pub attachment_dialog: Option<Entity<AttachmentDialog>>,
-    pub voice_stats: Option<Entity<VoiceStatsDialog>>,
+    pub attachment_dialog: Option<(Entity<AttachmentDialog>, dialog::DialogId)>,
+    pub voice_stats: Option<(Entity<VoiceStatsDialog>, dialog::DialogId)>,
     pub viewing: Viewing,
     /// Playback volume slider for watched Screen Share audio (0..=200 %).
     pub(super) share_volume: Entity<gpui_kit::base::slider::SliderState>,
@@ -475,6 +475,7 @@ impl LobbyView {
             // A move onto or off the shared monitor changes where ink is painted.
             cx.observe_window_bounds(window, |this, _, cx| {
                 if this.overlay.is_some() {
+                    this.paint_overlay(cx);
                     cx.notify();
                 }
             }),
@@ -595,6 +596,7 @@ impl LobbyView {
         }
         self.arm_waits(waits, cx);
         self.advance_pending_jump(cx);
+        self.paint_overlay(cx);
         cx.notify();
     }
 
@@ -718,7 +720,7 @@ impl LobbyView {
         let title: SharedString = attachment.name.clone().into();
         let view = cx.new(|cx| AttachmentDialog::new(attachment, images, lobby.clone(), cx));
         let body = view.clone();
-        dialog::open(window, cx, move |dialog, window, cx| {
+        let dialog_id = dialog::open(window, cx, move |dialog, window, cx| {
             let lobby = lobby.clone();
             dialog
                 .title(title.clone())
@@ -735,7 +737,7 @@ impl LobbyView {
                     });
                 })
         });
-        self.attachment_dialog = Some(view.clone());
+        self.attachment_dialog = Some((view.clone(), dialog_id));
         cx.notify();
         view
     }
@@ -900,8 +902,11 @@ impl LobbyView {
         };
         let composer = self.composer.clone();
         self.show_emote_picker(
-            EmotePickAction::Insert(Rc::new(move |emote, window, cx| {
-                composer.update(cx, |c, cx| c.insert_emote(&emote, window, cx));
+            EmotePickAction::Insert(Rc::new(move |pick, window, cx| {
+                composer.update(cx, |c, cx| match pick {
+                    EmotePick::Emoji(emoji) => c.insert_emoji(emoji, window, cx),
+                    EmotePick::SevenTv(emote) => c.insert_emote(&emote, window, cx),
+                });
             })),
             anchor,
             true,
@@ -1097,8 +1102,8 @@ impl LobbyView {
     }
 
     pub fn close_attachment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.attachment_dialog.take().is_some() {
-            window.close_dialog(cx);
+        if let Some((_, id)) = self.attachment_dialog.take() {
+            window.close_dialog_by_id(id, cx);
             cx.notify();
         }
     }
@@ -1245,7 +1250,6 @@ impl LobbyView {
     fn feed_area(
         &self,
         feed: AnyElement,
-        emote_layer: Option<AnyElement>,
         jump_pill: Option<AnyElement>,
         typing: Option<SharedString>,
         column: ContentColumn,
@@ -1261,7 +1265,6 @@ impl LobbyView {
                     .overflow_hidden()
                     .child(div().size_full().child(feed)),
             )
-            .children(emote_layer)
             .children(jump_pill)
             // Who is typing floats over the foot, of the rows or of an empty feed, so nothing
             // moves. Here, outside the cached feed, its dots render this view and not the rows.
@@ -1289,7 +1292,6 @@ impl LobbyView {
 
 impl Render for LobbyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.paint_overlay(cx);
         let (width, height) = design_viewport(window);
         let scale = window_scale(window);
         let placed = self.placed(window, cx);
@@ -1314,7 +1316,7 @@ impl Render for LobbyView {
         let sheet_open = placed.members == MembersAt::Sheet
             && !self.viewing.is_fullscreen()
             && self.members.read(cx).is_open();
-        use crate::components::voice_bar::{Waits, voice_face};
+        use crate::components::voice::{Waits, voice_face};
         let ready = state
             .me
             .as_ref()
@@ -1347,6 +1349,7 @@ impl Render for LobbyView {
                             color,
                             &notice,
                             cx.weak_entity(),
+                            cx,
                         )
                     } else {
                         feed_placeholder::loading_rows(cx)

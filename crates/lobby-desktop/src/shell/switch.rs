@@ -6,9 +6,8 @@ use lobby_protocol::LobbyInfo;
 use tracing::info;
 
 use super::{QuitState, Route, Shell, StartedSession};
-use crate::add_lobby::{AddLobbyEvent, AddLobbyView};
+use crate::auth::{AddLobbyEvent, AddLobbyView, EntryEntity};
 use crate::components::{Avatar, AvatarSize, SwitcherPick, confirm_alert};
-use crate::entry_entity::EntryEntity;
 use crate::kit::{WindowExt as _, dialog};
 use crate::scale::device;
 
@@ -110,13 +109,12 @@ impl Shell {
             .unwrap_or_else(|| "this Lobby".to_owned());
         let sharing = state.is_some_and(|s| s.share.sharing.is_some());
         info!(to = %target.origin(), sharing, "switch asks first: In Voice");
-        self.pending_switch = Some(target);
         let (title, description) = (
             copy::switch_title(&to),
             copy::switch_leaves_voice(&from, sharing),
         );
         let shell = cx.weak_entity();
-        dialog::open_alert(window, cx, move |alert, _, _| {
+        let dialog_id = dialog::open_alert(window, cx, move |alert, _, _| {
             let (ok, cancel, close) = (shell.clone(), shell.clone(), shell.clone());
             let alert = alert
                 .icon(Avatar::lobby(to.clone(), color).size(AvatarSize::Alert))
@@ -137,11 +135,12 @@ impl Shell {
                 },
             )
         });
+        self.pending_switch = Some((target, dialog_id));
         cx.notify();
     }
 
     pub fn confirm_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = self.pending_switch.take() {
+        if let Some((target, _)) = self.pending_switch.take() {
             info!(to = %target.origin(), "switch confirmed: leaving Voice");
             self.switch_now(target, window, cx);
         }
@@ -279,7 +278,7 @@ impl Shell {
         if saved {
             info!(lobby = %origin, "link: switching to a Lobby of this device");
             self.switch_to(origin, window, cx);
-        } else if let Some(view) = self.add_lobby.clone() {
+        } else if let Some((view, _)) = self.add_lobby.clone() {
             if view.read(cx).busy(cx) {
                 info!(lobby = %origin, "link: Add Lobby is connecting, so the link is ignored");
                 return;
@@ -289,7 +288,7 @@ impl Shell {
         } else if matches!(self.route, Route::Lobby(_)) {
             info!(lobby = %origin, "link: Add Lobby opened with its address");
             self.open_add_lobby(window, cx);
-            if let Some(view) = self.add_lobby.clone() {
+            if let Some((view, _)) = self.add_lobby.clone() {
                 view.update(cx, |v, cx| v.set_address(origin.as_str(), window, cx));
             }
         } else {
@@ -333,7 +332,7 @@ impl Shell {
         ));
         let body = view.clone();
         let shell = cx.weak_entity();
-        dialog::open(window, cx, move |dialog, window, _| {
+        let dialog_id = dialog::open(window, cx, move |dialog, window, _| {
             let shell = shell.clone();
             let enter = body.clone();
             dialog
@@ -356,14 +355,14 @@ impl Shell {
                 })
         });
         view.update(cx, |v, cx| v.focus(window, cx));
-        self.add_lobby = Some(view);
+        self.add_lobby = Some((view, dialog_id));
         cx.notify();
     }
 
     pub(super) fn close_add_lobby(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.add_lobby.take().is_some() {
+        if let Some((_, id)) = self.add_lobby.take() {
             self.add_events = None;
-            window.close_dialog(cx);
+            window.close_dialog_by_id(id, cx);
             cx.notify();
         }
     }

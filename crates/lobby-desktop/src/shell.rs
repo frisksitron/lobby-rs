@@ -63,15 +63,16 @@ use lobby_protocol::LobbyInfo;
 use tracing::{info, warn};
 
 use crate::{
-    add_lobby::AddLobbyView,
     appearance,
-    auth_view::{AuthView, AuthViewEvent},
+    auth::{
+        AddLobbyView, AddressForm, AuthScreen, AuthView, AuthViewEvent, CONNECT_IDS, EntryChanged,
+        EntryEntity, Feedback, StepRail, busy_screen,
+    },
     commands::keys::{Keys, LoadedBinding},
     components::{
-        AddressForm, AppTitleBar, AuthScreen, BarButton, CONNECT_IDS, CloseRequested, EmoteImages,
-        Feedback, LobbySwitcher, MediaImages, StepRail, SwitcherEntry, busy_screen,
+        AppTitleBar, BarButton, CloseRequested, EmoteImages, LobbySwitcher, MediaImages,
+        SwitcherEntry,
     },
-    entry_entity::{EntryChanged, EntryEntity},
     host::{self, single_instance},
     in_window,
     issues::IssueCenter,
@@ -80,8 +81,8 @@ use crate::{
     lobby_icons::{LobbyIcons, icons_of},
     lobby_view::{LobbyView, LobbyViewEvent, Shared, VoiceDevices},
     session_entity::{SessionEntity, SessionUiEvent},
-    settings_view::SettingsView,
-    voice_shared, window_bounds,
+    settings::{SettingsView, voice_shared},
+    window_bounds,
 };
 
 actions!(lobby, [Quit]);
@@ -300,11 +301,11 @@ pub struct Shell {
     /// A Sign Out on its way (local first, then the Lobby is told); the Quit flow awaits it.
     signing_out: Option<Task<()>>,
     switching: Option<Task<()>>,
-    pub pending_switch: Option<SwitchTarget>,
+    pub pending_switch: Option<(SwitchTarget, crate::kit::dialog::DialogId)>,
     /// The Lobby a switch left, while the person is on another Lobby's Sign In: its Back goes
     /// there (it still has its tokens).
     pub back_to: Option<LobbyOrigin>,
-    pub add_lobby: Option<Entity<AddLobbyView>>,
+    pub add_lobby: Option<(Entity<AddLobbyView>, crate::kit::dialog::DialogId)>,
     add_events: Option<Subscription>,
     /// Another Lobby's action from its menu in the switcher, on a Session of its own.
     errand: Option<lobby_menu::Errand>,
@@ -409,7 +410,7 @@ impl Shell {
 
     fn set_window_active(active: bool, cx: &mut App) {
         appearance::set_window_active(active, cx);
-        crate::components::emote_images::set_window_active(active, cx);
+        crate::components::emotes::set_window_active(active, cx);
     }
 
     /// What belongs to one OS window, so it is made again for each window the Shell is shown in.
@@ -943,8 +944,8 @@ impl Shell {
     /// person is now: its answer must not move them again.
     fn drop_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.switching = None;
-        if self.pending_switch.take().is_some() {
-            window.close_dialog(cx);
+        if let Some((_, id)) = self.pending_switch.take() {
+            window.close_dialog_by_id(id, cx);
         }
     }
 

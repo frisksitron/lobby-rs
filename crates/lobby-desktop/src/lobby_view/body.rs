@@ -170,7 +170,7 @@ impl LobbyView {
     pub(super) fn place_member_list(
         &mut self,
         placed: &Placed,
-        list_voice: Option<crate::components::voice_bar::VoiceFace>,
+        list_voice: Option<crate::components::voice::VoiceFace>,
         cx: &mut Context<Self>,
     ) {
         let members = match placed.members {
@@ -221,14 +221,13 @@ impl LobbyView {
                 .px(u(column.margin() + inset))
                 .children(panel)
         });
-        let (feed, emote_layer, jump_pill) = match parts.placeholder.take() {
-            Some(placeholder) => (placeholder, None, None),
+        let (feed, jump_pill) = match parts.placeholder.take() {
+            Some(placeholder) => (placeholder, None),
             None => {
                 if self.feed.read(cx).column != column {
                     self.feed.update(cx, |f, _| f.column = column);
                 }
                 let feed_ref = &self.feed.read(cx).feed;
-                let layer = feed_ref.emote_layer_element();
                 let pill_state = (!feed_ref.at_bottom(cx)).then(|| feed_ref.unseen());
                 self.last_jump_pill = pill_state;
                 let jump = pill_state.map(|unseen| {
@@ -243,7 +242,7 @@ impl LobbyView {
                 let feed = AnyView::from(self.feed.clone())
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element();
-                (feed, Some(layer), jump)
+                (feed, jump)
             }
         };
         let search_open = self.search.read(cx).is_open();
@@ -256,7 +255,7 @@ impl LobbyView {
                 .child(self.search.clone())
         });
         let feed_area = self
-            .feed_area(feed, emote_layer, jump_pill, parts.typing.take(), column)
+            .feed_area(feed, jump_pill, parts.typing.take(), column)
             .flex_1()
             .min_w_0()
             .min_h_0();

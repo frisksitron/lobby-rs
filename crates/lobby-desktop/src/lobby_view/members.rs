@@ -1,11 +1,3 @@
-use std::{
-    cell::Cell,
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-    rc::Rc,
-    sync::Weak,
-};
-
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Corners, Div, Entity, EventEmitter,
     FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
@@ -19,15 +11,14 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     px,
 };
-use lobby_client::{Issue, LobbyState, Phase, UiEffect, VoicePhase, Volume};
-use lobby_protocol::{Member, UserId};
+use lobby_client::{Issue, LobbyState, UiEffect, Volume};
 
 use super::member_list::{MemberGroups, OpenPanel, member_groups};
 use super::member_motion::MemberMotion;
 use super::place::FOLDED_SHEET_W;
 use crate::appearance;
 use crate::components::VoiceBarActions;
-use crate::components::voice_bar::VoiceFace;
+use crate::components::voice::VoiceFace;
 use crate::kit::ActiveTheme as _;
 use crate::scale::{device_in, u};
 use crate::ui::{
@@ -47,47 +38,6 @@ const SCROLL_THUMB_INSET: f32 = (SURFACE_PAD - SCROLL_THUMB_W) / 2.;
 /// Vertical room inside the scrolling member list so the 3 px focus ring is never clipped at the
 /// top (Join Voice / Voice controls) or bottom (last Member row).
 pub(super) const RING_PAD: f32 = 4.;
-
-const MEMBER_WINDOW_THRESHOLD: usize = 32;
-const MEMBER_WINDOW_OVERSCAN: usize = 8;
-const MEMBER_WINDOW_REFILL_MARGIN: usize = 2;
-
-fn member_window(
-    scroll_y: f32,
-    viewport_h: f32,
-    rest_top_px: f32,
-    row_h_px: f32,
-    total: usize,
-) -> Range<usize> {
-    if total <= MEMBER_WINDOW_THRESHOLD {
-        return 0..total;
-    }
-    let vis_start = ((scroll_y - rest_top_px) / row_h_px).floor().max(0.) as usize;
-    let vis_end = ((scroll_y + viewport_h - rest_top_px) / row_h_px)
-        .ceil()
-        .max(0.) as usize;
-    let start = vis_start.saturating_sub(MEMBER_WINDOW_OVERSCAN).min(total);
-    let end = (vis_end + MEMBER_WINDOW_OVERSCAN).min(total);
-    start..end
-}
-
-fn member_window_stale(
-    rendered: &Range<usize>,
-    scroll_y: f32,
-    viewport_h: f32,
-    rest_top_px: f32,
-    row_h_px: f32,
-    total: usize,
-) -> bool {
-    let vis_start = (((scroll_y - rest_top_px) / row_h_px).floor().max(0.) as usize).min(total);
-    let vis_end = (((scroll_y + viewport_h - rest_top_px) / row_h_px)
-        .ceil()
-        .max(0.) as usize)
-        .min(total);
-    let need_above = rendered.start > 0 && vis_start < rendered.start + MEMBER_WINDOW_REFILL_MARGIN;
-    let need_below = rendered.end < total && vis_end + MEMBER_WINDOW_REFILL_MARGIN > rendered.end;
-    need_above || need_below
-}
 
 /// Where the Lobby view has the member list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,62 +63,6 @@ pub enum MembersEvent {
     Folded,
     /// Escape closed a card, so the keyboard goes back to the composer.
     CardClosed,
-}
-
-/// Fingerprint of the Session fields the member list and its open card draw. Lets the cached
-/// sidebar skip re-rendering on chat messages, typing, history loads and ink strokes.
-struct MemberSessionKey {
-    members: Weak<BTreeMap<UserId, Member>>,
-    connected: bool,
-    me: Option<UserId>,
-    owner: Option<UserId>,
-    voice_phase: VoicePhase,
-    voice_muted: bool,
-    voice_deafened: bool,
-    voice_speaking: BTreeSet<UserId>,
-    sharing: bool,
-    watch: Option<(UserId, Option<UserId>)>,
-    dnd: bool,
-    owner_acting: BTreeSet<UserId>,
-}
-
-impl MemberSessionKey {
-    fn of(session: &SessionEntity) -> Option<Self> {
-        let state = session.state()?;
-        Some(Self {
-            members: state.members.downgrade(),
-            connected: state.phase == Phase::Connected,
-            me: state.me.clone(),
-            owner: state.owner().cloned(),
-            voice_phase: state.voice.phase,
-            voice_muted: state.voice.muted,
-            voice_deafened: state.voice.deafened,
-            voice_speaking: state.voice.speaking.clone(),
-            sharing: state.share.sharing.is_some(),
-            watch: state
-                .share
-                .watch
-                .as_ref()
-                .map(|w| (w.sharer.clone(), w.coming.clone())),
-            dnd: session.dnd(),
-            owner_acting: state.owner_acting.keys().cloned().collect(),
-        })
-    }
-
-    fn same(&self, other: &Self) -> bool {
-        self.members.ptr_eq(&other.members)
-            && self.connected == other.connected
-            && self.me == other.me
-            && self.owner == other.owner
-            && self.voice_phase == other.voice_phase
-            && self.voice_muted == other.voice_muted
-            && self.voice_deafened == other.voice_deafened
-            && self.voice_speaking == other.voice_speaking
-            && self.sharing == other.sharing
-            && self.watch == other.watch
-            && self.dnd == other.dnd
-            && self.owner_acting == other.owner_acting
-    }
 }
 
 pub struct MemberList {
@@ -204,7 +98,6 @@ pub struct MemberList {
     own_shown: bool,
     /// Guided-tour callout on Stop sharing, shown the first time the Member closes their preview.
     pub(super) share_hint: bool,
-    last_session: Option<MemberSessionKey>,
     cached_groups: Option<MemberGroups>,
     _subscriptions: Vec<Subscription>,
 }
@@ -242,6 +135,7 @@ impl MemberList {
                 .step(1.)
                 .default_value(f32::from(Volume::DEFAULT.percent()))
         });
+        let members_topic = session.read(cx).members_topic();
         let subscriptions = vec![
             cx.subscribe(&volume, |this, _, ev: &SliderEvent, cx| {
                 if let SliderEvent::Change(value) = ev {
@@ -250,23 +144,10 @@ impl MemberList {
             }),
             cx.observe(&volume, |_, _, cx| cx.notify()),
             cx.observe(&images, |_, _, cx| cx.notify()),
-            cx.observe(&session, |this, _, cx| {
-                let had_panel = this.member_panel.is_some();
+            cx.observe(&members_topic, |this, _, cx| {
                 this.keep_member_panel(cx);
-                let panel_closed = had_panel && this.member_panel.is_none();
-                let next = MemberSessionKey::of(this.session.read(cx));
-                let changed = match (&this.last_session, &next) {
-                    (Some(prev), Some(curr)) => !prev.same(curr),
-                    (None, None) => false,
-                    _ => true,
-                };
-                this.last_session = next;
-                if changed {
-                    this.cached_groups = None;
-                }
-                if changed || panel_closed {
-                    cx.notify();
-                }
+                this.cached_groups = None;
+                cx.notify();
             }),
             cx.observe(&lobbies, |this, _, cx| {
                 // Only an open Member Card reads saved per-member volumes from Lobbies.
@@ -288,7 +169,6 @@ impl MemberList {
                 }
             }),
         ];
-        let last_session = MemberSessionKey::of(session.read(cx));
         Self {
             session,
             lobbies,
@@ -309,7 +189,6 @@ impl MemberList {
             motion: MemberMotion::new(cx.background_executor().now()),
             own_shown: false,
             share_hint: false,
-            last_session,
             cached_groups: None,
             _subscriptions: subscriptions,
         }
@@ -421,38 +300,12 @@ impl MemberList {
         let Some((groups, before_ready)) = self.ensure_groups(cx) else {
             return gpui_kit::Empty.into_any_element();
         };
-        let voice_rows = usize::from(self.list_voice.is_some()) + groups.in_voice.len();
-        let rest_len = groups.online.len() + groups.offline.len();
         let top_pad = if chrome { RING_PAD } else { SURFACE_PAD };
-        let top_pad_px = f32::from(device_in(top_pad, cx));
-        let row_h_px = f32::from(device_in(
-            crate::components::member_row::MEMBER_ROW_STRIDE,
-            cx,
-        ))
-        .max(1.);
-        let rest_top_px = top_pad_px + voice_rows as f32 * row_h_px;
-        let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.);
-        let bounds_h = f32::from(self.scroll.bounds().size.height);
-        let viewport_h = if bounds_h > 1. {
-            bounds_h
-        } else {
-            f32::from(window.viewport_size().height)
-        };
-        let window_range = member_window(scroll_y, viewport_h, rest_top_px, row_h_px, rest_len);
-        let members = self.member_list(
-            &groups,
-            window_range.clone(),
-            ui::voice_group(),
-            before_ready,
-            window,
-            cx,
-        );
+        let members = self.member_list(&groups, ui::voice_group(), before_ready, window, cx);
         let edge = cx.theme().border;
         let chrome_bg = self.list_surface(cx);
         let cap_h = device_in(RING_PAD, cx);
         let edge_scroll = self.scroll.clone();
-        let this_weak = cx.weak_entity();
-        let notify_scheduled = Rc::new(Cell::new(false));
         let track = device_in(SURFACE_PAD, cx);
         let thumb = device_in(SCROLL_THUMB_W, cx);
         let inset = device_in(SCROLL_THUMB_INSET, cx);
@@ -481,7 +334,7 @@ impl MemberList {
                     .pb(u(RING_PAD))
                     .flex()
                     .flex_col()
-                    .gap(u(crate::components::member_row::MEMBER_ROW_GAP))
+                    .gap(u(crate::components::members::MEMBER_ROW_GAP))
                     .children(members)
                     .when(chrome, |list| {
                         list.child(ui::ChromeDrag::new(
@@ -509,9 +362,8 @@ impl MemberList {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |mut bounds: Bounds<Pixels>, (), window, cx| {
-                        let offset_y = edge_scroll.offset().y;
-                        if offset_y < Pixels::ZERO {
+                    move |mut bounds: Bounds<Pixels>, (), window, _| {
+                        if edge_scroll.offset().y < Pixels::ZERO {
                             if chrome {
                                 let mut cap = bounds;
                                 cap.origin.y -= cap_h;
@@ -520,29 +372,6 @@ impl MemberList {
                             }
                             bounds.size.height = px(ui::BORDER); // px: fixed hairline
                             window.paint_quad(fill(bounds, edge));
-                        }
-                        if rest_len > MEMBER_WINDOW_THRESHOLD && !notify_scheduled.get() {
-                            let cur_y = (-f32::from(offset_y)).max(0.);
-                            let vh = f32::from(edge_scroll.bounds().size.height);
-                            let vh = if vh > 1. {
-                                vh
-                            } else {
-                                f32::from(window.viewport_size().height)
-                            };
-                            if member_window_stale(
-                                &window_range,
-                                cur_y,
-                                vh,
-                                rest_top_px,
-                                row_h_px,
-                                rest_len,
-                            ) {
-                                notify_scheduled.set(true);
-                                let weak = this_weak.clone();
-                                cx.defer(move |cx| {
-                                    let _ = weak.update(cx, |_, cx| cx.notify());
-                                });
-                            }
                         }
                     },
                 )

@@ -21,7 +21,7 @@ use lobby_client::{
 };
 use lobby_desktop::{
     assets::LobbyAssets,
-    components::{
+    components::share::{
         ink::{InkLayer, ink_authors},
         ink_overlay::{InkOverlay, OverlayPane, PaneAt},
     },

@@ -21,7 +21,7 @@ pub mod dialog {
         },
     };
 
-    pub use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
+    pub use gpui_kit::component::dialog::{AlertDialog, DialogFooter, DialogId};
 
     const RADIUS: f32 = crate::ui::overlay_radius(crate::ui::BORDER + 16.);
 
@@ -31,7 +31,7 @@ pub mod dialog {
         window: &mut Window,
         cx: &mut App,
         build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
-    ) {
+    ) -> DialogId {
         window.open_dialog(cx, move |dialog, window, cx| {
             let theme = cx.theme();
             build(
@@ -43,7 +43,7 @@ pub mod dialog {
                 window,
                 cx,
             )
-        });
+        })
     }
 
     /// [`open`] for an alert.
@@ -51,7 +51,7 @@ pub mod dialog {
         window: &mut Window,
         cx: &mut App,
         build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
-    ) {
+    ) -> DialogId {
         window.open_alert_dialog(cx, move |alert, window, cx| {
             let theme = cx.theme();
             build(
@@ -63,7 +63,7 @@ pub mod dialog {
                 window,
                 cx,
             )
-        });
+        })
     }
 }
 

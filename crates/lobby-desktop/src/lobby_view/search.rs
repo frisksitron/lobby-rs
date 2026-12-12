@@ -46,7 +46,8 @@ impl SearchBar {
                 InputEvent::PressEnter { .. } => this.submit_now(cx),
                 _ => {}
             });
-        let sub_session = cx.observe(&session, |this, _, cx| {
+        let search_topic = session.read(cx).search_topic();
+        let sub_session = cx.observe(&search_topic, |this, _, cx| {
             if this.open {
                 cx.notify();
             }

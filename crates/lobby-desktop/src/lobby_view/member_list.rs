@@ -21,9 +21,10 @@ use super::{
 use crate::components::{
     MEMBER_CARD_PAD, MemberPanel, MemberPanelModel, MemberRow, MemberRowActions, MemberRowModel,
     OwnerAction, PanelActions, PanelStep, Sharer, Tile, WatchLine,
-    member_row::{COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD, MEMBER_ROW_GAP, MEMBER_ROW_STRIDE},
-    picture, voice_backdrop,
-    voice_controls::voice_list_row,
+    members::{COMPACT_ROW_HEIGHT, COMPACT_ROW_PAD, MEMBER_ROW_GAP, MEMBER_ROW_STRIDE},
+    picture,
+    voice::voice_list_row,
+    voice_backdrop,
 };
 use crate::scale::{device, u};
 use crate::ui::{
@@ -313,7 +314,6 @@ impl MemberList {
     pub(super) fn member_list(
         &mut self,
         groups: &MemberGroups,
-        rest_window: std::ops::Range<usize>,
         voice_surface: Hsla,
         before_ready: bool,
         window: &mut Window,
@@ -380,8 +380,6 @@ impl MemberList {
         }
 
         let slot_offset = usize::from(has_header);
-        let start = rest_window.start.min(rest_total);
-        let end = rest_window.end.min(rest_total);
         let mut passive = Vec::new();
         let mut lifted = Vec::new();
 
@@ -399,10 +397,6 @@ impl MemberList {
             }
         }
         for (rest_idx, r) in groups.online.iter().chain(&groups.offline).enumerate() {
-            let in_window = rest_idx >= start && rest_idx < end;
-            if !in_window && !self.motion.is_row_animating(&r.id, now) {
-                continue;
-            }
             let slot = slot_offset + groups.in_voice.len() + rest_idx;
             let pose = self
                 .motion
@@ -573,13 +567,9 @@ impl MemberList {
                         this.close_member_panel(&user, cx);
                     }))
             });
-        let card = ui::popover_surface(
-            card,
-            crate::components::member_panel::MEMBER_CARD_RADIUS,
-            cx,
-        )
-        .p(u(MEMBER_CARD_PAD))
-        .child(panel);
+        let card = ui::popover_surface(card, crate::components::members::MEMBER_CARD_RADIUS, cx)
+            .p(u(MEMBER_CARD_PAD))
+            .child(panel);
         let card: AnyElement = if closing {
             reveal.apply(card, Side::Top).into_any_element()
         } else {

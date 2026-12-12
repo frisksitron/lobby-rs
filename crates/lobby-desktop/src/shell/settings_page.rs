@@ -7,7 +7,7 @@ use tracing::info;
 use super::{LobbyRoute, QuitState, Route, Shell, SwitchTarget};
 use crate::in_window;
 use crate::kit::WindowExt as _;
-use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::settings::{SettingsEvent, SettingsView, VoiceShared};
 
 impl Shell {
     /// The title bar's cog: opens the page, or closes it while it is open.
@@ -133,9 +133,7 @@ impl Shell {
             return;
         }
         info!("closing Settings");
-        crate::voice_shared::VoiceShared::of(cx)
-            .hotkeys
-            .cancel_recording();
+        VoiceShared::of(cx).hotkeys.cancel_recording();
         self.settings_events = None;
         self.give_page(cx);
         let restore = self

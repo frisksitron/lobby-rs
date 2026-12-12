@@ -3,13 +3,15 @@
 //! latest" and "New Messages" pill floating over the foot, so nothing moves when they come and
 //! go. Each text Message stands on its own surface; attachments stand beside it on the same side.
 //!
-//! The list is gpui-kit's `MessageScroller`. Rows are diffed against the last frame's (common
-//! prefix and suffix), so a Message arriving, a pending one confirmed or a page prepended
-//! re-measures only what changed. The scroller's list is top-aligned, so a blank first row fills
-//! what a short chat leaves above it, keeping its Messages on the composer.
+//! The list is gpui-kit's `MessageScroller`, bottom-aligned so a short chat sits above the
+//! composer. Rows are diffed against the last frame's (common prefix and suffix), so a Message
+//! arriving, a pending one confirmed or a page prepended re-measures only what changed.
 
 mod highlight;
+mod message_row;
+pub(crate) mod meta_room;
 mod rows;
+mod typing;
 
 use std::{
     cell::Cell,
@@ -23,15 +25,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use chrono::NaiveDate;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Corners, Entity,
-    FontWeight, HighlightStyle, Hsla, ImageSource, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{SelectionFormat, TextSelection, TextView, TextViewStyle, spring, v_flex},
-    div,
-    prelude::FluentBuilder as _,
-    pulsating_between, px, rems,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
+    Hsla, InteractiveElement as _, IntoElement, ListAlignment, ParentElement as _, SharedString,
+    StyleRefinement, Styled as _, Subscription, TestSupportExt as _, Window, assets::IconName, div,
+    prelude::FluentBuilder as _, px,
 };
 use lobby_client::{
     History, LobbyState, Older, Phase, copy,
@@ -39,41 +36,29 @@ use lobby_client::{
 };
 use lobby_protocol::{Emote, Member, MessageId, UserId};
 
+use message_row::message_row;
 use rows::{
     Change, Conversions, FastPrint, Fingerprint, TailGroup, append_tail_rows, feed_rows_shared,
     first_unread, pending_key,
 };
 pub use rows::{FeedRow, GROUP_WITHIN_MS, MessageRow, Pending, feed_rows, with_new_divider};
+pub use typing::TypingLine;
 
-use super::{
-    BORDER, ICON_SM, ICON_XS, PULSE_FPS, SURFACE_PAD,
-    attachment_card::{Cards, attachment_cards_with_radius},
-    banner::{BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed},
-    context_menu::{menu_frame, menu_item},
-    emote_chip::EmoteChip,
-    emote_images::{
-        EmoteSlot, FeedEmoteLayer, REPLY_EMOTE_HEIGHT, emote_box, render_emote_snippet,
-        synced_emote_img,
-    },
-    mention_chip::MentionChip,
-    meta_room::MetaRoom,
-};
+use super::{BORDER, ICON_SM, ICON_XS, SURFACE_PAD, attachments::Cards};
 use crate::{
-    clipboard,
     kit::{
         ActiveTheme as _,
-        menu::{ContextMenuExt as _, PopupMenu},
         message_scroller::{MessageScroller, MessageScrollerState},
     },
-    scale::{device_in, u},
-    ui::{self, Icon, Spinner, Surface, motion},
+    scale::u,
+    ui::{self, Icon, Spinner, motion},
 };
 
 /// Author label above the first Message of a run by another Member; wears a banner pill when
 /// they have a banner, or stays plain text in the same slot so banners never shift layout.
 const AUTHOR_PILL_H: f32 = 24.;
-/// Matches the default 248 x 42 Member row's inner banner ratio (`246:40` vs `136:22`).
-const AUTHOR_PILL_MIN_W: f32 = 138.;
+/// Matches the standardized 6:1 banner ratio (`132:22` inner inside a 1 px rim).
+const AUTHOR_PILL_MIN_W: f32 = 134.;
 const AUTHOR_PILL_PAD_X: f32 = 9.;
 /// Above the first Message of a run by one author.
 pub const GROUP_GAP: f32 = 14.;
@@ -90,7 +75,6 @@ const BUBBLE_MAX: f32 = 0.76;
 pub const ROW_INSET: f32 = SURFACE_PAD + BORDER;
 pub(crate) const AVATAR_GAP: f32 = 9.;
 const PAGE_SCROLLBAR_INSET: f32 = 2.;
-use super::tokens::{BODY_LINE_HEIGHT, BODY_TEXT_SIZE};
 /// Only a Message still on its way after this long gets a spinner; before that
 /// its colour says it, so a quick send never flickers.
 pub const SENDING_MARK_AFTER: Duration = Duration::from_secs(1);
@@ -160,14 +144,6 @@ pub enum MessageChange {
     JumpTo(MessageId),
 }
 
-const QUICK_REACTIONS: &[(&str, &str, &str)] = &[
-    ("menu-react-0", "👍", "👍 ✓"),
-    ("menu-react-1", "❤️", "❤️ ✓"),
-    ("menu-react-2", "😂", "😂 ✓"),
-    ("menu-react-3", "🔥", "🔥 ✓"),
-    ("menu-react-4", "🎉", "🎉 ✓"),
-    ("menu-react-5", "👀", "👀 ✓"),
-];
 const HOVER_REACTIONS: &[&str] = &["👍", "❤️", "😂"];
 
 pub type ChangeMessage = Rc<dyn Fn(MessageId, MessageChange, &mut Window, &mut App)>;
@@ -193,26 +169,21 @@ pub struct Feed {
     /// The newest Message the Member had seen when this Lobby was opened, until the first page
     /// has been laid out and the New divider placed after it.
     seen_before: Option<MessageId>,
-    spacer: Rc<Cell<f32>>,
     /// When each Message that came in while the feed followed its end arrived, by row key, until
     /// its row has risen into place.
     arrivals: FxHashMap<SharedString, Instant>,
     /// The Message jumped to from a reply quote or search result, while its highlight pulse fades.
     highlighted: Option<(MessageId, Instant)>,
-    /// The rows or the window changed: the blank row grows back while the feed follows the tail,
-    /// then is trimmed to what the rows leave free.
-    refill: bool,
-    window_h: f32,
     rem: f32,
     cards_max_w: Cell<f32>,
-    emote_layer: FeedEmoteLayer,
 }
 
 impl Feed {
     /// `seen_before` is the newest Message the Member had in front of them the last time they
     /// had this Lobby open: what came after it gets the New divider.
     pub fn new<V: 'static>(seen_before: Option<MessageId>, cx: &mut Context<V>) -> Self {
-        let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
+        let scroller =
+            cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
         let unseen = Rc::new(Cell::new(0));
         let first_unseen = Rc::new(Cell::new(None));
         let (count, first) = (unseen.clone(), first_unseen.clone());
@@ -239,23 +210,15 @@ impl Feed {
             first_unseen,
             new_divider: None,
             seen_before,
-            spacer: Rc::new(Cell::new(0.)),
             arrivals: FxHashMap::default(),
             highlighted: None,
-            refill: true,
-            window_h: 0.,
             rem: 0.,
             cards_max_w: Cell::new(0.),
-            emote_layer: FeedEmoteLayer::new(cx),
         }
     }
 
     pub fn rows(&self) -> &[Rc<FeedRow>] {
         &self.rows
-    }
-
-    pub fn emote_layer_element(&self) -> AnyElement {
-        self.emote_layer.element()
     }
 
     pub fn scroller(&self) -> &Entity<MessageScrollerState> {
@@ -287,14 +250,13 @@ impl Feed {
     }
 
     pub fn scroll_to_message(&mut self, id: MessageId, cx: &mut App) -> bool {
-        let Some(ix) = self
+        let Some(target) = self
             .rows
             .iter()
             .position(|r| r.as_message().is_some_and(|m| m.id == Some(id)))
         else {
             return false;
         };
-        let target = ix + 1;
         let already_visible = {
             let s = self.scroller.read(cx);
             let top = s.logical_scroll_top();
@@ -469,9 +431,8 @@ impl Feed {
             (Rc::new(rows), 0)
         };
         let old = std::mem::replace(&mut self.rows, new.clone());
-        self.refill = true;
         if old.is_empty() || new.is_empty() || was_searching != now_searching {
-            self.changes.push(Change::Reset(new.len() + 1));
+            self.changes.push(Change::Reset(new.len()));
             self.changes.push(Change::ToEnd);
             self.unseen.set(0);
             self.first_unseen.set(None);
@@ -493,7 +454,7 @@ impl Feed {
             .zip(new[prefix..].iter().rev())
             .take_while(|(a, b)| Rc::ptr_eq(a, b) || a == b)
             .count();
-        let removed = prefix + 1..old.len() - suffix + 1;
+        let removed = prefix..old.len() - suffix;
         let added = new.len() - prefix - suffix;
         let (gone, came) = (
             &old[prefix..old.len() - suffix],
@@ -550,7 +511,7 @@ impl Feed {
             && top.item_ix < removed.end
             && (top.item_ix >= removed.start || older)
         {
-            let row = top.item_ix.saturating_sub(1);
+            let row = top.item_ix;
             let reading = old.iter().enumerate().skip(row).find_map(|(ix, r)| {
                 let key = &r.as_message()?.key;
                 let at = new
@@ -559,7 +520,7 @@ impl Feed {
                 Some((ix, at))
             });
             match reading {
-                Some((ix, at)) if ix == row && top.item_ix > 0 => {
+                Some((ix, at)) if ix == row => {
                     held = (top.item_ix >= removed.start).then_some((ix, at));
                 }
                 Some((_, at)) if at > 0 && matches!(*new[at - 1], FeedRow::Day { .. }) => {
@@ -575,9 +536,9 @@ impl Feed {
             Some((ix, at)) => {
                 let below = old.len() - suffix - ix - 1;
                 let (above, after) = (at - prefix, new.len() - suffix - at - 1);
-                self.changes.push(Change::Splice(prefix + 1..ix + 1, above));
+                self.changes.push(Change::Splice(prefix..ix, above));
                 self.changes
-                    .push(Change::Splice(at + 2..at + 2 + below, after));
+                    .push(Change::Splice(at + 1..at + 1 + below, after));
             }
             None => self.changes.push(Change::Splice(removed, added)),
         }
@@ -585,7 +546,7 @@ impl Feed {
             self.changes.push(Change::ToEnd);
         }
         if let Some(at) = to {
-            self.changes.push(Change::ToItem(at + 1));
+            self.changes.push(Change::ToItem(at));
         }
         true
     }
@@ -623,24 +584,17 @@ impl Feed {
         }
     }
 
-    /// Sizes the blank row: grown back to the window's height after a change while the feed follows
-    /// the tail, then trimmed by whatever of it scrolled out above, so a short chat fills the view
-    /// exactly.
+    /// Flushes queued list edits and remeasures every row after a UI scale change.
     fn settle(&mut self, window: &Window, cx: &mut App) {
-        let window_h = f32::from(window.viewport_size().height);
-        if window_h != self.window_h {
-            self.window_h = window_h;
-            self.refill = true;
-        }
         // A new UI scale changes every row's height.
         let rem = f32::from(window.rem_size());
         let rescaled = self.rem != 0. && rem != self.rem;
         self.rem = rem;
-        self.refill |= rescaled;
         let changes = std::mem::take(&mut self.changes);
-        let spacer = self.spacer.clone();
-        let refill = self.refill;
-        let refilled = self.scroller.update(cx, |s, cx| {
+        if !rescaled && changes.is_empty() {
+            return;
+        }
+        self.scroller.update(cx, |s, cx| {
             if rescaled {
                 s.remeasure(cx);
             }
@@ -656,27 +610,7 @@ impl Feed {
                     }
                 }
             }
-            let following = s.is_following_tail();
-            let top = s.logical_scroll_top();
-            let now = spacer.get();
-            let next = if refill && following {
-                window_h
-            } else if top.item_ix >= 1 && top.item_ix < s.item_count() {
-                0.
-            } else if following && top.item_ix == 0 {
-                (now - f32::from(top.offset_in_item)).max(0.)
-            } else {
-                now
-            };
-            if next != now {
-                spacer.set(next);
-                s.remeasure_items(0..1, cx);
-            }
-            refill && following
         });
-        if refilled {
-            self.refill = false;
-        }
     }
 
     /// The floating "Jump to latest" pill, rendered by `LobbyView` above the animated emote layer
@@ -734,11 +668,8 @@ impl Feed {
         cx: &mut Context<V>,
     ) -> AnyElement {
         self.settle(window, cx);
-        self.emote_layer.begin_render(cx);
-        let emote_layer = self.emote_layer.clone();
         self.cards_max_w.set(cards.max_w);
         let rows = self.rows.clone();
-        let spacer = self.spacer.clone();
         let load = on_load_older;
         let now = cx.background_executor().now();
         let rising: FxHashMap<SharedString, f32> = self
@@ -769,47 +700,28 @@ impl Feed {
         // The room above and below is in the first and last rows, not the list's padding: the
         // wheel stops where the rows end, so it never reached the list's bottom padding.
         let scroller = MessageScroller::new("feed-scroller", self.scroller.clone(), {
-            move |ix, _window, cx| match ix.checked_sub(1) {
-                Some(ix) => {
-                    let row =
-                        render_row_shared(&rows, ix, older, &load, on_link, &cards, column, cx);
-                    let row = match rows[ix].as_message().and_then(|m| rising.get(&m.key)) {
-                        Some(&came) => motion::arriving(div().child(row), came).into_any_element(),
-                        None => row,
-                    };
-                    let row_scope = rows[ix].as_message().map(|m| {
-                        emote_layer.track_row((
-                            &m.key,
-                            &m.markdown,
-                            m.reactions.len(),
-                            m.reply_to.as_ref().map(|r| r.snippet.len()),
-                        ))
-                    });
-                    let row = div()
-                        .pl(u(column.visible_inset() - ROW_INSET))
-                        .pr(u(scrollbar_lane(column)))
-                        .when_some(
-                            highlight.filter(|(hid, _)| {
-                                rows[ix].as_message().is_some_and(|m| m.id == Some(*hid))
-                            }),
-                            |d, (_, strength)| {
-                                d.rounded(u(BUBBLE_RADIUS))
-                                    .bg(cx.theme().primary.opacity(0.14 * strength))
-                            },
-                        )
-                        .when_some(row_scope.as_ref(), |d, scope| d.child(scope.enter()))
-                        .child(row)
-                        .when_some(row_scope.as_ref(), |d, scope| d.child(scope.leave()));
-                    if ix + 1 == rows.len() {
-                        row.pb(u(column.foot_room())).into_any_element()
-                    } else {
-                        row.into_any_element()
-                    }
-                }
-                None => div()
-                    .pt(u(6.))
-                    .child(div().h(px(spacer.get()))) // px: window pixels
-                    .into_any_element(),
+            move |ix, _window, cx| {
+                let row = render_row_shared(&rows, ix, older, &load, on_link, &cards, column, cx);
+                let row = match rows[ix].as_message().and_then(|m| rising.get(&m.key)) {
+                    Some(&came) => motion::arriving(div().child(row), came).into_any_element(),
+                    None => row,
+                };
+                div()
+                    .pl(u(column.visible_inset() - ROW_INSET))
+                    .pr(u(scrollbar_lane(column)))
+                    .when(ix == 0, |d| d.pt(u(6.)))
+                    .when(ix + 1 == rows.len(), |d| d.pb(u(column.foot_room())))
+                    .when_some(
+                        highlight.filter(|(hid, _)| {
+                            rows[ix].as_message().is_some_and(|m| m.id == Some(*hid))
+                        }),
+                        |d, (_, strength)| {
+                            d.rounded(u(BUBBLE_RADIUS))
+                                .bg(cx.theme().primary.opacity(0.14 * strength))
+                        },
+                    )
+                    .child(row)
+                    .into_any_element()
             }
         })
         .with_row_style(StyleRefinement::default().px_0().pb_0())
@@ -830,7 +742,6 @@ impl Feed {
             .relative()
             .size_full()
             .child(scroller)
-            .child(self.emote_layer.end_collect())
             .test_support()
             .into_any_element()
     }
@@ -930,54 +841,6 @@ fn render_row_inner(
             message_row(m, last, after_divider, column, on_link, cards, cx)
         }
     }
-}
-
-/// Passed to every view rather than installed as the default, which the kit's theme rewrites on
-/// each change.
-fn chat_text_style(cx: &App, bubble_pad_x: f32) -> TextViewStyle {
-    const INLINE_CODE_PAD: f32 = 4.;
-    let theme = cx.theme();
-    let radius = u(ui::filled_radius(BUBBLE_RADIUS, BORDER + bubble_pad_x));
-    let mut code = StyleRefinement::default()
-        .rounded(radius)
-        .px(u(10.))
-        .py(u(6.))
-        .max_h(u(300.));
-    code.overflow.y = Some(gpui_kit::Overflow::Scroll);
-    let body = device_in(BODY_TEXT_SIZE, cx);
-    TextViewStyle::default()
-        .with_foreground(theme.foreground)
-        .with_muted_foreground(theme.muted_foreground)
-        .with_link(theme.link)
-        .with_selection(theme.selection)
-        .with_code_background(theme.muted)
-        .with_border(theme.border)
-        .with_paragraph_gap(rems(0.25))
-        .with_heading(move |level| {
-            let scale = match level {
-                1 => 1.4,
-                2 => 1.25,
-                3 => 1.12,
-                _ => 1.,
-            };
-            StyleRefinement::default().text_size(body * scale)
-        })
-        .with_code_block(code)
-        .with_inline_code(HighlightStyle {
-            background_color: Some(theme.accent),
-            ..Default::default()
-        })
-        .with_inline_code_style(StyleRefinement::default().px(u(INLINE_CODE_PAD)).rounded(u(
-            ui::nested_radius(crate::scale::CONTROL_RADIUS, INLINE_CODE_PAD),
-        )))
-        .with_table(StyleRefinement::default().rounded(radius))
-        .with_table_head(
-            StyleRefinement::default()
-                .bg(theme.table_head)
-                .text_color(theme.table_head_foreground),
-        )
-        .with_table_row_hover(theme.table_hover)
-        .with_dark(cx.theme().is_dark())
 }
 
 fn history_row(older: Older, on_load: FeedAction, cx: &App) -> AnyElement {
@@ -1094,730 +957,6 @@ fn new_divider(cx: &App) -> AnyElement {
 }
 
 const NEW_DIVIDER_QUIETS: Duration = Duration::from_secs(4);
-
-fn message_row(
-    m: &MessageRow,
-    last: bool,
-    after_divider: bool,
-    column: ContentColumn,
-    on_link: fn(&str, &mut App),
-    cards: &Cards,
-    cx: &mut App,
-) -> AnyElement {
-    let (pad_x, pad_y) = (BUBBLE_PAD_X, BUBBLE_PAD_Y);
-    let (muted, fg, accent_color, secondary_color, border_color, popover_color) = {
-        let theme = cx.theme();
-        (
-            theme.muted_foreground,
-            theme.foreground,
-            theme.accent,
-            theme.secondary,
-            theme.border,
-            theme.popover,
-        )
-    };
-    let surface = if m.mine {
-        Surface::OwnMessage
-    } else {
-        Surface::Message
-    };
-    let author_banner = (m.first && !m.mine)
-        .then(|| (cards.avatars)(m.avatar.as_ref(), cx))
-        .flatten();
-    let author_row = (m.first && !m.mine).then(|| {
-        let pill_radius = crate::scale::CONTROL_RADIUS;
-        let has_banner = author_banner.is_some();
-        div()
-            .id(SharedString::from(format!("message-author-{}", m.key)))
-            .debug_selector({
-                let key = m.key.clone();
-                move || format!("message-author-{key}")
-            })
-            .relative()
-            .h(u(AUTHOR_PILL_H))
-            .max_w(u(column.bubble_max_w()))
-            .px(u(AUTHOR_PILL_PAD_X))
-            .flex()
-            .items_center()
-            .when(has_banner, |d| {
-                d.min_w(u(AUTHOR_PILL_MIN_W))
-                    .rounded(u(pill_radius))
-                    .overflow_hidden()
-                    .bg(Surface::Message.ink(cx))
-            })
-            .when_some(author_banner, |d, banner| {
-                d.child(banner_backdrop(
-                    banner,
-                    Surface::Page.ink(cx),
-                    pill_radius,
-                    m.deactivated,
-                ))
-            })
-            .child({
-                let fg_label = div()
-                    .relative()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(if m.deactivated { muted } else { fg })
-                    .child(m.author.clone());
-                let label = if has_banner && !m.deactivated {
-                    banner_shadowed(m.author.clone(), fg_label, 1.)
-                } else {
-                    fg_label
-                };
-                div()
-                    .relative()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label)
-            })
-            .when(has_banner, |d| {
-                d.child(banner_rim(
-                    pill_radius,
-                    gpui_kit::white().opacity(BANNER_RIM_ALPHA),
-                ))
-            })
-    });
-    let has_text = !m.markdown.trim().is_empty();
-    let inline_files = !m.attachments.is_empty();
-    let meta_ends_text = m.inline_meta && !inline_files;
-    let text = has_text.then(|| {
-        let markdown = if inline_files && m.inline_meta {
-            m.markdown
-                .trim_end_matches(super::meta_room::MARKER)
-                .to_owned()
-                .into()
-        } else {
-            m.markdown.clone()
-        };
-        TextView::markdown(SharedString::from(format!("{}-text", m.key)), markdown)
-            .selectable(true)
-            .selection_format(SelectionFormat::Plain)
-            .plugin(MentionChip::new(m.mine, cards.on_mention.clone()))
-            .plugin(EmoteChip::new(
-                m.key.clone(),
-                m.emote_only,
-                cards.emotes.clone(),
-            ))
-            .plugin(highlight::SearchHighlight::new(m.mine))
-            .when(meta_ends_text, |text| text.plugin(MetaRoom::of(m)))
-            .style(chat_text_style(cx, pad_x))
-            .text_size(u(BODY_TEXT_SIZE))
-            .line_height(u(BODY_LINE_HEIGHT))
-            .font_weight(FontWeight::NORMAL)
-            // The content never holds an image; should one get through, it is not fetched.
-            .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-            // The kit reports a link on the right button's release too, after the row's menu has
-            // opened; only the left and middle buttons follow it.
-            .on_link_click(move |url, click, _, cx| {
-                if !click.is_right_click() {
-                    on_link(url, cx)
-                }
-            })
-    });
-    let has_bubble = has_text || inline_files || m.reply_to.is_some();
-    let reply_quote = m.reply_to.as_ref().map(|reply| {
-        let target_id = reply.id;
-        let on_change = cards.on_change.clone();
-        let accent = if m.mine {
-            ui::chrome_secondary()
-        } else {
-            accent_color
-        };
-        let quote_bg = if m.mine {
-            gpui_kit::white().opacity(0.10)
-        } else {
-            fg.opacity(0.05)
-        };
-        let quote_fg = if m.mine {
-            ui::chrome_secondary()
-        } else {
-            muted
-        };
-        let body = if reply.deleted {
-            div()
-                .text_xs()
-                .italic()
-                .text_color(quote_fg)
-                .truncate()
-                .child("Original message was deleted")
-                .into_any_element()
-        } else {
-            let snippet = render_emote_snippet(
-                &reply.snippet,
-                cards.emotes.as_ref(),
-                REPLY_EMOTE_HEIGHT,
-                quote_fg,
-                cx,
-            );
-            div()
-                .flex()
-                .items_center()
-                .gap(u(6.))
-                .min_w_0()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child(reply.author.clone()),
-                )
-                .child(snippet)
-                .into_any_element()
-        };
-        div()
-            .id(SharedString::from(format!("reply-quote-{}", m.key)))
-            .mb(u(4.))
-            .px(u(8.))
-            .py(u(3.))
-            .rounded(u(ui::nested_radius(BUBBLE_RADIUS, pad_x)))
-            .border_l_2()
-            .border_color(accent)
-            .bg(quote_bg)
-            .min_w_0()
-            .max_w_full()
-            .when(!reply.deleted, |d| {
-                d.cursor_pointer().on_click(move |_, window, cx| {
-                    on_change(target_id, MessageChange::JumpTo(target_id), window, cx);
-                })
-            })
-            .child(body)
-    });
-    let time_color = if m.mine {
-        ui::chrome_secondary()
-    } else {
-        muted
-    };
-    let body = div()
-        .relative()
-        .flex()
-        .flex_wrap()
-        .items_end()
-        .min_w_0()
-        .when(!meta_ends_text, |d| d.flex_col())
-        .children(text.map(|text| {
-            div()
-                .min_w_0()
-                .max_w_full()
-                .flex_shrink_0()
-                .when(inline_files, |d| d.w_full())
-                .child(text)
-        }))
-        .when(!inline_files, |d| {
-            d.child(message_meta(m, time_color).map(|meta| {
-                if meta_ends_text {
-                    meta.absolute().bottom_0().right_0()
-                } else {
-                    meta.ml(u(8.)).flex_grow(1.).justify_end()
-                }
-            }))
-        });
-    let mut corners = Corners::all(BUBBLE_RADIUS);
-    let (top, bottom) = if m.mine {
-        (&mut corners.top_right, &mut corners.bottom_right)
-    } else {
-        (&mut corners.top_left, &mut corners.bottom_left)
-    };
-    if !m.first {
-        *top = JOINED_RADIUS;
-    }
-    if !last {
-        *bottom = JOINED_RADIUS;
-    }
-    let content = surface
-        .div(corners, cx)
-        .id(SharedString::from(format!("message-text-{}", m.key)))
-        .debug_selector({
-            let key = m.key.clone();
-            move || format!("message-text-{key}")
-        })
-        .flex()
-        .flex_col()
-        .flex_none()
-        .min_w_0()
-        .max_w(u(column.bubble_max_w()))
-        .border_color(gpui_kit::white().opacity(if m.mine { 0.12 } else { 0.08 }))
-        .px(u(pad_x))
-        .py(u(pad_y))
-        .text_size(u(BODY_TEXT_SIZE))
-        .line_height(u(BODY_LINE_HEIGHT))
-        .text_color(fg)
-        .when(m.pending.is_some(), |d| d.text_color(muted))
-        .when(!has_text && !inline_files, |d| {
-            d.flex_row().items_end().gap(u(8.))
-        })
-        .children(reply_quote)
-        .child(body)
-        .when(inline_files, |d| {
-            let radius = ui::nested_radius(BUBBLE_RADIUS, BORDER + BUBBLE_MEDIA_PAD_X);
-            d.w(u(column.bubble_max_w()))
-                .child(
-                    attachment_cards_with_radius(
-                        &m.key,
-                        &m.attachments,
-                        cards,
-                        m.pending.is_some(),
-                        radius,
-                        cx,
-                    )
-                    .w_auto()
-                    .mx(u(BUBBLE_MEDIA_PAD_X - pad_x)),
-                )
-                .child(message_meta(m, time_color))
-        })
-        .test_support();
-    let reactions_row = (!m.reactions.is_empty()).then(|| {
-        let msg_id = m.id;
-        div()
-            .id(SharedString::from(format!("reactions-{}", m.key)))
-            .flex()
-            .flex_wrap()
-            .gap(u(4.))
-            .when(m.mine, |d| d.justify_end())
-            .children(m.reactions.iter().enumerate().map(|(ix, r)| {
-                let emoji = r.emoji.clone();
-                let reacted = r.reacted;
-                let names = r.names.clone();
-                let on_change = cards.on_change.clone();
-                let pill_bg = if reacted {
-                    accent_color.opacity(0.18)
-                } else {
-                    secondary_color.opacity(0.55)
-                };
-                let pill_border = if reacted {
-                    accent_color.opacity(0.65)
-                } else {
-                    border_color
-                };
-                let mark: AnyElement = match &r.emote {
-                    Some((id, w, h)) => {
-                        let (ew, eh) = emote_box(*w, *h, 18.);
-                        let ew = ew.min(36.);
-                        let slot = cards.emotes.as_ref().map(|load| load(id, cx));
-                        match slot {
-                            Some(EmoteSlot::Ready(texture)) => div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(u(ew))
-                                .h(u(eh))
-                                .child(synced_emote_img(texture))
-                                .into_any_element(),
-                            Some(EmoteSlot::Loading) => div()
-                                .w(u(ew))
-                                .h(u(eh))
-                                .rounded(u(crate::scale::CONTROL_RADIUS))
-                                .bg(secondary_color.opacity(0.6))
-                                .into_any_element(),
-                            Some(EmoteSlot::Failed) | None => div().child("7TV").into_any_element(),
-                        }
-                    }
-                    None => div().child(r.emoji.clone()).into_any_element(),
-                };
-                div()
-                    .id(SharedString::from(format!("reaction-{}-{ix}", m.key)))
-                    .h(u(24.))
-                    .px(u(8.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(pill_border)
-                    .bg(pill_bg)
-                    .flex()
-                    .items_center()
-                    .gap(u(4.))
-                    .text_xs()
-                    .text_color(fg)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(accent_color.opacity(0.24)))
-                    .tooltip(move |_, cx| ui::tooltip(names.clone(), cx))
-                    .when_some(msg_id, |d, id| {
-                        let emoji_str = emoji.to_string();
-                        d.on_click(move |_, window, cx| {
-                            on_change(
-                                id,
-                                MessageChange::React {
-                                    emoji: emoji_str.clone(),
-                                    active: !reacted,
-                                },
-                                window,
-                                cx,
-                            );
-                        })
-                    })
-                    .child(mark)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if reacted { fg } else { muted })
-                            .child(r.count.to_string()),
-                    )
-            }))
-    });
-    let hover_actions = m.id.map(|id| {
-        let key_str = m.key.clone();
-        let reacted_set: FxHashSet<&str> = m
-            .reactions
-            .iter()
-            .filter(|r| r.reacted)
-            .map(|r| r.emoji.as_ref())
-            .collect();
-        let mut bar = div()
-            .id(SharedString::from(format!("msg-actions-{key_str}")))
-            .flex()
-            .items_center()
-            .gap(u(2.))
-            .px(u(4.))
-            .py(u(2.))
-            .rounded(u(crate::scale::CONTROL_RADIUS))
-            .shadow(ui::popover_shadow(cx))
-            .bg(popover_color)
-            .opacity(0.)
-            .group_hover(SharedString::from(format!("msg-row-{key_str}")), |s| {
-                s.opacity(1.)
-            });
-        for (ix, &emoji) in HOVER_REACTIONS.iter().enumerate() {
-            let active = !reacted_set.contains(emoji);
-            let on_change = cards.on_change.clone();
-            bar = bar.child(
-                div()
-                    .id(SharedString::from(format!("quick-react-{key_str}-{ix}")))
-                    .size(u(22.))
-                    .rounded(u(ui::nested_radius(crate::scale::CONTROL_RADIUS, 3.)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(secondary_color))
-                    .on_click(move |_, window, cx| {
-                        on_change(
-                            id,
-                            MessageChange::React {
-                                emoji: emoji.to_owned(),
-                                active,
-                            },
-                            window,
-                            cx,
-                        );
-                    })
-                    .child(emoji),
-            );
-        }
-        let on_pick_react = cards.on_change.clone();
-        bar = bar.child(
-            div()
-                .id(SharedString::from(format!("quick-react-more-{key_str}")))
-                .size(u(22.))
-                .rounded(u(ui::nested_radius(crate::scale::CONTROL_RADIUS, 3.)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(muted)
-                .hover(move |s| s.bg(secondary_color).text_color(fg))
-                .tooltip(|_, cx| ui::tooltip("More reactions & 7TV emotes", cx))
-                .on_mouse_down(gpui_kit::MouseButton::Left, move |ev, window, cx| {
-                    cx.stop_propagation();
-                    on_pick_react(
-                        id,
-                        MessageChange::OpenReactionPicker(ev.position),
-                        window,
-                        cx,
-                    );
-                })
-                .child(Icon::new(IconName::FaceGrinning).size(u(ICON_XS))),
-        );
-        let on_reply = cards.on_change.clone();
-        bar.child(
-            div()
-                .id(SharedString::from(format!("quick-reply-{key_str}")))
-                .size(u(22.))
-                .rounded(u(ui::nested_radius(crate::scale::CONTROL_RADIUS, 3.)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(muted)
-                .hover(move |s| s.bg(secondary_color).text_color(fg))
-                .tooltip(|_, cx| ui::tooltip("Reply", cx))
-                .on_click(move |_, window, cx| {
-                    on_reply(id, MessageChange::Reply, window, cx);
-                })
-                .child(Icon::new(IconName::Reply).size(u(ICON_XS))),
-        )
-    });
-    let bubble_and_actions = div()
-        .flex()
-        .items_center()
-        .gap(u(6.))
-        .min_w_0()
-        .max_w_full()
-        .when(m.mine, |d| d.flex_row_reverse())
-        .when(has_bubble, |d| d.child(content))
-        .when(!has_bubble, |d| {
-            d.child(feed_chip().child(message_meta(m, muted)))
-        })
-        .children(hover_actions);
-    let message = div()
-        .id(SharedString::from(format!("message-{}", m.key)))
-        .role(Role::ListItem)
-        .relative()
-        .flex()
-        .items_end()
-        .w_full()
-        .min_w_0()
-        .child(
-            v_flex()
-                .map(|d| {
-                    if m.mine {
-                        d.items_end()
-                    } else {
-                        d.items_start()
-                    }
-                })
-                .flex_1()
-                .min_w_0()
-                .gap(u(4.))
-                .children(author_row)
-                .child(bubble_and_actions)
-                .children(reactions_row),
-        )
-        .test_support();
-    let top = match (m.first, after_divider) {
-        (true, false) => GROUP_GAP,
-        (true, true) => GROUP_GAP_AFTER_DIVIDER,
-        (false, _) => LATER_ROW_GAP,
-    };
-    let reacted_emojis: Vec<String> = m
-        .reactions
-        .iter()
-        .filter(|r| r.reacted)
-        .map(|r| r.emoji.to_string())
-        .collect();
-    div()
-        .id(SharedString::from(format!("row-{}", m.key)))
-        .group(SharedString::from(format!("msg-row-{}", m.key)))
-        .w_full()
-        .pt(u(top))
-        .child(div().relative().w_full().px(u(ROW_INSET)).child(message))
-        .test_support()
-        .context_menu(message_menu(
-            m.text.clone(),
-            m.id,
-            m.mine,
-            reacted_emojis,
-            cards.on_change.clone(),
-        ))
-        .into_any_element()
-}
-
-fn message_meta(m: &MessageRow, muted: Hsla) -> gpui_kit::Div {
-    MetaRoom::of(m).shape(
-        muted,
-        m.pending.map(|p| pending_mark(&m.key, p, muted)),
-        true,
-    )
-}
-
-/// Copy takes what is selected, which the menu reads as it opens: a click on the menu clears it.
-/// The kit tells a link only when the right button is released, after the menu is built, so
-/// there is no link item. Edit and Delete are for `mine`, one of this Member's sent Messages.
-fn message_menu(
-    text: SharedString,
-    msg_id: Option<MessageId>,
-    mine: bool,
-    reacted: Vec<String>,
-    on_change: ChangeMessage,
-) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    move |menu, window, cx| {
-        let selected = TextSelection::selected_text(window, cx);
-        let mut menu = menu_frame(menu, window);
-        if !selected.is_empty() {
-            menu = menu.item(
-                menu_item("menu-copy", copy::COPY)
-                    .on_click(move |_, _, cx| clipboard::copy_text(selected.clone(), cx)),
-            );
-        }
-        if !text.is_empty() {
-            let text = text.clone();
-            menu = menu.item(
-                menu_item("menu-copy-message", copy::COPY_MESSAGE)
-                    .on_click(move |_, _, cx| clipboard::copy_text(text.to_string(), cx)),
-            );
-        }
-        if let Some(id) = msg_id {
-            let on_reply = on_change.clone();
-            menu = menu.item(
-                menu_item("menu-reply", "Reply")
-                    .on_click(move |_, window, cx| on_reply(id, MessageChange::Reply, window, cx)),
-            );
-            let reacted = reacted.clone();
-            let on_react = on_change.clone();
-            menu = menu.submenu("React", window, cx, move |mut sub, window, _| {
-                sub = menu_frame(sub, window);
-                for &(item_id, emoji, checked_label) in QUICK_REACTIONS {
-                    let active = !reacted.iter().any(|e| e == emoji);
-                    let on_react = on_react.clone();
-                    let label = if active { emoji } else { checked_label };
-                    sub = sub.item(menu_item(item_id, label).on_click(move |_, window, cx| {
-                        on_react(
-                            id,
-                            MessageChange::React {
-                                emoji: emoji.to_owned(),
-                                active,
-                            },
-                            window,
-                            cx,
-                        );
-                    }));
-                }
-                let on_more = on_react.clone();
-                sub.item(menu_item("menu-react-more", "7TV & more…").on_click(
-                    move |ev, window, cx| {
-                        on_more(
-                            id,
-                            MessageChange::OpenReactionPicker(ev.position()),
-                            window,
-                            cx,
-                        );
-                    },
-                ))
-            });
-            if mine {
-                for (item, label, change) in [
-                    ("menu-edit", copy::EDIT_MESSAGE, MessageChange::Edit),
-                    ("menu-delete", copy::DELETE_MESSAGE, MessageChange::Delete),
-                ] {
-                    let on_change = on_change.clone();
-                    menu =
-                        menu.item(menu_item(item, label).on_click(move |_, window, cx| {
-                            on_change(id, change.clone(), window, cx)
-                        }));
-                }
-            }
-        }
-        menu
-    }
-}
-
-fn pending_mark(key: &SharedString, p: Pending, muted: Hsla) -> AnyElement {
-    match p {
-        Pending::Waiting => div()
-            .id(SharedString::from(format!("{key}-waiting")))
-            .flex()
-            .child(
-                Icon::new(IconName::Clock)
-                    .size(u(ICON_XS))
-                    .text_color(muted),
-            )
-            .tooltip(|_, cx| ui::tooltip(copy::WAITING_TO_SEND, cx))
-            .test_support()
-            .into_any_element(),
-        Pending::Sending => {
-            let fade = Duration::from_millis(250);
-            let total = SENDING_MARK_AFTER + fade;
-            let from = SENDING_MARK_AFTER.as_secs_f32() / total.as_secs_f32();
-            div()
-                .id(SharedString::from(format!("{key}-sending")))
-                .flex()
-                .child(
-                    div()
-                        .flex()
-                        .child(
-                            Spinner::new()
-                                .icon(IconName::LoaderCircle)
-                                .size(u(ICON_XS))
-                                .color(muted),
-                        )
-                        .with_animation(
-                            SharedString::from(format!("{key}-sending-in")),
-                            Animation::new(total),
-                            move |d, delta| d.opacity(((delta - from) / (1. - from)).clamp(0., 1.)),
-                        ),
-                )
-                .tooltip(|_, cx| ui::tooltip(copy::SENDING, cx))
-                .test_support()
-                .into_any_element()
-        }
-    }
-}
-
-/// Who is typing, floating over the feed's foot. It fades in and out on [`motion::QUICK`] and keeps
-/// its words while it fades out. Draw it on every frame of its view, typing or not.
-#[derive(IntoElement)]
-pub struct TypingLine {
-    line: Option<SharedString>,
-    column: ContentColumn,
-}
-
-impl TypingLine {
-    pub fn new(line: Option<SharedString>, column: ContentColumn) -> Self {
-        Self { line, column }
-    }
-}
-
-impl RenderOnce for TypingLine {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let last = window.use_keyed_state("typing-line-last", cx, |_, _| None::<SharedString>);
-        if self.line.is_some() && *last.read(cx) != self.line {
-            last.update(cx, |last, _| last.clone_from(&self.line));
-        }
-        let target = if self.line.is_some() { 1. } else { 0. };
-        let shown = spring(("typing-line", "shown"), target, motion::QUICK, window, cx);
-        let Some(line) = last.read(cx).clone().filter(|_| shown > 0.) else {
-            return gpui_kit::Empty.into_any_element();
-        };
-        let muted = cx.theme().muted_foreground;
-        let dot = |i: usize| {
-            let pulse = pulsating_between(0.25, 1.);
-            // The offset goes on the time, before the pulse: added after, it wrapped from full to
-            // dim in one frame.
-            let offset = (2 - i) as f32 / 3.;
-            div().size(u(4.)).rounded_full().bg(muted).with_animation(
-                ("typing-dot", i),
-                Animation::new(Duration::from_millis(1200))
-                    .repeat()
-                    .with_max_fps(PULSE_FPS),
-                move |d, t| d.opacity(pulse((t + offset) % 1.)),
-            )
-        };
-        div()
-            .id("typing-line")
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
-            .h(u(self.column.foot_room()))
-            .px(u(self.column.visible_inset()))
-            .flex()
-            .items_center()
-            .text_xs()
-            .text_color(muted)
-            .when(shown < 1., |d| d.opacity(shown))
-            .child(
-                feed_chip()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .gap(u(AVATAR_GAP))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(u(3.))
-                            .children((0..3).map(dot)),
-                    )
-                    .child(div().min_w_0().truncate().child(line)),
-            )
-            .test_support()
-            .into_any_element()
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -1942,7 +1081,7 @@ mod tests {
                 .rows
                 .iter()
                 .position(|r| r.as_message().is_some_and(|m| m.key.as_ref() == "m115"));
-            let ix = ix.expect("Message 115 has a row") + 1;
+            let ix = ix.expect("Message 115 has a row");
             c.feed.scroller.update(cx, |s, cx| s.scroll_to_item(ix, cx));
         });
         frame(cx);

@@ -289,7 +289,7 @@ fn host_events_for(
                 .settings()
                 .global_hotkeys
                 .clone();
-            let control = lobby_desktop::voice_shared::VoiceShared::of(cx).hotkeys;
+            let control = lobby_desktop::settings::voice_shared::VoiceShared::of(cx).hotkeys;
             host::GlobalHotkeyListener::start(bindings, events, control)
         })
         .flatten();

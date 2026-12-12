@@ -103,6 +103,7 @@ impl Viewing {
 
 pub struct Picker {
     view: Entity<PickerView>,
+    dialog: dialog::DialogId,
     _load: Option<Task<()>>,
     /// Owns the thumbnail request: closing the picker drops it, which cancels the captures.
     _thumbs: Option<Task<()>>,
@@ -147,7 +148,7 @@ impl LobbyView {
         });
         let body = view.clone();
         let lobby = cx.weak_entity();
-        dialog::open(window, cx, move |dialog, window, _| {
+        let dialog_id = dialog::open(window, cx, move |dialog, window, _| {
             let lobby = lobby.clone();
             dialog
                 .close_button(false)
@@ -178,6 +179,7 @@ impl LobbyView {
         });
         self.picker = Some(Picker {
             view,
+            dialog: dialog_id,
             _load: Some(load),
             _thumbs: None,
         });
@@ -231,8 +233,8 @@ impl LobbyView {
     }
 
     pub fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.take().is_some() {
-            window.close_dialog(cx);
+        if let Some(picker) = self.picker.take() {
+            window.close_dialog_by_id(picker.dialog, cx);
             cx.notify();
         }
     }
@@ -446,12 +448,14 @@ impl LobbyView {
     }
 
     /// Every change of [`Viewing`] goes through here: the member list's own row says Watching
-    /// from it.
+    /// from it, and the ink overlay updates its watched-picture pane.
     fn set_viewing(&mut self, viewing: Viewing, cx: &mut Context<Self>) -> Viewing {
         let own_shown = viewing.shown().is_some_and(|shown| shown.own);
         self.members
             .update(cx, |m, cx| m.set_own_shown(own_shown, cx));
-        std::mem::replace(&mut self.viewing, viewing)
+        let previous = std::mem::replace(&mut self.viewing, viewing);
+        self.paint_overlay(cx);
+        previous
     }
 
     pub(super) fn release_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {

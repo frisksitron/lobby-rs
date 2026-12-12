@@ -11,7 +11,7 @@ use super::{LobbyView, forward, overlay::Blocked, share::Shown};
 use crate::{
     components::{
         Callback, ToolbarState, WatchAudioControl, Whose,
-        ink::{InkLayer, PenInput, ink_authors},
+        share::ink::{InkLayer, PenInput, ink_authors},
     },
     host::OverlayTarget,
 };
@@ -102,7 +102,7 @@ impl LobbyView {
     pub(super) fn cached_ink_authors(
         &self,
         state: &LobbyState,
-    ) -> crate::components::ink::InkAuthors {
+    ) -> crate::components::share::ink::InkAuthors {
         let members_ptr = state.members.downgrade();
         let mut cache = self.ink_authors_cache.borrow_mut();
         if let Some((cached_ptr, cached_authors)) = cache.as_ref()

@@ -19,6 +19,7 @@ pub fn menu_item(id: &'static str, label: &'static str) -> PopupMenuItem {
             .child(label)
             .test_support()
     })
+    .accessibility_label(label)
 }
 
 pub fn menu_frame(menu: PopupMenu, window: &Window) -> PopupMenu {
