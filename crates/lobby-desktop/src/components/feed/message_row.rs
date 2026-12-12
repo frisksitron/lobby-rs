@@ -3,16 +3,11 @@
 
 use std::{sync::Arc, time::Duration};
 
-use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Context, Corners, FontWeight, HighlightStyle,
-    Hsla, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    TestSupportExt as _, Window,
-    assets::IconName,
-    base::{SelectionFormat, TextSelection, TextView, TextViewStyle, v_flex},
-    div,
-    prelude::FluentBuilder as _,
-    rems,
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, App, Context, Corners, Div, FontWeight,
+    HighlightStyle, Hsla, ImageSource, InteractiveElement as _, IntoElement, MouseButton, Overflow,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, Window, div, prelude::FluentBuilder as _, rems, white,
 };
 use lobby_client::copy;
 use lobby_protocol::MessageId;
@@ -37,12 +32,13 @@ use crate::{
             synced_emote_img,
         },
     },
-    kit::{
-        ActiveTheme as _,
-        menu::{ContextMenuExt as _, PopupMenu},
-    },
     scale::{device_in, u},
-    ui::{self, Icon, Spinner, Surface},
+    ui::{
+        self, ActiveTheme as _, Icon, IconName, Spinner, Surface, TestSupportExt as _,
+        markdown::{SelectionFormat, TextSelection, TextView, TextViewStyle},
+        menu::{ContextMenuExt as _, PopupMenu},
+        v_flex,
+    },
 };
 
 pub(super) fn message_row(
@@ -183,10 +179,7 @@ fn author_banner_pill(
                     .child(label),
             )
             .when(has_banner, |d| {
-                d.child(banner_rim(
-                    pill_radius,
-                    gpui_kit::white().opacity(BANNER_RIM_ALPHA),
-                ))
+                d.child(banner_rim(pill_radius, white().opacity(BANNER_RIM_ALPHA)))
             }),
     )
 }
@@ -209,7 +202,7 @@ fn reply_quote_box(
         accent_color
     };
     let quote_bg = if m.mine {
-        gpui_kit::white().opacity(0.10)
+        white().opacity(0.10)
     } else {
         fg.opacity(0.05)
     };
@@ -384,7 +377,7 @@ fn message_bubble(
             .flex_none()
             .min_w_0()
             .max_w(u(column.bubble_max_w()))
-            .border_color(gpui_kit::white().opacity(if m.mine { 0.12 } else { 0.08 }))
+            .border_color(white().opacity(if m.mine { 0.12 } else { 0.08 }))
             .px(u(pad_x))
             .py(u(pad_y))
             .text_size(u(BODY_TEXT_SIZE))
@@ -598,7 +591,7 @@ fn hover_action_bar(m: &MessageRow, cards: &Cards, cx: &App) -> Option<impl Into
             .text_color(muted)
             .hover(move |s| s.bg(secondary_color).text_color(fg))
             .tooltip(|_, cx| ui::tooltip("Add reaction", cx))
-            .on_mouse_down(gpui_kit::MouseButton::Left, move |ev, window, cx| {
+            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                 cx.stop_propagation();
                 on_pick_react(
                     id,
@@ -642,7 +635,7 @@ fn chat_text_style(cx: &App, bubble_pad_x: f32) -> TextViewStyle {
         .px(u(10.))
         .py(u(6.))
         .max_h(u(300.));
-    code.overflow.y = Some(gpui_kit::Overflow::Scroll);
+    code.overflow.y = Some(Overflow::Scroll);
     let body = device_in(BODY_TEXT_SIZE, cx);
     TextViewStyle::default()
         .with_foreground(theme.foreground)
@@ -679,7 +672,7 @@ fn chat_text_style(cx: &App, bubble_pad_x: f32) -> TextViewStyle {
         .with_dark(cx.theme().is_dark())
 }
 
-fn message_meta(m: &MessageRow, muted: Hsla) -> gpui_kit::Div {
+fn message_meta(m: &MessageRow, muted: Hsla) -> Div {
     MetaRoom::of(m).shape(
         muted,
         m.pending.map(|p| pending_mark(&m.key, p, muted)),

@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use gpui_kit::App;
+use gpui::App;
 
 /// The family name every face has.
 pub const FAMILY: &str = "Figtree";

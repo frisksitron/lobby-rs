@@ -1,13 +1,9 @@
 use std::rc::Rc;
 
-use gpui_kit::{
+use gpui::{
     Anchor, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
-    base::{FocusTrapElement as _, POPUP_PRIORITY, Positioner},
-    deferred, div,
-    prelude::FluentBuilder as _,
-    relative,
+    ParentElement as _, Pixels, Point, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, deferred, div, point, prelude::FluentBuilder as _, relative,
 };
 use lobby_client::{Intent, LobbyState, Phase, VoicePhase, Volume, local_date};
 use lobby_protocol::{Presence, UserId, VoiceState};
@@ -28,7 +24,7 @@ use crate::components::{
 };
 use crate::scale::{device, u};
 use crate::ui::{
-    self, Skeleton,
+    self, FocusTrapElement as _, POPUP_PRIORITY, Positioner, Skeleton, TestSupportExt as _,
     motion::{Reveal, Side},
 };
 
@@ -299,7 +295,7 @@ impl MemberList {
         }
         if self.member_panel.as_ref().is_none_or(|p| &p.user != user) {
             let size = window.viewport_size();
-            let at = gpui_kit::point(size.width / 2., size.height / 2.);
+            let at = point(size.width / 2., size.height / 2.);
             self.open_member_panel(user, at, window, cx);
         }
         self.ask_owner_action(Some(action), cx);
@@ -559,7 +555,7 @@ impl MemberList {
         let card = div()
             .id("member-card")
             .test_support()
-            .role(gpui_kit::Role::Dialog)
+            .role(Role::Dialog)
             .aria_label(row.name.clone())
             .when(!closing, |card| {
                 card.track_focus(&self.card_focus)

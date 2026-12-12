@@ -3,17 +3,16 @@
 
 use std::time::Duration;
 
-use gpui_kit::{
+use gpui::{
     App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _,
+    RenderOnce, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use lobby_client::{MediaPath, VideoStats, VoiceStats};
 
 use crate::components::controls::{DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header};
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
 use crate::session_entity::SessionEntity;
+use crate::ui::{ActiveTheme as _, TestSupportExt as _};
 
 pub const STATS_DIALOG_W: f32 = 360.;
 const LABEL_W: f32 = 92.;
@@ -164,7 +163,7 @@ impl RenderOnce for VoiceStatsList {
 /// The dialog's body: redrawn as the Session takes each second's stats.
 pub struct VoiceStatsDialog {
     session: Entity<SessionEntity>,
-    _subscription: gpui_kit::Subscription,
+    _subscription: Subscription,
 }
 
 impl VoiceStatsDialog {

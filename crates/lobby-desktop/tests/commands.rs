@@ -1,8 +1,8 @@
 mod common;
 
 use common::scripted::{click, dump, in_lobby};
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, KeyDownEvent, Keystroke, PlatformInput, TestAppContext};
+use gpui::{AppContext as _, KeyDownEvent, Keystroke, PlatformInput, TestAppContext};
+use lobby_desktop::ui::test_probe::TestWindowExt as _;
 
 fn down(cx: &mut TestAppContext, o: &common::Opened, key: &str, held: bool) {
     cx.update_window(o.window, |_, window, cx| {
@@ -20,7 +20,7 @@ fn down(cx: &mut TestAppContext, o: &common::Opened, key: &str, held: bool) {
     cx.run_until_parked();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn held_step_shortcuts_repeat(cx: &mut TestAppContext) {
     let w = in_lobby(cx, &[]);
     down(cx, &w.o, "ctrl-=", false);
@@ -28,7 +28,7 @@ fn held_step_shortcuts_repeat(cx: &mut TestAppContext) {
     assert_eq!(dump(cx, &w.o)["settings"]["ui_scale"], 120);
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn keys_refuse_quietly_and_edge_keys_work_in_settings(cx: &mut TestAppContext) {
     let w = in_lobby(cx, &[]);
     cx.update_window(w.o.window, |_, window, cx| window.press("ctrl-5", cx))
@@ -45,7 +45,7 @@ fn keys_refuse_quietly_and_edge_keys_work_in_settings(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn controls_reach_the_shell_without_field_focus(cx: &mut TestAppContext) {
     let w = in_lobby(cx, &[]);
     click(cx, &w.o, "settings-toggle");

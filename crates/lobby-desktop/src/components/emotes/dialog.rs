@@ -3,14 +3,10 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window,
-    assets::IconName,
-    base::input::{InputEvent, InputState},
-    div,
-    prelude::FluentBuilder as _,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 use lobby_client::{
     Intent, SevenTvClient, SevenTvEmote, SevenTvError, SevenTvLookup, looks_like_url_or_id,
@@ -21,10 +17,12 @@ use lobby_protocol::{Emote, EmoteName, SevenTvId};
 use super::images::{EmoteImages, EmoteSlot, emote_box, synced_emote_img};
 use crate::components::{DIALOG_PAD_X, DIALOG_PAD_Y, ICON_SM, ICON_XS, controls::dialog_header};
 use crate::{
-    kit::{ActiveTheme as _, dialog},
     scale::{CONTROL_RADIUS, design_viewport, device, u},
     session_entity::SessionEntity,
-    ui::{self, Icon, Spinner},
+    ui::{
+        self, ActiveTheme as _, Icon, IconName, Spinner, dialog,
+        input::{InputEvent, InputState},
+    },
 };
 
 const DIALOG_W: f32 = 520.;

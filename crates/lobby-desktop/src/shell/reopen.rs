@@ -12,13 +12,13 @@
 
 use std::time::Duration;
 
-use gpui_kit::{AsyncApp, Context, FocusHandle, Task, WeakEntity, Window};
+use gpui::{AsyncApp, Context, FocusHandle, Task, WeakEntity, Window};
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
 use super::{QuitState, Shell};
 use crate::host;
-use crate::kit::WindowExt as _;
+use crate::ui::WindowExt as _;
 
 /// How long a window gets to become the active one after it is asked to: if the desktop did not
 /// bring it forward by then it never will, and a new window replaces it.

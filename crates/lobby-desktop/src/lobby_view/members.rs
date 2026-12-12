@@ -1,15 +1,8 @@
-use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Corners, Div, Entity, EventEmitter,
+use gpui::{
+    AnyElement, App, AppContext as _, Bounds, Context, Corners, Div, Empty, Entity, EventEmitter,
     FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _,
-    Window,
-    base::{
-        FocusTrapElement as _, Scrollbar, ScrollbarMode,
-        slider::{SliderEvent, SliderState},
-    },
-    canvas, div, fill,
-    prelude::FluentBuilder as _,
-    px,
+    Role, ScrollHandle, StatefulInteractiveElement as _, Styled, Subscription, Window, canvas, div,
+    fill, prelude::FluentBuilder as _, px,
 };
 use lobby_client::{Issue, LobbyState, UiEffect, Volume};
 
@@ -19,11 +12,12 @@ use super::place::FOLDED_SHEET_W;
 use crate::appearance;
 use crate::components::VoiceBarActions;
 use crate::components::voice::VoiceFace;
-use crate::kit::ActiveTheme as _;
 use crate::scale::{device_in, u};
 use crate::ui::{
-    self, Surface,
+    self, ActiveTheme as _, FocusTrapElement as _, Scrollbar, SliderEvent, SliderState, Surface,
+    TestSupportExt as _,
     motion::{Reveal, Side},
+    scrollbar::ScrollbarMode,
 };
 use crate::{
     components::{ISLAND_GAP, MediaImages, SURFACE_PAD, Sharer},
@@ -298,7 +292,7 @@ impl MemberList {
     /// folded sheet's rounded corners.
     fn list(&mut self, chrome: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((groups, before_ready)) = self.ensure_groups(cx) else {
-            return gpui_kit::Empty.into_any_element();
+            return Empty.into_any_element();
         };
         let top_pad = if chrome { RING_PAD } else { SURFACE_PAD };
         let members = self.member_list(&groups, ui::voice_group(), before_ready, window, cx);
@@ -388,7 +382,7 @@ impl MemberList {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + gpui_kit::Styled + use<> {
+    ) -> impl IntoElement + Styled + use<> {
         Surface::Sheet
             .div(Corners::all(SHEET_RADIUS), cx)
             .bg(self.list_surface(cx))
@@ -468,7 +462,7 @@ pub fn unfolded_sheet(
         .child({
             let sheet = div()
                 .id("members-sheet")
-                .role(gpui_kit::Role::Dialog)
+                .role(Role::Dialog)
                 .aria_label("Members")
                 .when(open, |d| d.track_focus(focus))
                 .absolute()

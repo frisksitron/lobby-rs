@@ -2,9 +2,9 @@
 //! the presence dot: green when online, amber crescent when idle, red bar for Do Not Disturb,
 //! and grey when offline.
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, ElementId, Hsla, ImageSource, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, base::spring, div, prelude::FluentBuilder as _,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use lobby_protocol::{Presence, VoiceState};
 
@@ -12,9 +12,11 @@ use crate::components::{
     Avatar,
     tokens::{AvatarSize, idle_color},
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::motion;
+use crate::ui::{
+    ActiveTheme as _,
+    motion::{self, spring},
+};
 
 const SPEAKING_RING: f32 = 1.5;
 const SPEAKING_GAP: f32 = 1.5;

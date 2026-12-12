@@ -5,7 +5,7 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use gpui_kit::{Context, Task};
+use gpui::{Context, Task};
 use lobby_client::{Issue, IssueKind, Issues, LobbyOrigin};
 
 pub const KEEP_FOR: Duration = Duration::from_secs(10 * 60);

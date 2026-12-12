@@ -3,17 +3,17 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     App, Bounds, ClipboardItem, ElementId, Entity, ExternalPaths, FileDropEvent, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
-    ScrollDelta, ScrollEvent, ScrollSource, Size, TouchPhase, Window,
-    base::test_support::{ElementSnapshot, snapshots},
-    point,
-    test::TestWindowExt as _,
+    ScrollDelta, ScrollEvent, ScrollSource, Size, TouchPhase, Window, point,
 };
 
 use super::{pipe::draw_for_driver, scenario::PenStep};
-use crate::shell::{IDLE_AFTER, Shell};
+use crate::{
+    shell::{IDLE_AFTER, Shell},
+    ui::test_probe::{ElementSnapshot, TestWindowExt as _, snapshots},
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WindowStep {
@@ -98,8 +98,8 @@ pub fn element_bounds(window: &Window, id: &str) -> Option<Bounds<Pixels>> {
         .map(|s| s.bounds())
 }
 
-/// Where an element is drawn among gpui-component's layers, lowest first: the app, each dialog in
-/// the order it opened, then the notifications.
+/// Where an element is drawn among Lobby's `ui::Root` layers, lowest first: the app, each dialog
+/// in the order it opened, then the notifications.
 fn layer(path: &[ElementId]) -> u64 {
     path.iter()
         .find_map(|id| match id {
@@ -112,9 +112,10 @@ fn layer(path: &[ElementId]) -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether a dialog drawn above `target` is mounted. Under an open dialog a click lands on its
-/// backdrop, and one still leaving after it closed (gpui-kit's 250 ms exit) takes the click from
-/// the field beneath, so the text typed next goes nowhere.
+/// Whether an active dialog drawn above `target` is mounted. Under an open dialog a click lands
+/// on its backdrop. Once closed, `ui::dialog` drops interactive state immediately and fades a
+/// non-interactive 120 ms `Leaving` ghost without `test_support()`, so only active dialogs cover
+/// clicks.
 fn covered(window: &Window, target: &ElementSnapshot) -> bool {
     let under = layer(target.path());
     snapshots(window).iter().any(|s| {
@@ -198,15 +199,12 @@ fn drag(window: &mut Window, id: &str, by: (f32, f32), cx: &mut App) -> Result<(
     let modifiers = window.modifiers();
     let at = |i: usize| {
         let t = i as f32 / DRAG_MOVES as f32;
-        point(
-            from.x + gpui_kit::px(by.0 * t),
-            from.y + gpui_kit::px(by.1 * t),
-        )
+        point(from.x + gpui::px(by.0 * t), from.y + gpui::px(by.1 * t))
     };
     let across = if by.0.abs() >= by.1.abs() {
-        point(from.x, from.y + gpui_kit::px(DRAG_START))
+        point(from.x, from.y + gpui::px(DRAG_START))
     } else {
-        point(from.x + gpui_kit::px(DRAG_START), from.y)
+        point(from.x + gpui::px(DRAG_START), from.y)
     };
     let mut events = vec![
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -324,7 +322,7 @@ fn drop_files(
 
 /// Hover styles and tooltips go, so a shot shows the resting state.
 pub fn rest_pointer(window: &mut Window, cx: &mut App) {
-    let away = point(gpui_kit::px(-10_000.), gpui_kit::px(-10_000.));
+    let away = point(gpui::px(-10_000.), gpui::px(-10_000.));
     let modifiers = window.modifiers();
     window.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
@@ -346,9 +344,9 @@ pub fn rest_pointer(window: &mut Window, cx: &mut App) {
 
 pub fn resize_target(action: &str) -> Option<Size<Pixels>> {
     let (w, h) = action.strip_prefix("resize:")?.split_once('x')?;
-    Some(gpui_kit::size(
-        gpui_kit::px(w.parse().ok()?),
-        gpui_kit::px(h.parse().ok()?),
+    Some(gpui::size(
+        gpui::px(w.parse().ok()?),
+        gpui::px(h.parse().ok()?),
     ))
 }
 
@@ -460,7 +458,7 @@ pub fn perform(
             draw_for_driver(window, cx, |window, cx| window.input(text, cx));
         }
         WindowStep::Press(key) => {
-            gpui_kit::Keystroke::parse_with_os(key, cx.platform_info().os)
+            gpui::Keystroke::parse_with_os(key, cx.platform_info().os)
                 .map_err(|e| StepError::BadKey(key.clone(), e.to_string()))?;
             draw_for_driver(window, cx, |window, cx| window.press(key, cx));
         }
@@ -495,12 +493,12 @@ fn action(
         ("key-up:", true, false),
     ] {
         if let Some(key) = name.strip_prefix(prefix) {
-            let keystroke = gpui_kit::Keystroke::parse_with_os(key, cx.platform_info().os)
+            let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os)
                 .map_err(|error| StepError::BadKey(key.into(), error.to_string()))?;
             let event = if release {
-                PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke })
+                PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
             } else {
-                PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                PlatformInput::KeyDown(gpui::KeyDownEvent {
                     keystroke,
                     is_held: held,
                     prefer_character_input: false,

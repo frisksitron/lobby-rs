@@ -1,7 +1,7 @@
 //! The sizes and colours the Lobby UI shares, by name. The kit theme has the rest.
 
-use crate::kit::Theme;
-use gpui_kit::Hsla;
+use crate::ui::Theme;
+use gpui::Hsla;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AvatarSize {
@@ -119,7 +119,7 @@ pub fn mark_on_dark(mark: Hsla) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::hsla;
+    use gpui::hsla;
 
     #[test]
     fn white_initials_read_on_every_mark_and_its_lifted_shade() {

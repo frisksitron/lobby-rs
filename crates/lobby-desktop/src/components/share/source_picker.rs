@@ -14,15 +14,11 @@
 
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
-use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle,
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Render,
-    RenderImage, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{Scrollbar, ScrollbarAxis},
-    div, img,
-    prelude::FluentBuilder as _,
+    RenderImage, Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use lobby_client::{ScreenSource, SourceId, SourceKind, Thumbnail, copy};
@@ -33,13 +29,11 @@ use crate::components::{
     controls::{DIALOG_HEADER_H, DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header},
     page_select, section_label, truncated_text,
 };
-use crate::kit::{
-    ActiveTheme as _,
-    searchable_list::{SearchableListItem, SearchableVec},
-    select::SelectState,
-};
 use crate::scale::{design_viewport, u};
-use crate::ui::{self, Spinner};
+use crate::ui::{
+    self, ActiveTheme as _, IconName, Scrollbar, ScrollbarAxis, Spinner, TestSupportExt as _,
+    select::{SelectItem, SelectState},
+};
 
 /// The dialog's width in design pixels; the window's margins can make it narrower.
 pub const PICKER_W: f32 = 580.;
@@ -65,13 +59,11 @@ pub type PickHandler = Rc<dyn Fn(&ScreenSource, Quality, bool, &mut Window, &mut
 type Pick = Rc<dyn Fn(&ScreenSource, &mut Window, &mut App)>;
 
 /// A quality's line in the select: its name, then what it needs, so the choice carries its cost.
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct QualityLine(Quality);
 
-type Qualities = SearchableVec<QualityLine>;
-
 impl QualityLine {
-    fn id(&self) -> &'static str {
+    fn id(self) -> &'static str {
         match self.0 {
             Quality::UpTo1080 => "share-quality-1080p",
             Quality::UpTo1440 => "share-quality-1440p",
@@ -80,39 +72,36 @@ impl QualityLine {
     }
 }
 
-impl SearchableListItem for QualityLine {
-    type Value = Quality;
-
-    fn title(&self) -> SharedString {
+impl SelectItem for QualityLine {
+    fn label(&self) -> SharedString {
         copy::quality_label(self.0).into()
     }
 
-    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .id(self.id())
-            .flex()
-            .items_center()
-            .gap_2()
-            .whitespace_nowrap()
-            .child(copy::quality_label(self.0))
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(copy::quality_need(self.0)),
-            )
-            .test_support()
-    }
-
-    fn value(&self) -> &Quality {
-        &self.0
+    fn render_item(&self, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        Some(
+            div()
+                .id(self.id())
+                .flex()
+                .items_center()
+                .gap_2()
+                .whitespace_nowrap()
+                .child(copy::quality_label(self.0))
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(copy::quality_need(self.0)),
+                )
+                .test_support()
+                .into_any_element(),
+        )
     }
 }
 
-/// The picker's body inside the kit dialog. An entity, so the list re-renders by itself when the
+/// The picker's body inside the dialog. An entity, so the list re-renders by itself when the
 /// sources arrive.
 pub struct PickerView {
     pub model: PickerModel,
-    quality: Entity<SelectState<Qualities>>,
+    quality: Entity<SelectState<QualityLine>>,
     audio: bool,
     on_pick: PickHandler,
     focus: Vec<FocusHandle>,
@@ -132,8 +121,8 @@ impl PickerView {
             .detach();
         let lines = QUALITIES.map(|row| QualityLine(row.quality)).to_vec();
         let select = cx.new(|cx| {
-            let mut select = SelectState::new(Qualities::new(lines), None, window, cx);
-            select.set_selected_value(&quality, window, cx);
+            let mut select = SelectState::new(lines, None, window, cx);
+            select.set_selected_value(&QualityLine(quality), window, cx);
             select
         });
         Self {
@@ -394,7 +383,7 @@ fn item(ids: &Ids, e: &Entry, on_pick: &Pick, cx: &App) -> Stateful<Div> {
     }
     let (pick, chosen) = (on_pick.clone(), e.source.clone());
     let (key_pick, key_chosen) = (on_pick.clone(), e.source.clone());
-    base.role(gpui_kit::Role::Button)
+    base.role(Role::Button)
         .aria_label(e.source.name.clone())
         .when_some(e.focus, |d, f| d.track_focus(f))
         .key_context(ui::PRESSABLE)
@@ -491,7 +480,7 @@ impl Render for PickerView {
         let quality = self.quality.clone();
         let audio = self.audio;
         let pick: Pick = Rc::new(move |source, window, cx| {
-            if let Some(quality) = quality.read(cx).selected_value().copied() {
+            if let Some(quality) = quality.read(cx).selected_value().map(|q| q.0) {
                 handler(source, quality, audio, window, cx);
             }
         });
@@ -617,7 +606,7 @@ impl Render for PickerView {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(muted)
                                             .child("Quality"),
                                     )
@@ -643,7 +632,7 @@ impl Render for PickerView {
                                             .id("share-audio-label")
                                             .cursor_pointer()
                                             .text_xs()
-                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(muted)
                                             .child("Audio")
                                             .on_click(cx.listener(|this, _, _, cx| {

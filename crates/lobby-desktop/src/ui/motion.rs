@@ -1,23 +1,27 @@
 //! Lobby's motion. What answers the person's own act (a switch's thumb, a popup or a sheet coming
 //! and going) eases out at full speed from the first frame. A press's release and what others
-//! set off (a new Message, typing, speaking) blend on a near-critical spring. Both are base's (the
-//! executor clock), so each lands on its target at once under reduced motion. GPUI has no
-//! transform: a surface moves by a content offset and a colour changes by a mix in OKLab.
+//! set off (a new Message, typing, speaking) blend on a near-critical spring. Both run on GPUI's
+//! executor clock via `motion_core`, so each lands on its target at once under reduced motion.
+//! GPUI has no transform: a surface moves by a content offset and a colour changes by a mix in
+//! OKLab.
 
 use std::{f32::consts::TAU, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     App, Background, ElementId, Hsla, InteractiveElement as _, ParentElement, Pixels, Point,
-    Styled, Window,
-    base::{Spring, Transition, spring, transition},
-    div, point,
+    Styled, Window, div, point,
 };
 
-use crate::{kit::Colorize as _, scale::u};
+pub use super::motion_core::{
+    Easing, LEAVING_DURATION, Leaving, Spring, Transition, ease_in_out_cubic, ease_out_cubic,
+    ease_out_quint, os_reduced_motion, reduced_motion, spring, transition,
+};
+use super::theme::Colorize as _;
+use crate::scale::u;
 
-/// Colour, press release, small marks: 95% in ~95 ms. It keeps its velocity when it turns, so a
-/// mark that comes and goes never jumps.
-pub const QUICK: Spring = Spring::new(Duration::from_millis(126));
+/// Colour, press release, small marks: 95% in ~95 ms (critically damped, response 126 ms). It
+/// keeps its velocity when it turns, so a mark that comes and goes never jumps.
+pub const QUICK: Spring = Spring::new(2486.673, 99.7331);
 /// A new row's spring, which sets off gently: no one asked for the row.
 const ARRIVE: Duration = Duration::from_millis(189);
 
@@ -223,7 +227,7 @@ impl Reveal {
 mod tests {
     use std::{cell::Cell, rc::Rc};
 
-    use gpui_kit::{Context, IntoElement, Render, TestAppContext, VisualTestContext};
+    use gpui::{Context, IntoElement, Render, TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -247,7 +251,7 @@ mod tests {
         });
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn a_closed_popup_is_drawn_until_its_fade_ends(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(false));
         let drawn = Rc::new(Cell::new(false));

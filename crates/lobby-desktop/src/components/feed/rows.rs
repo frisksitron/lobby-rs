@@ -11,7 +11,7 @@ use std::{
 use rustc_hash::FxHashMap;
 
 use chrono::NaiveDate;
-use gpui_kit::SharedString;
+use gpui::SharedString;
 use lobby_client::{
     LobbyState, Older, Phase, day_label, local_stamp,
     message_text::{EmoteMap, MentionNames, MessageText},

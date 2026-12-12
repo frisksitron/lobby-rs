@@ -9,13 +9,13 @@ mod common;
 use common::scripted::{in_lobby, input, join_voice, settle_until};
 use std::time::Duration;
 
-use gpui_kit::TestAppContext;
+use gpui::TestAppContext;
 use lobby_client::testing::frames;
 use lobby_desktop::QuitState;
 use lobby_desktop::automation::WindowStep;
 use lobby_protocol::Presence;
 
-#[gpui_kit::test]
+#[gpui::test]
 fn show_after_hide_replaces_the_window_and_keeps_the_shell(cx: &mut TestAppContext) {
     let mut w = in_lobby(cx, &[("bob", Presence::Online)]);
     join_voice(cx, &mut w);
@@ -101,7 +101,7 @@ fn show_after_hide_replaces_the_window_and_keeps_the_shell(cx: &mut TestAppConte
 
 /// The Lobby view's watch on its window moves with the window: a Message that came while the
 /// replacement was not the active window is seen once it is.
-#[gpui_kit::test]
+#[gpui::test]
 fn the_replacement_marks_the_feed_seen_when_it_is_activated(cx: &mut TestAppContext) {
     let mut w = in_lobby(cx, &[("bob", Presence::Online)]);
     let shell = w.o.shell.clone();
@@ -137,7 +137,7 @@ fn the_replacement_marks_the_feed_seen_when_it_is_activated(cx: &mut TestAppCont
 
 /// Quit while a Show still waits for the desktop: no window opens during the teardown, and a link
 /// that came with the Show is not opened.
-#[gpui_kit::test]
+#[gpui::test]
 fn quit_cancels_a_show_that_is_still_waiting(cx: &mut TestAppContext) {
     let w = in_lobby(cx, &[("bob", Presence::Online)]);
     let shell = w.o.shell.clone();
@@ -172,7 +172,7 @@ fn quit_cancels_a_show_that_is_still_waiting(cx: &mut TestAppContext) {
 
 /// The Member brings the minimized window back without Show (the dock, Alt+Tab): Lobby no longer
 /// counts it as hidden, so the close button hides it again and a Show from the tray leaves it be.
-#[gpui_kit::test]
+#[gpui::test]
 fn a_window_brought_back_by_the_member_can_be_hidden_again(cx: &mut TestAppContext) {
     use std::cell::Cell;
     thread_local! {
@@ -225,7 +225,7 @@ fn a_window_brought_back_by_the_member_can_be_hidden_again(cx: &mut TestAppConte
 
 /// A desktop that cannot minimize a window (sway) would leave a hidden window in plain sight, and
 /// the Shell cannot be without one: the close button quits, as it does with no tray icon.
-#[gpui_kit::test]
+#[gpui::test]
 fn a_desktop_that_cannot_minimize_has_the_close_button_quit(cx: &mut TestAppContext) {
     use std::cell::Cell;
     thread_local! {

@@ -7,17 +7,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{
-        ElementExt as _, POPUP_PRIORITY, Popover, Positioner, Scrollbar, ScrollbarAxis, v_flex,
-    },
-    canvas, deferred, div,
-    prelude::FluentBuilder as _,
-    relative,
+use gpui::{
+    Anchor, Animation, AnimationExt as _, AnyElement, App, ClickEvent, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, RenderOnce,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas,
+    deferred, div, prelude::FluentBuilder as _, relative,
 };
 use lobby_client::{
     Issue, IssueAction, IssueKind, LobbyState, Severity, Source, copy, local_date_time, local_time,
@@ -25,11 +19,12 @@ use lobby_client::{
 };
 use lobby_protocol::{AccessRequestId, UnixMs};
 
-use crate::kit::ActiveTheme as _;
 use crate::scale::{design_viewport, u};
 use crate::ui::{
-    self, Icon,
+    self, ActiveTheme as _, ElementExt as _, Icon, IconName, POPUP_PRIORITY, Popover, Positioner,
+    Scrollbar, ScrollbarAxis, TestSupportExt as _,
     motion::{Reveal, Side},
+    v_flex,
 };
 use crate::{
     auth::screen::{Tone, tone_text},
@@ -314,7 +309,7 @@ impl RenderOnce for NotificationBell {
         let (scroll, heights) = if reveal.is_drawn() {
             let scroll = window
                 .use_keyed_state("notification-sections-scroll", cx, |_, _| {
-                    gpui_kit::ScrollHandle::new()
+                    ScrollHandle::new()
                 })
                 .read(cx)
                 .clone();
@@ -324,7 +319,7 @@ impl RenderOnce for NotificationBell {
                 .clone();
             (scroll, heights)
         } else {
-            (gpui_kit::ScrollHandle::new(), RowHeights::default())
+            (ScrollHandle::new(), RowHeights::default())
         };
         let stood = window
             .use_keyed_state("notification-center-stood", cx, |_, _| {
@@ -372,6 +367,7 @@ impl RenderOnce for NotificationBell {
             .open(open)
             .on_open_change(move |open, window, cx| on_open_change(*open, window, cx))
             .content(move |_, _, cx| {
+                let stood = stood.clone();
                 let surface = list(cx).on_prepaint(move |bounds, window, _| {
                     stood.set(bounds.origin - reveal.offset(Side::Top, window));
                 });
@@ -411,7 +407,7 @@ fn decision_row(
     let key = row.id.as_str().to_owned();
     let decide = |what: Decide| {
         let (f, id) = (on_decide.cloned(), row.id.clone());
-        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             if let Some(f) = &f {
                 f(id.clone(), what, window, cx);
             }
@@ -586,7 +582,7 @@ fn connection_entry(
 
 pub struct Viewport<'a> {
     pub max_h: f32,
-    pub scroll: &'a gpui_kit::ScrollHandle,
+    pub scroll: &'a ScrollHandle,
     pub heights: &'a RowHeights,
 }
 
@@ -630,7 +626,7 @@ pub fn render_list(
             div()
                 .text_size(u(BODY_TEXT_SIZE))
                 .line_height(u(BODY_LINE_HEIGHT))
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg)
                 .child("Notifications"),
         )
@@ -679,7 +675,7 @@ pub fn render_list(
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
                             .child("You're all caught up"),
                     )

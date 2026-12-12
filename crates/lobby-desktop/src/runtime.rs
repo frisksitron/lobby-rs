@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::Global;
+use gpui::Global;
 use tokio::runtime::{Handle, Runtime};
 
 /// Last resort when the app is torn down with tasks still running.

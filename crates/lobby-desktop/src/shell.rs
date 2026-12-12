@@ -46,13 +46,11 @@ pub use switch::SwitchTarget;
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, DisplayId, Entity,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Render,
-    SharedString, Size, Styled as _, Subscription, Task, Window, WindowBounds, WindowOptions,
-    actions,
-    base::input::{InputEvent, InputState},
-    div,
+use gpui::{
+    AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Bounds, Context, DisplayId, Div,
+    Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    Pixels, Point, Render, SharedString, Size, Stateful, StyleRefinement, Styled as _,
+    Subscription, Task, Window, WindowBounds, WindowOptions, actions, div,
 };
 use lobby_client::{
     Client, ClientStore, ClientTask, DeviceSetup, EntryIntent, EntryStep, EntryView, Intent, Issue,
@@ -76,12 +74,16 @@ use crate::{
     host::{self, single_instance},
     in_window,
     issues::IssueCenter,
-    kit::{TitleBar, WindowExt as _},
     lobbies::{Lobbies, LobbiesEvent},
     lobby_icons::{LobbyIcons, icons_of},
     lobby_view::{LobbyView, LobbyViewEvent, Shared, VoiceDevices},
     session_entity::{SessionEntity, SessionUiEvent},
     settings::{SettingsView, voice_shared},
+    ui::{
+        Root, TitleBar, WindowExt as _,
+        dialog::DialogId,
+        input::{InputEvent, InputState},
+    },
     window_bounds,
 };
 
@@ -294,18 +296,18 @@ pub struct Shell {
     /// The Settings page, over whatever route the person is on while it is open.
     pub settings: Option<Entity<SettingsView>>,
     settings_events: Option<Subscription>,
-    settings_return_focus: Option<gpui_kit::FocusHandle>,
+    settings_return_focus: Option<FocusHandle>,
     /// What Sign In says once the URL step reached the Lobby (a session that ended before its
     /// READY, so its `LobbyInfo` had to be fetched again).
     auth_next: Option<(LobbyOrigin, Feedback)>,
     /// A Sign Out on its way (local first, then the Lobby is told); the Quit flow awaits it.
     signing_out: Option<Task<()>>,
     switching: Option<Task<()>>,
-    pub pending_switch: Option<(SwitchTarget, crate::kit::dialog::DialogId)>,
+    pub pending_switch: Option<(SwitchTarget, DialogId)>,
     /// The Lobby a switch left, while the person is on another Lobby's Sign In: its Back goes
     /// there (it still has its tokens).
     pub back_to: Option<LobbyOrigin>,
-    pub add_lobby: Option<(Entity<AddLobbyView>, crate::kit::dialog::DialogId)>,
+    pub add_lobby: Option<(Entity<AddLobbyView>, DialogId)>,
     add_events: Option<Subscription>,
     /// Another Lobby's action from its menu in the switcher, on a Session of its own.
     errand: Option<lobby_menu::Errand>,
@@ -332,8 +334,8 @@ impl Shell {
         deps: ShellDeps,
         exit: Exit,
         cx: &mut App,
-    ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Shell>)>> {
-        gpui_kit::base::Root::register_plugin(cx, |_, cx| commands::CommandKeys::new(cx));
+    ) -> Task<gpui::Result<(AnyWindowHandle, Entity<Shell>)>> {
+        Root::register_plugin(cx, |_, cx| commands::CommandKeys::new(cx));
         appearance::apply(&deps.persisted.settings, cx);
         voice_shared::follow_settings(&deps.persisted.settings, cx);
         let options = Self::window_options(&deps.window, None, cx);
@@ -355,20 +357,33 @@ impl Shell {
         options: WindowOptions,
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<Self> + 'static,
-    ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<Self>)>> {
-        let opening = gpui_kit::open_window(options, cx, build);
+    ) -> Task<gpui::Result<(AnyWindowHandle, Entity<Self>)>> {
+        let opening = cx.open_window(options, move |window, cx| {
+            let view = build(window, cx);
+            cx.new(|cx| {
+                #[cfg(target_os = "windows")]
+                {
+                    let mut root = Root::new(view, window, cx);
+                    root.style().background = Some(gpui::transparent_black().into());
+                    root
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    Root::new(view, window, cx)
+                }
+            })
+        });
         cx.spawn(async move |cx| {
-            let opened = opening.await?;
-            #[cfg(target_os = "windows")]
-            opened.0.update(cx, |_, window, cx| {
-                gpui_kit::base::Root::update(window, cx, |root, _, cx| {
-                    root.style().background = Some(gpui_kit::transparent_black().into());
-                    cx.notify();
-                });
+            let window = opening.await?;
+            let view = cx.update(|cx| {
+                window.read_with(cx, |root, _| {
+                    root.view()
+                        .clone()
+                        .downcast::<Self>()
+                        .expect("Root wraps Shell")
+                })
             })?;
-            #[cfg(not(target_os = "windows"))]
-            let _ = cx;
-            Ok(opened)
+            Ok((window.into(), view))
         })
     }
 
@@ -397,13 +412,13 @@ impl Shell {
             focus: setup.focus,
             show: setup.show,
             #[cfg(target_os = "windows")]
-            window_background: gpui_kit::WindowBackgroundAppearance::Blurred,
+            window_background: gpui::WindowBackgroundAppearance::Blurred,
             #[cfg(target_os = "linux")]
             app_id: Some(crate::host_env::APP_ID.to_owned()),
-            // GNOME grants no server-side decorations, and the kit draws its window controls only
-            // for a client-decorated window: ask for those everywhere.
+            // GNOME grants no server-side decorations, and our title bar draws its window
+            // controls only for a client-decorated window: ask for those everywhere.
             #[cfg(target_os = "linux")]
-            window_decorations: Some(gpui_kit::WindowDecorations::Client),
+            window_decorations: Some(gpui::WindowDecorations::Client),
             ..TitleBar::window_options()
         }
     }
@@ -515,7 +530,7 @@ impl Shell {
                 &url,
                 window,
                 |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::PressEnter { shift: false, .. } => this.connect(window, cx),
+                    InputEvent::PressEnter { secondary: false } => this.connect(window, cx),
                     InputEvent::Change => this.address_edited(cx),
                     _ => {}
                 },
@@ -1237,39 +1252,33 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Base Root embeds Shell without caching, so every window draw renders it once.
+        // Root embeds Shell without caching, so every window draw renders it once.
         #[cfg(feature = "automation")]
         {
             self.frames = self.frames.saturating_add(1);
         }
-        let content = self.content(window, cx);
-        #[cfg(target_os = "linux")]
-        return crate::components::dim_for_dialogs(content, window, cx);
-        #[cfg(not(target_os = "linux"))]
-        content
+        self.content(window, cx)
     }
 }
 
 impl Shell {
-    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Any key or click ends idle; capture runs before the views handle it.
-        let input = |el: gpui_kit::Stateful<gpui_kit::Div>, cx: &mut Context<Self>| {
+        let input = |el: Stateful<Div>, cx: &mut Context<Self>| {
             el.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.on_input(cx)))
                 .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.on_input(cx)))
         };
-        let screen = |body: gpui_kit::AnyElement,
-                      bar: AppTitleBar,
-                      window: &Window,
-                      cx: &mut Context<Self>| {
-            let shell = input(div().id("shell"), cx)
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(crate::ui::window_chrome(cx))
-                .child(bar.chrome())
-                .child(crate::ui::full_page(body, cx));
-            crate::scale::round_to_window(shell, window, cx).into_any_element()
-        };
+        let screen =
+            |body: AnyElement, bar: AppTitleBar, window: &Window, cx: &mut Context<Self>| {
+                let shell = input(div().id("shell"), cx)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(crate::ui::window_chrome(cx))
+                    .child(bar.chrome())
+                    .child(crate::ui::full_page(body, cx));
+                crate::scale::round_to_window(shell, window, cx).into_any_element()
+            };
         if self.quit != QuitState::Running {
             let current = self.current_origin().map(|o| {
                 let lobbies = self.lobbies.read(cx);
@@ -1308,8 +1317,8 @@ impl Shell {
         match &self.route {
             Route::Lobby(lobby) => input(div().id("shell").size_full(), cx)
                 .child(
-                    gpui_kit::AnyView::from(lobby.view.clone())
-                        .cached(gpui_kit::StyleRefinement::default().size_full()),
+                    AnyView::from(lobby.view.clone())
+                        .cached(StyleRefinement::default().size_full()),
                 )
                 .into_any_element(),
             Route::LobbyUrl(step) => {

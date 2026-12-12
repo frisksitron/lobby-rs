@@ -7,13 +7,9 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _,
-    Window,
-    assets::IconName,
-    base::input::{InputEvent, InputState},
-    div,
+use gpui::{
+    App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _,
 };
 use lobby_client::{
@@ -29,10 +25,12 @@ use lobby_protocol::{BlobId, Username};
 use super::{GROUP_GAP, group, section};
 use crate::{
     components::{BannerOverlay, BannerStage, BannerStageState, MediaImages, STAGE_W, picture},
-    kit::ActiveTheme as _,
     scale::{design_viewport, u},
     session_entity::{SessionEntity, SessionUiEvent},
-    ui,
+    ui::{
+        self, ActiveTheme as _, IconName, TestSupportExt as _,
+        input::{InputEvent, InputState},
+    },
 };
 
 /// Keeps the stage inside Settings' centered content column (`COLUMN_MAX_W - 2 * PAGE_INSET`).
@@ -88,7 +86,7 @@ impl ProfileSettingsView {
         let mut subscriptions = vec![
             cx.observe(&stage, |_, _, cx| cx.notify()),
             cx.subscribe_in(&name, window, |this, _, ev: &InputEvent, _, cx| match ev {
-                InputEvent::PressEnter { shift: false, .. } => this.save_name(cx),
+                InputEvent::PressEnter { secondary: false } => this.save_name(cx),
                 InputEvent::Change => {
                     this.taken = false;
                     cx.notify();
@@ -476,7 +474,7 @@ impl Render for ProfileSettingsView {
         let saving_name = self.running(AccountOp::Rename, cx);
         let name_change = self.name_change(cx);
         let can_save_name = !saving_name && matches!(name_change, Ok(Some(_)));
-        let name_note: Option<(SharedString, gpui_kit::Hsla)> = if self.taken {
+        let name_note: Option<(SharedString, Hsla)> = if self.taken {
             Some((copy::NAME_TAKEN.into(), danger))
         } else {
             let typed = self.name.read(cx).value();
@@ -584,19 +582,18 @@ impl Render for ProfileSettingsView {
         } else {
             "Choose banner…"
         };
-        let picture_hint: Option<(SharedString, gpui_kit::Hsla)> =
-            if let Some(err) = self.error.clone() {
-                Some((err, danger))
-            } else if zoom_armed {
-                Some(("Drag to position · Scroll to zoom".into(), muted))
-            } else if has_source {
-                Some((
-                    "Drag to position · Click, then scroll to zoom".into(),
-                    muted,
-                ))
-            } else {
-                None
-            };
+        let picture_hint: Option<(SharedString, Hsla)> = if let Some(err) = self.error.clone() {
+            Some((err, danger))
+        } else if zoom_armed {
+            Some(("Drag to position · Scroll to zoom".into(), muted))
+        } else if has_source {
+            Some((
+                "Drag to position · Click, then scroll to zoom".into(),
+                muted,
+            ))
+        } else {
+            None
+        };
         let actions = div()
             .w(u(stage_w))
             .flex()

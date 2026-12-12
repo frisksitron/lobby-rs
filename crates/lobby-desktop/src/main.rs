@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{AnyWindowHandle, App, Entity, QuitMode};
+use gpui::{AnyWindowHandle, App, Entity, QuitMode};
 use lobby_client::{
     Client, ClientStore, HttpPolicy, KeyringTokenStore, LobbyOrigin, MemoryTokenStore, OpenedStore,
     Paths, Persisted, TokenStore, update::ReleaseFeed,
@@ -45,6 +45,13 @@ fn main() -> anyhow::Result<()> {
         .is_some_and(|arg| arg == lobby_client::media::ENCODER_PROBE_FLAG)
     {
         std::process::exit(lobby_client::media::run_encoder_probe());
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == lobby_desktop::gallery::COMPONENTS_FLAG)
+    {
+        lobby_desktop::gallery::run();
+        return Ok(());
     }
     lobby_desktop::tune_allocator();
     let mut clock = StartupClock::new();
@@ -178,9 +185,8 @@ fn main() -> anyhow::Result<()> {
                 cx.update(|cx| cx.refresh_windows());
             })
             .detach();
-            gpui_kit::init(cx);
             lobby_desktop::ui::init(cx);
-            clock.step("gpui-kit");
+            clock.step("ui");
             lobby_desktop::fonts::install(cx);
             clock.step("fonts");
             cx.set_app_identity(&env.aumid(), APP_NAME);

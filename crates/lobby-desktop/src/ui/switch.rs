@@ -1,5 +1,5 @@
-//! Lobby's switch. `base::Switch` owns the toggle: Space and Enter, focus, the accessibility role
-//! and the disabled state; this draws the track, the thumb and their travel.
+//! Lobby's switch built directly on `gpui`: Space and Enter activation, `:focus-visible` ring,
+//! `Role::Switch` accessibility, disabled state, and smooth thumb travel.
 //!
 //! ```ignore
 //! Switch::new("share-let-draw")
@@ -10,18 +10,20 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
-    AnyElement, App, Background, ElementId, IntoElement, ParentElement as _, Pixels,
-    Refineable as _, RenderOnce, SharedString, StyleRefinement, Styled, Window,
-    base::{self, SwitchThumb, SwitchTrack, transition},
+use gpui::{
+    AnyElement, App, Background, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Refineable as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Toggled, Window, div,
     prelude::FluentBuilder as _,
 };
 
-use super::{contrast, focus, key, motion};
-use crate::{
-    kit::ActiveTheme as _,
-    scale::{device, u},
+use super::{
+    PRESSABLE, contrast, focus, focus_visible, key, motion,
+    motion_core::transition,
+    test_probe::{TestSupportExt as _, TestSupportMetaExt as _},
+    theme::ActiveTheme as _,
 };
+use crate::scale::{device, u};
 
 const TRACK: (f32, f32) = (36., 20.);
 const THUMB: f32 = 16.;
@@ -123,15 +125,14 @@ impl RenderOnce for Switch {
         } else {
             theme.radius
         };
-        let handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
-        let focused = handle.is_focused(window) && !self.embedded && !disabled;
+        let tab_stop = !self.embedded && !disabled;
+        let handle = focus_visible::keyed_focus_handle(self.id.clone(), tab_stop, window, cx);
+        let focused = focus_visible::is_handle_focus_visible(&handle, window, cx)
+            && !self.embedded
+            && !disabled;
 
-        // The thumb's place and the track's colour are geometry and paint, not semantic states: a
-        // checked style would outrank the instance style, and would colour the track at once
-        // while the thumb still travels. Both follow one value.
+        // The thumb's place and the track's colour follow one transition value so the track never
+        // jumps ahead of the travelling thumb.
         let on = transition(
             (self.id.clone(), "thumb"),
             if checked { 1_f32 } else { 0. },
@@ -140,13 +141,17 @@ impl RenderOnce for Switch {
             cx,
         );
         let sample = contrast::sample(on);
-        let track_bg = contrast::colours(cx).switch_tracks[sample];
+        let track_bg: Background = if disabled {
+            disabled_bg
+        } else {
+            contrast::colours(cx).switch_tracks[sample].into()
+        };
         let thumb_bg: Background = contrast::colours(cx).switch_thumbs[sample].into();
         let thumb_x: Pixels = device(track_w - thumb - INSET * 2., window) * on;
 
-        let mut track = SwitchTrack::new((self.id.clone(), "track"))
-            .checked(checked)
-            .disabled(disabled)
+        let mut track = div()
+            .id((self.id.clone(), "track"))
+            .relative()
             .w(u(track_w))
             .h(u(track_h))
             .flex_shrink_0()
@@ -156,13 +161,13 @@ impl RenderOnce for Switch {
             .border_1()
             .border_color(clear)
             .p_px()
-            .bg(track_bg)
-            .styles(|styles| styles.disabled(|style| style.bg(disabled_bg)));
+            .bg(track_bg);
         let ring: Option<AnyElement> = focused.then(|| focus::ring(track.style(), window, cx));
         let track = track
             .when(focused, |track| track.border_color(ring_color))
             .child(
-                SwitchThumb::new(checked)
+                div()
+                    .relative()
                     .rounded(radius)
                     .size(u(thumb))
                     .left(thumb_x)
@@ -171,20 +176,31 @@ impl RenderOnce for Switch {
             )
             .children(ring);
 
-        let on_change = self.on_change;
-        let mut root = base::Switch::new(self.id)
-            .checked(checked)
-            .disabled(disabled)
-            .tab_stop(!self.embedded)
-            .track_focus(&handle)
-            .styles(|styles| styles.disabled(|style| style.text_color(muted).cursor_not_allowed()))
-            .when_some(self.accessibility_label, |root, label| {
-                root.accessibility_label(label)
+        let on_click = self.on_change;
+        let mut root = div()
+            .id(self.id)
+            .role(Role::Switch)
+            .aria_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
             })
-            .when_some(on_change, |root, on_change| {
-                root.on_change(move |next, _, window, cx| on_change(next, window, cx))
+            .tab_stop(tab_stop)
+            .track_focus(&handle)
+            .when(tab_stop, |root| root.key_context(PRESSABLE))
+            .when(disabled, |root| root.text_color(muted).cursor_not_allowed())
+            .when_some(self.accessibility_label, |root, label| {
+                root.aria_label(label)
+            })
+            .when(!disabled, |root| {
+                root.when_some(on_click, |root, on_click| {
+                    root.on_click(move |_, window, cx| on_click(!checked, window, cx))
+                })
             });
         root.style().refine(&self.style);
         root.child(track)
+            .test_support()
+            .test_focus(&handle)
+            .test_disabled(disabled)
     }
 }

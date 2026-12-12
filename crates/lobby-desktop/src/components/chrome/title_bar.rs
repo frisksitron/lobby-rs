@@ -1,7 +1,7 @@
 //! The window's title bar, drawn by gpui-kit's `TitleBar`, which also moves the window. Every
 //! interactive child occludes, so a click on it is a click and not the start of a window drag.
 
-use gpui_kit::{
+use gpui::{
     Action as _, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Styled as _, Window, actions, div, hsla, prelude::FluentBuilder as _,
     transparent_black,
@@ -10,10 +10,10 @@ use gpui_kit::{
 #[cfg(target_os = "linux")]
 use super::linux_bar::LinuxBar as TitleBar;
 use crate::components::{SURFACE_PAD, avatar::stable_hash, tokens::MARK_COLORS};
-use crate::kit::ActiveTheme as _;
-#[cfg(not(target_os = "linux"))]
-use crate::kit::TitleBar;
 use crate::scale::u;
+use crate::ui::ActiveTheme as _;
+#[cfg(not(target_os = "linux"))]
+use crate::ui::TitleBar;
 
 /// Taller than the kit's 34 px, so the Lobby's name and the label breathe;
 /// toasts start below it.

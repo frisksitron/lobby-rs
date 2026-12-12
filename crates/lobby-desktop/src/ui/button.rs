@@ -1,7 +1,7 @@
-//! Lobby's button. `base::Button` owns press, Enter and Space, focus and the accessibility role;
-//! this adds Lobby's look for a [`Variant`] at a [`Size`], an icon, loading and a tooltip. A
-//! Main, Other and Destructive are keys that a press pushes down (`ui::key`). Quiet answers
-//! with colour alone.
+//! Lobby's button built directly on `gpui`: press, Enter and Space in [`PRESSABLE`],
+//! `:focus-visible`, `Role::Button` accessibility, Lobby's look for a [`Variant`] at a [`Size`],
+//! an icon, loading and a tooltip. A Main, Other and Destructive are keys that a press pushes down
+//! (`ui::key`). Quiet answers with colour alone.
 //!
 //! ```ignore
 //! Button::new("settings-toggle")
@@ -15,24 +15,23 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
-    AnyElement, App, Background, ClickEvent, ElementId, Entity, Hsla, InteractiveElement,
-    Interactivity, IntoElement, KeyBinding, MouseButton, NoAction, ParentElement, Pixels,
-    Refineable as _, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Toggled, Window,
-    base::{self, GlobalState, Selectable, StyledExt as _, h_flex},
-    div,
-    prelude::FluentBuilder as _,
-    relative, white,
+use gpui::{
+    AnyElement, App, Background, ClickEvent, Div, ElementId, Entity, FocusHandle, Hsla,
+    InteractiveElement, Interactivity, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    NoAction, ParentElement, Pixels, Refineable as _, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Toggled, Window, div,
+    prelude::FluentBuilder as _, relative, white,
 };
 
 use super::{
-    Icon, Size, Spinner, contrast, focus,
+    Icon, Size, Spinner, contrast, focus, focus_visible,
     key::{self, Key},
     motion,
+    style::{GlobalState, Selectable, h_flex},
+    test_probe::{TestSupportExt as _, TestSupportMetaExt as _},
+    theme::ActiveTheme as _,
     tooltip::with_tooltip,
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
 
 /// The key context of a control that Enter and Space press while it has the focus. GPUI runs a
@@ -63,7 +62,8 @@ pub enum Variant {
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
-    base: base::Button,
+    base: Stateful<Div>,
+    focus_override: Option<FocusHandle>,
     variant: Variant,
     size: Size,
     icon: Option<Icon>,
@@ -103,8 +103,9 @@ impl Button {
     pub fn new(id: impl Into<ElementId>) -> Self {
         let id = id.into();
         Self {
-            base: base::Button::new(id.clone()),
+            base: div().id(id.clone()),
             id,
+            focus_override: None,
             variant: Variant::default(),
             size: Size::default(),
             icon: None,
@@ -251,7 +252,15 @@ impl InteractiveElement for Button {
     fn interactivity(&mut self) -> &mut Interactivity {
         self.base.interactivity()
     }
+
+    fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_override = Some(focus_handle.clone());
+        self.base = self.base.track_focus(focus_handle);
+        self
+    }
 }
+
+impl StatefulInteractiveElement for Button {}
 
 #[derive(Clone, Copy)]
 pub(super) struct Paint {
@@ -387,6 +396,10 @@ pub(super) fn look(variant: Variant, size: Size, cx: &App) -> Look {
         }
     };
     let mut geometry = StyleRefinement::default()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
         .flex_shrink_0()
         .cursor_default()
         .h(size.height())
@@ -447,11 +460,11 @@ impl RenderOnce for Button {
         if let Some(bg) = self.active_bg {
             active.bg = bg.into();
         }
-        let focus = window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
-        let focused = focus.is_focused(window);
+        let focus = match self.focus_override {
+            Some(existing) => existing,
+            None => focus_visible::keyed_focus_handle(self.id.clone(), !self.disabled, window, cx),
+        };
+        let focused = focus_visible::is_handle_focus_visible(&focus, window, cx) && !self.disabled;
         let (loading, on_click) = (self.loading, self.on_click);
         // A menu's trigger has no command of its own: its popover opens on Enter and Space.
         let pressable = on_click.is_some();
@@ -509,7 +522,7 @@ impl RenderOnce for Button {
             (Some(hovered), None) => hovered.refinement(),
             (None, _) => StyleRefinement::default(),
         };
-        let (on_selected, on_disabled) = match key {
+        match key {
             // The face draws the fill and the edge in every state.
             Some(_) => {
                 let quiet = StyleRefinement::default()
@@ -517,17 +530,11 @@ impl RenderOnce for Button {
                     .border_color(clear)
                     .text_color(shown.fg);
                 base.style().refine(&quiet);
-                (quiet.clone(), quiet)
             }
             None => {
                 base.style().refine(&shown.refinement());
-                let (mut on_selected, mut on_disabled) =
-                    (selected.refinement(), disabled.refinement());
-                on_selected.refine(&instance);
-                on_disabled.refine(&instance);
-                (on_selected, on_disabled)
             }
-        };
+        }
         let icon_size = self.size.icon();
         let icon = self.icon.map(|icon| {
             if loading {
@@ -589,24 +596,19 @@ impl RenderOnce for Button {
                 style
             })
             .when(key.is_some(), |this| this.group(key::GROUP))
-            // Base puts the selected and disabled styles over the caller's, so the caller's are
-            // laid on again inside each.
-            .styles(|styles| {
-                styles
-                    .selected(|style| style.refine_style(&on_selected))
-                    .disabled(|style| style.refine_style(&on_disabled))
-            })
-            .selected(is_selected)
-            .disabled(self.disabled)
+            .role(Role::Button)
             .when_some(self.toggled, |this, on| {
                 this.aria_toggled(if on { Toggled::True } else { Toggled::False })
             })
             .track_focus(&focus)
-            .when(pressable, |this| this.key_context(PRESSABLE))
+            .tab_stop(!self.disabled)
+            .when(pressable && !self.disabled, |this| {
+                this.key_context(PRESSABLE)
+            })
             .when(focused && key.is_none(), |this| {
                 this.border_color(ring_color)
             })
-            .when_some(name, |this, name| this.accessibility_label(name))
+            .when_some(name, |this, name| this.aria_label(name))
             .when_some(tooltip.clone(), |this, text| this.aria_description(text))
             .children(face)
             .child(content)
@@ -630,17 +632,35 @@ impl RenderOnce for Button {
                 move |_, _, cx| press(&state, false, cx)
             })
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| press(&state, false, cx))
-            .map(|this| match (loading, on_click) {
+            .when(!self.disabled, |this| match (loading, on_click) {
                 (true, _) => this.on_click(|_, _, cx| cx.stop_propagation()),
-                (false, Some(on_click)) => {
-                    this.on_click(move |event, window, cx| on_click(event, window, cx))
-                }
+                (false, Some(on_click)) => this
+                    .on_click(move |event, window, cx| {
+                        if event.is_keyboard() {
+                            cx.stop_propagation();
+                        }
+                        on_click(event, window, cx);
+                    })
+                    .on_key_down(|ev: &KeyDownEvent, _, cx| {
+                        let mods = ev.keystroke.modifiers;
+                        if !mods.control
+                            && !mods.alt
+                            && !mods.platform
+                            && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                        {
+                            cx.stop_propagation();
+                        }
+                    }),
                 (false, None) => this,
             });
         let button = match tooltip {
             Some(text) => with_tooltip(button, text),
             None => button,
         };
-        button.children(ring)
+        button
+            .children(ring)
+            .test_support()
+            .test_focus(&focus)
+            .test_disabled(self.disabled)
     }
 }

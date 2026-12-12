@@ -96,7 +96,7 @@ struct World {
     transcript: std::fs::File,
     started: Instant,
     render: bool,
-    size: gpui_kit::Size<gpui_kit::Pixels>,
+    size: gpui::Size<gpui::Pixels>,
     focused: bool,
     /// How many mails to each address a `{code:…}` has already looked through, by whether the
     /// inbox is the second Lobby's.

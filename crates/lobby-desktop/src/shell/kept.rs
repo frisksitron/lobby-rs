@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use gpui_kit::Entity;
+use gpui::Entity;
 use lobby_client::LobbyOrigin;
 
 use crate::components::MediaImages;

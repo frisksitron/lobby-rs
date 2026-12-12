@@ -7,7 +7,7 @@
 use std::{sync::Arc, time::Instant};
 
 use futures_lite::future::yield_now;
-use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use lobby_client::{
     ClientTask, Intent, LobbyState, Phase, SessionHandle, SessionUpdate, Snapshot, UiEffects,
     Updates, VideoFeed,

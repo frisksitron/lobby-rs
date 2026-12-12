@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use gpui_kit::{
+use gpui::{
     Animation, AnimationExt as _, App, IntoElement, Refineable as _, RenderOnce, StyleRefinement,
     Styled, Window, bounce, div, ease_in_out,
 };
 
-use crate::kit::ActiveTheme as _;
+use super::theme::ActiveTheme as _;
 
 const BREATH: Duration = Duration::from_secs(2);
 const FADE: f32 = 0.5;
@@ -31,7 +31,7 @@ impl Styled for Skeleton {
 
 impl RenderOnce for Skeleton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut bar = div().w_full().h_4().bg(cx.theme().skeleton);
+        let mut bar = div().w_full().h_4().bg(cx.theme().muted);
         bar.style().refine(&self.style);
         bar.with_animation(
             "skeleton",

@@ -16,13 +16,10 @@ is no separate spec, and the Rust types in `lobby-protocol` are the wire contrac
   stays short and says voice, screen share, member and code in plain lowercase.
 - Make the desktop app delightful, and keep it usable in the small window (480×400). Build UI from
   `lobby-desktop/src/components` and the controls in `lobby-desktop/src/ui` before writing new
-  ones. `ui` draws Lobby's look on gpui-kit's unstyled `base` layer, and a control enters it once
-  two components use it. `ui` imports nothing from `components`, `lobby_client` or
-  `lobby_protocol`.
-- gpui-kit's styled layer (`gpui_kit::component`) is reached only through
-  `lobby-desktop/src/kit.rs`, which keeps what `base` has no primitive for: the theme, menus, the
-  select, dialogs, toasts, the title bar and the message scroller. `cargo xtask check-kit`
-  enforces this.
+  ones. `ui` is Lobby's self-owned UI layer built directly on `gpui` (`gpui-fast`), and a control
+  enters it once two components use it. `ui` imports nothing from `components`, `lobby_client` or
+  `lobby_protocol`. `cargo xtask check-ui` enforces this boundary, bans `gpui_kit`, blocks raw
+  colour literals in views, and audits GPUI `Global`s.
 - Never copy code from other projects into this repository. They are for ideas only.
 
 ## Dependency rules
@@ -109,7 +106,7 @@ cargo xtask check-toolchain
 cargo xtask check-comments
 cargo xtask check-px
 cargo xtask check-corners
-cargo xtask check-kit
+cargo xtask check-ui
 cargo xtask check-commits  # the subjects since the last tag
 cargo xtask check-deps
 cargo xtask check-api

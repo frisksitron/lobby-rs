@@ -1,18 +1,16 @@
 //! What is offered while an `@name` is typed in the composer: a small sheet that floats over the
 //! feed above the composer, so nothing moves when it comes and goes.
 
-use gpui_kit::{
+use gpui::{
     App, Corners, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, assets::IconName, div,
-    prelude::FluentBuilder as _,
+    SharedString, Styled as _, div, prelude::FluentBuilder as _,
 };
 use lobby_client::compose::MentionTarget;
 
 use super::mention_chip::fill;
 use crate::components::{Avatar, AvatarSize, Callback, ICON_SM, LINE_H, tokens::BORDER};
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{Icon, Surface};
+use crate::ui::{ActiveTheme as _, Icon, IconName, Surface, TestSupportExt as _};
 
 const WIDTH: f32 = 200.;
 const PAD: f32 = 4.;

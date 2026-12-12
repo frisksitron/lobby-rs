@@ -1,13 +1,9 @@
 //! The composer's attachments before Send: one row of file cards that scrolls sideways, so ten
 //! files never wrap and the composer grows by one fixed row only while drafts exist.
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window,
-    assets::IconName,
-    base::{InteractiveElementExt as _, ScrollableMask, h_flex},
-    div,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _,
 };
 use lobby_client::{DraftAttachment, DraftId, DraftState, Variant, picture};
@@ -20,7 +16,9 @@ use crate::components::{
     },
 };
 use crate::scale::u;
-use crate::ui;
+use crate::ui::{
+    self, IconName, InteractiveElementExt as _, ScrollableMask, TestSupportExt as _, h_flex,
+};
 
 const CHIP_H: f32 = 40.;
 const ROW_AIR: f32 = 4.;

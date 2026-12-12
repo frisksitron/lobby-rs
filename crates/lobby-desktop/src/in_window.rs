@@ -2,7 +2,7 @@
 //! the window it started in, and on Linux that window can be replaced (`shell/reopen.rs`) while
 //! the task waits: its `update_in` then fails and the bookkeeping it was to do is never done.
 
-use gpui_kit::{AppContext as _, AsyncApp, Context, WeakEntity, Window};
+use gpui::{AppContext as _, AsyncApp, Context, WeakEntity, Window};
 
 /// Runs `f` on `this` in the window it is now in. `None` when the view is gone, in no window, or
 /// the app is quitting (`AsyncApp::with_window` refuses then, as `update_in` did).

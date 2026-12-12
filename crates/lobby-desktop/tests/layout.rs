@@ -8,16 +8,16 @@ use common::{
     },
     tokio_rt,
 };
-use gpui_kit::{
+use gpui::{
     AppContext as _, Bounds, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
-    TestAppContext, VisualTestContext, px, size, test::TestWindowExt as _,
+    TestAppContext, VisualTestContext, px, size,
 };
 use lobby_client::testing::{FakeBehavior, FakeLobby, frames};
 use lobby_desktop::{
     automation::{self, WindowStep},
     components::{BAR_CONTROL_H, ISLAND_GAP, TITLE_BAR_HEIGHT},
-    kit::{Theme, WindowExt as _},
     lobby_view::{self, NARROW_BELOW, SIDE_ID},
+    ui::{Root, Theme, test_probe::TestWindowExt as _},
 };
 use lobby_protocol::{ClientMsg, ErrorBody, ErrorCode, PROTOCOL_VERSION, Presence, ServerMsg};
 
@@ -52,12 +52,11 @@ fn one(cx: &mut TestAppContext, o: &Opened, name: &'static str) -> Bounds<Pixels
 
 /// A source's picture box is reserved from the first frame: the thumbnail that arrives later fills
 /// it, and no tile, row or the list around them moves or changes size.
-#[gpui_kit::test]
+#[gpui::test]
 fn picker_boxes_are_reserved_so_thumbnails_move_nothing(cx: &mut TestAppContext) {
     use lobby_client::{ScreenSource, SourceId, synthetic_thumbnail};
     use lobby_desktop::components::{PickerModel, PickerView};
 
-    cx.update(gpui_kit::init);
     cx.update(lobby_desktop::ui::init);
     let source = |id, name: &str| ScreenSource {
         id,
@@ -123,7 +122,7 @@ fn picker_boxes_are_reserved_so_thumbnails_move_nothing(cx: &mut TestAppContext)
     let thumb = find(cx, "picker-screen-thumbnail-0").unwrap();
     cx.update(|window, _| {
         let scale = window.scale_factor();
-        let expected_radii = gpui_kit::Corners::all(px(4.).scale(scale));
+        let expected_radii = gpui::Corners::all(px(4.).scale(scale));
         let quads = window.painted_quads();
         // GPUI splits a rounded quad with a background into a square interior fill and rounded
         // corner strips, all sharing the element's bounds.
@@ -179,7 +178,7 @@ fn bob_is_in_voice(cx: &mut TestAppContext, w: &Scripted) {
     });
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn joining_voice_keeps_controls_in_the_box_and_shifts_nothing_below(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     for (width, height, key) in [(680., 480., "enter"), (480., 400., "space")] {
@@ -276,7 +275,7 @@ fn joining_voice_keeps_controls_in_the_box_and_shifts_nothing_below(cx: &mut Tes
     }
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn every_member_row_has_one_height_and_its_name_stays_put_through_joining_voice(
     cx: &mut TestAppContext,
 ) {
@@ -318,7 +317,7 @@ fn every_member_row_has_one_height_and_its_name_stays_put_through_joining_voice(
     );
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn nothing_moves_through_a_lost_connection_a_failed_send_and_the_return(cx: &mut TestAppContext) {
     let mut w = in_layout_lobby(cx);
     const SURFACES: [&str; 5] = [
@@ -370,7 +369,9 @@ fn nothing_moves_through_a_lost_connection_a_failed_send_and_the_return(cx: &mut
         m["lobby"]["notifications"].as_array().unwrap().len() == 1
     });
     let toasts = cx
-        .update_window(w.o.window, |_, window, cx| window.notifications(cx).len())
+        .update_window(w.o.window, |_, window, cx| {
+            Root::read(window, cx).map_or(0, Root::toast_count)
+        })
         .unwrap();
     assert_eq!(toasts, 1, "said as a toast");
     assert_eq!(bounds(cx, &w.o, &SURFACES), before, "failed send");
@@ -381,7 +382,7 @@ fn nothing_moves_through_a_lost_connection_a_failed_send_and_the_return(cx: &mut
 
 /// Every auth screen fits the small window under the title bar, its rail, question and field on
 /// one left edge.
-#[gpui_kit::test]
+#[gpui::test]
 fn every_auth_screen_fits_the_small_window_on_one_left_edge(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let rt = tokio_rt();
@@ -443,7 +444,7 @@ fn assert_page_insets(cx: &mut TestAppContext, o: &Opened, at: &str) {
     );
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn join_voice_stays_inside_the_member_list_across_sidebar_and_sheet(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let w = in_layout_lobby(cx);
@@ -559,7 +560,7 @@ fn bottom(b: Bounds<Pixels>) -> Pixels {
     b.origin.y + b.size.height
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn the_voice_box_grows_one_row_when_a_peer_joins(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let w = in_layout_lobby(cx);
@@ -596,7 +597,7 @@ fn the_voice_box_grows_one_row_when_a_peer_joins(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn going_idle_and_becoming_owner_move_no_row(cx: &mut TestAppContext) {
     let w = in_layout_lobby(cx);
     let rows = bounds(cx, &w.o, &ROWS);
@@ -624,7 +625,7 @@ fn going_idle_and_becoming_owner_move_no_row(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn the_title_bar_controls_line_up(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let w = in_layout_lobby(cx);
@@ -677,7 +678,7 @@ fn the_title_bar_controls_line_up(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn a_long_lobby_name_never_pushes_the_bell_or_the_cog(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let w = in_layout_lobby(cx);
@@ -789,7 +790,7 @@ fn saved_width(cx: &mut TestAppContext, o: &Opened) -> Option<f32> {
     cx.read(|cx| o.shell.read(cx).lobbies.read(cx).node_size(SIDE_ID))
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn the_sidebar_is_dragged_within_the_window(cx: &mut TestAppContext) {
     let w = in_layout_lobby(cx);
     let o = &w.o;
@@ -868,7 +869,7 @@ fn ui_scale(cx: &mut TestAppContext, o: &Opened) -> u16 {
     cx.read(|cx| o.shell.read(cx).lobbies.read(cx).settings().ui_scale)
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn the_size_keys_step_the_scale_to_its_ends_and_back_to_100(cx: &mut TestAppContext) {
     let w = in_layout_lobby(cx);
     let o = &w.o;
@@ -901,7 +902,7 @@ fn the_size_keys_step_the_scale_to_its_ends_and_back_to_100(cx: &mut TestAppCont
     );
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn a_bigger_scale_folds_the_sidebar_sooner(cx: &mut TestAppContext) {
     let w = in_layout_lobby(cx);
     let o = &w.o;
@@ -941,7 +942,7 @@ fn a_bigger_scale_folds_the_sidebar_sooner(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn the_lobby_surfaces_stay_inside_the_window_at_both_heights(cx: &mut TestAppContext) {
     let w = in_layout_lobby(cx);
     for (seq, who, text, nonce) in [
@@ -960,10 +961,7 @@ fn the_lobby_surfaces_stay_inside_the_window_at_both_heights(cx: &mut TestAppCon
             assert!(
                 inside(
                     one(cx, &w.o, id),
-                    Bounds::new(
-                        gpui_kit::point(px(0.), px(0.)),
-                        size(px(680.), px(window_h))
-                    )
+                    Bounds::new(gpui::point(px(0.), px(0.)), size(px(680.), px(window_h)))
                 ),
                 "{id} stays inside at {window_h}"
             );
@@ -978,7 +976,7 @@ fn collapsed(cx: &mut TestAppContext, o: &Opened) -> bool {
     })
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn the_sidebar_is_put_away_past_its_minimum_and_comes_back_at_its_last_width(
     cx: &mut TestAppContext,
 ) {
@@ -1068,7 +1066,7 @@ fn the_sidebar_is_put_away_past_its_minimum_and_comes_back_at_its_last_width(
 fn focused_info(cx: &mut TestAppContext, o: &Opened) -> Option<(String, Option<String>)> {
     cx.update_window(o.window, |_, window, cx| {
         window.render_frame(cx);
-        gpui_kit::base::test_support::snapshots(window)
+        lobby_desktop::ui::test_probe::snapshots(window)
             .into_iter()
             .filter(|s| s.focused() == Some(true))
             .max_by_key(|s| s.path().len())
@@ -1121,7 +1119,7 @@ fn tab_to(cx: &mut TestAppContext, o: &Opened, target: &str, max_steps: usize) {
     tab_until(cx, o, target, max_steps, |id, _| id == target);
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn keyboard_tabbing_reaches_wide_controls_member_cards_and_clears_focus_rings(
     cx: &mut TestAppContext,
 ) {
@@ -1295,7 +1293,7 @@ fn keyboard_tabbing_reaches_wide_controls_member_cards_and_clears_focus_rings(
     );
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn keyboard_tabbing_opens_menus_voice_controls_and_narrow_members_sheet(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let mut w = in_layout_lobby(cx);
@@ -1412,7 +1410,7 @@ fn keyboard_tabbing_opens_menus_voice_controls_and_narrow_members_sheet(cx: &mut
     );
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn keyboard_tabbing_navigates_settings_and_restores_focus(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let w = in_layout_lobby(cx);

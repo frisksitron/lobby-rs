@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{App, ClipboardItem, Global};
+use gpui::{App, ClipboardItem, Global};
 
 #[derive(Clone, Default)]
 pub struct CopyRecorder(pub Rc<RefCell<Option<String>>>);

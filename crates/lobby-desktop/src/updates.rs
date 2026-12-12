@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task, Window};
+use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
 use lobby_client::{
     Client,
     update::{Check, ReleaseFeed, UpdateStatus, UpdateTiming, Updater, Version},

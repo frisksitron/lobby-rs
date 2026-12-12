@@ -3,7 +3,7 @@
 //! it paints ink: the overlay paints it instead ([`super::overlay`]), as it paints their own ink
 //! over a window they share.
 
-use gpui_kit::{App, Context};
+use gpui::{App, Context};
 use lobby_client::{Intent, LobbyState, SourceId};
 use lobby_protocol::ScreenShare;
 

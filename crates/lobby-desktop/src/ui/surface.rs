@@ -1,16 +1,18 @@
 //! The surfaces Lobby's UI stands on.
 
-use gpui_kit::{
-    App, BoxShadow, Corners, Div, Hsla, IntoElement, ParentElement as _, Styled, div, hsla, px, rgb,
+use gpui::{
+    App, BoxShadow, Corners, Div, Hsla, IntoElement, ParentElement as _, Styled, black, div, hsla,
+    px, rgb, white,
 };
 
-use super::ChromeDrag;
-use crate::kit::ActiveTheme as _;
+use super::{
+    ChromeDrag,
+    theme::{ActiveTheme as _, Theme},
+};
 use crate::scale::{CONTROL_RADIUS, u};
 
-/// Exact hairline ring and elevation shadow matching `gpui-component`'s `popover_style`, so
-/// Lobby's popovers, menus, cards and floating toolbars share one pixel-identical edge with kit
-/// menus and selects.
+/// Hairline ring and elevation shadow shared by Lobby's popovers, menus, cards and floating
+/// toolbars so every overlay surface has one consistent edge.
 pub fn popover_shadow(cx: &App) -> Vec<BoxShadow> {
     let ring = cx.theme().foreground.opacity(0.10);
     let ink = hsla(0., 0., 0., 0.10);
@@ -121,7 +123,7 @@ pub(crate) fn window_chrome(cx: &App) -> Hsla {
 const CHROME_OPACITY: f32 = 0.8;
 const VOICE_OPACITY: f32 = 0.8;
 
-pub(crate) fn chrome_tint(theme: &crate::kit::Theme) -> Hsla {
+pub(crate) fn chrome_tint(theme: &Theme) -> Hsla {
     theme.sidebar.opacity(CHROME_OPACITY)
 }
 
@@ -134,15 +136,15 @@ pub(crate) fn voice_group() -> Hsla {
 }
 
 pub(crate) fn voice_control_well() -> Hsla {
-    gpui_kit::black().opacity(0.28)
+    black().opacity(0.28)
 }
 
 pub(crate) fn voice_control_hover() -> Hsla {
-    gpui_kit::white().opacity(0.14)
+    white().opacity(0.14)
 }
 
 pub(crate) fn voice_control_active() -> Hsla {
-    gpui_kit::white().opacity(0.22)
+    white().opacity(0.22)
 }
 
 pub(crate) fn voice_join_ring(cx: &App) -> Hsla {

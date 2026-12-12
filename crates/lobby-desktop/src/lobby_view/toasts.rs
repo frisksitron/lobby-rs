@@ -1,9 +1,9 @@
 //! The toasts of notifications, in the Notification Center's one layout: the title, the
 //! detail, and the actions under them, with a click opening the Center.
 
-use gpui_kit::{
-    AnyElement, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, TestSupportExt as _, WeakEntity, Window, div,
+use gpui::{
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    SharedString, Styled as _, WeakEntity, Window, div, px,
 };
 use lobby_client::{Issue, Severity, Source, copy};
 use lobby_protocol::AccessRequest;
@@ -13,8 +13,7 @@ use crate::components::{
     ActionContext, ConnectionNotice, Decide, Detail, Lead, NotificationEntry, action_button,
     notification_icon, row_action,
 };
-use crate::kit::{WindowExt as _, notification::Notification};
-use crate::ui;
+use crate::ui::{self, Notification, TestSupportExt as _, WindowExt as _};
 
 /// Toasts of Issues, keyed by kind (a repeat replaces its toast).
 pub(super) struct IssueToast;
@@ -143,7 +142,7 @@ pub(crate) fn decision_toast(
 /// gpui-component holds the toast while its handler runs, and opening the Center closes it.
 fn open_center(
     lobby: WeakEntity<LobbyView>,
-) -> impl Fn(&ClickEvent, &mut Window, &mut gpui_kit::App) + 'static {
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     move |_, window, cx| {
         let lobby = lobby.clone();
         window.defer(cx, move |window, cx| {
@@ -153,15 +152,11 @@ fn open_center(
 }
 
 /// Takes the connection toast down, once the Lobby is calm or the state changed.
-pub(super) fn remove_connection_toast(window: &mut Window, cx: &mut gpui_kit::App) {
+pub(super) fn remove_connection_toast(window: &mut Window, cx: &mut App) {
     window.remove_notification1::<ConnectionToast>(CONNECTION_TOAST, cx);
 }
 
-fn issue_action(
-    issue: &Issue,
-    lobby: &WeakEntity<LobbyView>,
-    cx: &mut gpui_kit::App,
-) -> Option<ui::Button> {
+fn issue_action(issue: &Issue, lobby: &WeakEntity<LobbyView>, cx: &mut App) -> Option<ui::Button> {
     let ctx = lobby
         .upgrade()
         .map(|v| v.read(cx).action_context(cx))
@@ -185,8 +180,8 @@ fn issue_action(
 
 /// A margin of the toasts in real pixels (the theme's own unit) at `scale`, for a corner of the
 /// feed that is `from_edge` design pixels from the window's top or right edge.
-pub fn toast_margin(from_edge: f32, scale: f32) -> gpui_kit::Pixels {
-    gpui_kit::px(from_edge * scale) // px: theme unit
+pub fn toast_margin(from_edge: f32, scale: f32) -> Pixels {
+    px(from_edge * scale) // px: theme unit
 }
 
 /// What leads a toast: a Member for a person, an icon disc for everything else.
@@ -206,7 +201,7 @@ fn toast_body(
     spec: &ToastSpec,
     actions: Vec<ui::Button>,
     _window: &mut Window,
-    cx: &mut gpui_kit::App,
+    cx: &mut App,
 ) -> AnyElement {
     let ToastSpec {
         ref code,

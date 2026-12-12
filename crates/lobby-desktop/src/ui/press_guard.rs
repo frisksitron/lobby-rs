@@ -4,13 +4,13 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{
+use gpui::{
     App, Context, DispatchPhase, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NavigationDirection, Render, Subscription, Window,
-    base::{Root, RootPlugin},
-    canvas,
+    MouseUpEvent, NavigationDirection, Render, Subscription, Window, canvas,
 };
 use rustc_hash::FxHashMap;
+
+use super::root::{Root, RootPlugin};
 
 type CancelCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
@@ -156,24 +156,25 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui_kit::{
-        AppContext as _, IntoElement, Modifiers, MouseButton, NavigationDirection, Render,
-        TestAppContext, VisualTestContext, Window, WindowHandle, base::Root, div, point, px,
+    use gpui::{
+        AppContext as _, Context, IntoElement, Modifiers, MouseButton, NavigationDirection, Render,
+        TestAppContext, VisualTestContext, Window, WindowHandle, div, point, px,
     };
 
     use super::{HeldButtons, button_bit};
+    use crate::ui::{root::Root, theme::Theme};
 
     struct EmptyView;
 
     impl Render for EmptyView {
-        fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
         }
     }
 
     fn open_guarded_window(cx: &mut TestAppContext) -> WindowHandle<Root> {
         cx.update(|cx| {
-            gpui_kit::init(cx);
+            Theme::init(cx);
             super::init(cx);
         });
         let handle = cx.add_window(|window, cx| {
@@ -205,7 +206,7 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn tracks_press_and_release_in_capture_phase(cx: &mut TestAppContext) {
         let window = open_guarded_window(cx);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -232,7 +233,7 @@ mod tests {
         assert_eq!(check(&mut visual, MouseButton::Right), Some(false));
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn buttonless_move_clears_held_state_and_runs_cancel(cx: &mut TestAppContext) {
         let window = open_guarded_window(cx);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
@@ -272,7 +273,7 @@ mod tests {
         assert_eq!(held_after, Some(false));
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn window_deactivation_clears_held_state_and_runs_cancel(cx: &mut TestAppContext) {
         let window = open_guarded_window(cx);
         let cancelled = Rc::new(Cell::new(0usize));

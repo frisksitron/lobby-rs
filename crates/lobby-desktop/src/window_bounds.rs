@@ -1,7 +1,7 @@
 //! Where the main window opens: the rectangle the person left it in, if it is still on a display,
 //! else the default, centered. Pure: the displays are passed in, so every case is a plain test.
 
-use gpui_kit::{Bounds, Pixels, Point, Size, WindowBounds, point, px, size};
+use gpui::{Bounds, Pixels, Point, Size, WindowBounds, point, px, size};
 use lobby_client::SavedWindow;
 
 pub const DEFAULT_SIZE: Size<Pixels> = size(px(680.), px(480.));

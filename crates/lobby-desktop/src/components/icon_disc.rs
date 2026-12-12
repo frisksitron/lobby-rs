@@ -2,12 +2,11 @@
 
 use std::time::Duration;
 
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::Icon;
-use gpui_kit::{
+use crate::ui::{ActiveTheme as _, Icon, IconName};
+use gpui::{
     Animation, AnimationExt as _, App, Hsla, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Transformation, Window, assets::IconName, div, size,
+    SharedString, Styled as _, Transformation, Window, div, size,
 };
 
 #[derive(IntoElement)]

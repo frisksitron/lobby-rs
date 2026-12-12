@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{Context, EventEmitter, Task};
+use gpui::{Context, EventEmitter, Task};
 use lobby_client::{EntryHandle, EntryIntent, EntryUpdates, EntryView, Said};
 
 use super::Feedback;

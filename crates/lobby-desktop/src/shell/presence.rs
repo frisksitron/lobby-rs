@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::{Context, Window};
+use gpui::{Context, Window};
 use lobby_client::{DeviceSetup, InputMode, Intent, Sound, SoundPlayer, VoicePhase};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::info;

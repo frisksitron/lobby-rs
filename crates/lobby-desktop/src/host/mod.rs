@@ -33,7 +33,7 @@ mod win;
 
 use std::{ffi::OsString, rc::Rc, time::Duration};
 
-use gpui_kit::App;
+use gpui::App;
 #[cfg(any(windows, target_os = "linux"))]
 pub use install_plan::Startup;
 use lobby_client::{DEEP_LINK_SCHEME, GlobalHotkey, GlobalHotkeys};
@@ -198,14 +198,14 @@ impl Tray {
 }
 
 /// The GPUI application. On Linux it may open windows on Wayland only.
-pub fn application() -> gpui_kit::Application {
+pub fn application() -> gpui::Application {
     #[cfg(target_os = "linux")]
     {
-        gpui_kit::platform::linux(gpui_kit::WindowingModes::WAYLAND)
+        gpui_platform::linux(gpui::WindowingModes::WAYLAND)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        gpui_kit::application()
+        gpui_platform::application()
     }
 }
 
@@ -322,7 +322,7 @@ pub enum DriveWindow {
 }
 
 /// Hands an active drag on window chrome to the OS move loop.
-pub fn start_window_move(window: &gpui_kit::Window) {
+pub fn start_window_move(window: &gpui::Window) {
     #[cfg(windows)]
     if let Some(native) = NativeWindow::of(window) {
         win::start_window_move(native.0);
@@ -338,7 +338,7 @@ pub fn start_window_move(window: &gpui_kit::Window) {
 pub struct NativeWindow(isize);
 
 impl NativeWindow {
-    pub fn of(window: &gpui_kit::Window) -> Option<Self> {
+    pub fn of(window: &gpui::Window) -> Option<Self> {
         #[cfg(windows)]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};

@@ -1,4 +1,4 @@
-use gpui_kit::{
+use gpui::{
     App, Div, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, RenderOnce, Window,
 };
 

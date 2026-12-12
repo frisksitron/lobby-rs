@@ -1,23 +1,22 @@
 //! The tooltips of Lobby's own controls. Each window holds one overlay, in a root plugin, so a
 //! tooltip hangs from its control, rises in when it appears and slides along a row of neighbours
-//! instead of blinking out and in. The show delay and the grace period between neighbours are the
-//! kit's (`base::TooltipDefaults`), so these tooltips and the kit's keep one rhythm.
+//! instead of blinking out and in.
 
 use std::{cell::RefCell, rc::Rc, rc::Weak, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, DispatchPhase, Entity,
     GlobalElementId, IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window,
-    base::{
-        ElementExt as _, Root, RootPlugin, StyledExt as _, Tooltip, TooltipOverlay, TooltipRequest,
-        TooltipTransition,
-        animation::{EffectTransition, ease_in_out_cubic, ease_out_cubic},
-    },
-    canvas, div, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 
-use crate::kit::ActiveTheme as _;
+use super::{
+    motion_core::{ease_in_out_cubic, ease_out_cubic},
+    root::{Root, RootPlugin},
+    style::{ElementExt as _, StyledExt as _},
+    theme::ActiveTheme as _,
+    tooltip_core::{EffectTransition, Tooltip, TooltipOverlay, TooltipRequest, TooltipTransition},
+};
 use crate::scale::u;
 
 const ENTER: Duration = Duration::from_millis(150);
@@ -205,6 +204,7 @@ impl Render for TooltipText {
         // The outer box holds the margin, so the gap to the control is the same on every side.
         div().child(
             Tooltip::new("tooltip-popup")
+                .aria_label(self.0.clone())
                 .h_flex()
                 .font_family(theme.font_family.clone())
                 .m_3()

@@ -3,23 +3,21 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
+use gpui::{
     App, ClickEvent, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{Radio, RadioGroup, spring},
-    div,
-    prelude::FluentBuilder as _,
-    svg,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div,
+    prelude::FluentBuilder as _, svg,
 };
 use lobby_client::{LobbyState, copy};
 use lobby_protocol::UserId;
 
 use crate::components::{Avatar, AvatarSize, ROW_HEIGHT};
-use crate::kit::{ActiveTheme as _, dialog::DialogFooter};
 use crate::scale::u;
-use crate::ui;
+use crate::ui::{
+    self, ActiveTheme as _, DialogFooter, IconName, Radio, RadioGroup, TestSupportExt as _,
+    motion::{Spring, spring},
+};
 
 const HEIR_ROW_H: f32 = ROW_HEIGHT;
 const RADIO: f32 = 16.;
@@ -50,7 +48,8 @@ impl RenderOnce for HeirRadio {
             theme.ring,
         );
         let (tick_ink, rest_fill) = (theme.primary_foreground, theme.input_background());
-        let (round, spring_control) = (theme.radius_full(), theme.motion_tokens().spring_control);
+        let round = theme.radius_full();
+        let spring_control = Spring::from_response(theme.motion_tokens().spring_control.duration);
         let tick = spring(
             (self.id.clone(), "tick"),
             if self.checked { 1. } else { 0. },

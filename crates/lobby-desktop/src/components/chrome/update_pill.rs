@@ -2,18 +2,17 @@
 //! becomes the primary Restart to update; failed, it offers another try. There is no close
 //! button: it goes away once the app runs the update.
 
-use gpui_kit::{
+use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, assets::IconName,
-    div, prelude::FluentBuilder as _, relative,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    relative,
 };
 use lobby_client::{copy, update::UpdateStatus};
 
 use super::BarButton;
 use crate::components::{BAR_CONTROL_H, Callback, ICON_SM};
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{self, Icon};
+use crate::ui::{self, ActiveTheme as _, Icon, IconName, TestSupportExt as _};
 
 /// Room for "100%", so the pill keeps its width as the number grows.
 const PERCENT_W: f32 = 30.;

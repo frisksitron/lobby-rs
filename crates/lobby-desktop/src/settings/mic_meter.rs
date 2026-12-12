@@ -8,16 +8,15 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    RenderOnce, SharedString, Styled as _, Task, TestSupportExt as _, Window,
-    base::ElementExt as _, div,
+    RenderOnce, SharedString, Styled as _, Task, Window, div,
 };
 use lobby_client::{MicLevel, MicMeter, MicReading, Zone};
 
 use crate::components::truncated_text;
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
+use crate::ui::{ActiveTheme as _, ElementExt as _, TestSupportExt as _};
 
 pub const SEGMENTS: usize = 20;
 /// How often the live meter samples the microphone, about 30 times a second.

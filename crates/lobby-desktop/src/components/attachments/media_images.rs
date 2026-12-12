@@ -4,7 +4,7 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use gpui_kit::{App, Context, Entity, ImageSource, RenderImage, Task};
+use gpui::{App, Context, Entity, ImageSource, RenderImage, Task};
 use image::{Frame, RgbaImage};
 use lobby_client::{DECODED_BUDGET_BYTES, DecodedImage, Lru, MediaCache, MediaCacheError, Variant};
 use lobby_protocol::BlobId;
@@ -146,7 +146,7 @@ fn render_image(d: DecodedImage) -> Option<(Arc<RenderImage>, usize)> {
 mod tests {
     use std::sync::Arc;
 
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, TestAppContext};
     use lobby_client::{Client, HttpPolicy, LobbyOrigin, MemoryTokenStore, Paths};
 
     use super::*;
@@ -163,7 +163,7 @@ mod tests {
         format!("blb_{n:024x}").parse().unwrap()
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn an_image_falling_out_of_the_budget_leaves_the_atlas_immediately(cx: &mut TestAppContext) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()

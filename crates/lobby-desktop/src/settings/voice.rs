@@ -16,13 +16,10 @@
 
 use std::{rc::Rc, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, RenderOnce, SharedString, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window,
-    base::slider::{SliderEvent, SliderState},
-    div,
-    prelude::FluentBuilder as _,
+    ParentElement as _, Render, RenderOnce, SharedString, Styled as _, Subscription, Task, Window,
+    div, prelude::FluentBuilder as _,
 };
 use lobby_client::{
     Compressor, CompressorAmount, DEVICE_POLL, DeviceChoice, DeviceKind, DeviceList, DeviceSetup,
@@ -39,19 +36,17 @@ use super::{
 };
 use crate::{
     components::{PERCENT_W, READOUT_GAP, page_select, truncated_text},
-    kit::{
-        ActiveTheme as _,
-        searchable_list::{SearchableListDelegate, SearchableListItem, SearchableVec},
-        select::{SelectEvent, SelectState},
-    },
     lobbies::Lobbies,
     lobby_view::VoiceDevices,
     scale::u,
     session_entity::SessionEntity,
-    ui,
+    ui::{
+        self, ActiveTheme as _, SelectEvent, SelectItem, SelectState, SliderEvent, SliderState,
+        TestSupportExt as _,
+    },
 };
 
-pub type Items = SearchableVec<DeviceOption>;
+pub type Items = DeviceOption;
 
 /// How often the section checks for a new device list, mic failure, or Windows input volume.
 /// Live 30 Hz microphone levels live in [`MicMeterView`] so this view never repaints on them.
@@ -86,18 +81,12 @@ pub struct DeviceOption {
     pub label: SharedString,
 }
 
-impl SearchableListItem for DeviceOption {
-    type Value = DeviceChoice;
-
-    fn title(&self) -> SharedString {
+impl SelectItem for DeviceOption {
+    fn label(&self) -> SharedString {
         self.label.clone()
     }
 
-    fn value(&self) -> &DeviceChoice {
-        &self.choice
-    }
-
-    fn display_title(&self) -> Option<AnyElement> {
+    fn display(&self) -> Option<AnyElement> {
         Some(truncated_text("device-shown", self.label.clone()).into_any_element())
     }
 }
@@ -178,19 +167,13 @@ impl NoiseChoice {
     }
 }
 
-impl SearchableListItem for NoiseChoice {
-    type Value = NoiseChoice;
-
-    fn title(&self) -> SharedString {
+impl SelectItem for NoiseChoice {
+    fn label(&self) -> SharedString {
         match self {
             NoiseChoice::Off => OFF,
             NoiseChoice::On(engine) => engine.label(),
         }
         .into()
-    }
-
-    fn value(&self) -> &NoiseChoice {
-        self
     }
 }
 
@@ -229,10 +212,8 @@ impl CompressorChoice {
     }
 }
 
-impl SearchableListItem for CompressorChoice {
-    type Value = CompressorChoice;
-
-    fn title(&self) -> SharedString {
+impl SelectItem for CompressorChoice {
+    fn label(&self) -> SharedString {
         match self {
             CompressorChoice::Off => OFF,
             CompressorChoice::Standard => "Standard",
@@ -240,14 +221,10 @@ impl SearchableListItem for CompressorChoice {
         }
         .into()
     }
-
-    fn value(&self) -> &CompressorChoice {
-        self
-    }
 }
 
 /// A clean-up step's select, listing `T`.
-type Choices<T> = SelectState<SearchableVec<T>>;
+type Choices<T> = SelectState<T>;
 
 /// The section's controls that keep a state of their own: the microphone's input level slider in
 /// whole percent, and the selects for noise suppression and the compressor.
@@ -267,8 +244,8 @@ impl VoiceControls {
                 .step(1.)
                 .default_value(gain_percent)
         });
-        let noise = SearchableVec::new(NoiseChoice::all());
-        let compressor = SearchableVec::new(CompressorChoice::ALL);
+        let noise = NoiseChoice::all();
+        let compressor = CompressorChoice::ALL.to_vec();
         Self {
             gain,
             noise: cx.new(|cx| SelectState::new(noise, None, window, cx)),
@@ -278,10 +255,12 @@ impl VoiceControls {
 }
 
 /// Puts the select on `shown`, unless it already stands there.
-fn show_choice<T>(select: &Entity<Choices<T>>, shown: T, window: &mut Window, cx: &mut App)
-where
-    T: SearchableListItem<Value = T> + PartialEq + Clone + 'static,
-{
+fn show_choice<T: SelectItem>(
+    select: &Entity<Choices<T>>,
+    shown: T,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if select.read(cx).selected_value() != Some(&shown) {
         select.update(cx, |select, cx| {
             select.set_selected_value(&shown, window, cx)
@@ -328,8 +307,8 @@ impl VoiceSettingsView {
         let VoiceShared { level, monitor, .. } = VoiceShared::of(cx);
         let watch = DeviceWatch::start(devices.source(), DEVICE_POLL);
         let list = watch.take();
-        let input = cx.new(|cx| SelectState::new(Items::new(Vec::new()), None, window, cx));
-        let output = cx.new(|cx| SelectState::new(Items::new(Vec::new()), None, window, cx));
+        let input = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
+        let output = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
         let controls = VoiceControls::new(0., window, cx);
         let mut subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, ev: &SelectEvent<Items>, w, cx| {
@@ -349,7 +328,7 @@ impl VoiceSettingsView {
             }),
             cx.subscribe(
                 &controls.noise,
-                |this, _, ev: &SelectEvent<SearchableVec<NoiseChoice>>, cx| {
+                |this, _, ev: &SelectEvent<NoiseChoice>, cx| {
                     if let SelectEvent::Confirm(Some(choice)) = ev {
                         this.change(VoiceChange::Noise(*choice), cx);
                     }
@@ -357,7 +336,7 @@ impl VoiceSettingsView {
             ),
             cx.subscribe(
                 &controls.compressor,
-                |this, _, ev: &SelectEvent<SearchableVec<CompressorChoice>>, cx| {
+                |this, _, ev: &SelectEvent<CompressorChoice>, cx| {
                     if let SelectEvent::Confirm(Some(choice)) = ev {
                         this.change(VoiceChange::Compressor(*choice), cx);
                     }
@@ -439,7 +418,11 @@ impl VoiceSettingsView {
                     .iter()
                     .map(|o| o.label.to_string())
                     .collect::<Vec<_>>(),
-                "shown": self.select(kind).read(cx).selected_value().cloned().map(|c| format!("{c:?}")),
+                "shown": self
+                    .select(kind)
+                    .read(cx)
+                    .selected_value()
+                    .map(|o| format!("{:?}", o.choice)),
             })
         };
         serde_json::json!({
@@ -508,10 +491,10 @@ impl VoiceSettingsView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SelectEvent::Confirm(Some(choice)) = ev else {
+        let SelectEvent::Confirm(Some(option)) = ev else {
             return;
         };
-        self.choose(kind, choice.clone(), cx);
+        self.choose(kind, option.choice.clone(), cx);
     }
 
     /// Writes the choice; the call that is on moves to it, and so does the page's test.
@@ -672,7 +655,7 @@ pub fn device_select(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<SelectState<Items>> {
-    let select = cx.new(|cx| SelectState::new(Items::new(Vec::new()), None, window, cx));
+    let select = cx.new(|cx| SelectState::new(Vec::new(), None, window, cx));
     show_devices(&select, endpoints, chosen, window, cx);
     select
 }
@@ -685,9 +668,10 @@ fn show_devices(
     cx: &mut App,
 ) {
     let lines = options(endpoints, chosen);
+    let selected = lines.iter().position(|o| o.choice == *chosen);
     select.update(cx, |select, cx| {
-        select.set_items(Items::new(lines), window, cx);
-        select.set_selected_value(chosen, window, cx);
+        select.set_items(lines, window, cx);
+        select.set_selected_index(selected, window, cx);
     });
 }
 
@@ -893,16 +877,13 @@ impl VoiceSection {
     }
 
     /// The select of a clean-up step.
-    fn choice_select<T>(
+    fn choice_select<T: SelectItem>(
         &self,
         id: &'static str,
         label: &'static str,
         state: &Entity<Choices<T>>,
         cx: &App,
-    ) -> AnyElement
-    where
-        T: SearchableListItem<Value = T> + PartialEq + Clone + 'static,
-    {
+    ) -> AnyElement {
         div()
             .w(u(CHOICE_W))
             .child(picker(state, id, label, cx))
@@ -911,16 +892,12 @@ impl VoiceSection {
 }
 
 /// A picker, at its row's full width.
-pub fn picker<D>(
-    state: &Entity<SelectState<D>>,
+pub fn picker<T: SelectItem>(
+    state: &Entity<SelectState<T>>,
     id: &'static str,
     label: &'static str,
     cx: &App,
-) -> impl IntoElement + use<D>
-where
-    D: SearchableListDelegate + 'static,
-    <D::Item as SearchableListItem>::Value: PartialEq + Clone,
-{
+) -> impl IntoElement + use<T> {
     div()
         .id(id)
         .w_full()

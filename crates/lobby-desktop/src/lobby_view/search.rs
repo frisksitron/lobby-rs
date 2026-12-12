@@ -3,21 +3,19 @@
 
 use std::{rc::Rc, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _,
-    Window,
-    assets::IconName,
-    base::input::{InputEvent, InputState},
-    div,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _,
 };
 use lobby_client::Intent;
 
-use crate::kit::ActiveTheme as _;
 use crate::scale::{CONTROL_RADIUS, u};
 use crate::session_entity::SessionEntity;
-use crate::ui::{self, Icon};
+use crate::ui::{
+    self, ActiveTheme as _, Icon, IconName, TestSupportExt as _,
+    input::{InputEvent, InputState},
+};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
 

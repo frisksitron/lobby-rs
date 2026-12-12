@@ -5,18 +5,17 @@
 //! their name, the email their Magic Codes go to, Do Not Disturb, Show Voice stats while In Voice,
 //! and Sign out.
 
-use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window,
-    assets::IconName, base::slider::SliderState, div, prelude::FluentBuilder as _,
+use gpui::{
+    AnyElement, App, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    div, prelude::FluentBuilder as _,
 };
 use lobby_client::{Volume, copy};
 
 use super::MemberRowModel;
 use crate::components::{BORDER, Callback, INLINE_H, LINE_H, PERCENT_W, READOUT_GAP, Tile};
-use crate::kit::ActiveTheme as _;
 use crate::scale::{CONTROL_RADIUS, u};
-use crate::ui;
+use crate::ui::{self, ActiveTheme as _, IconName, SliderState, TestSupportExt as _};
 
 /// Wide enough for the longest line, whatever the sidebar's width: the card may reach over the
 /// feed.
@@ -288,7 +287,7 @@ fn name_and_pill(model: &MemberPanelModel, cx: &App) -> impl IntoElement {
 fn caption(
     id: &'static str,
     text: impl Into<SharedString>,
-    color: gpui_kit::Hsla,
+    color: Hsla,
     tip: Option<&'static str>,
 ) -> impl IntoElement {
     div()
@@ -332,7 +331,7 @@ fn head(model: &MemberPanelModel, cx: &App) -> impl IntoElement {
 }
 
 /// The Magic Codes' address; a line of the same height when the Lobby has not said it yet.
-fn email_line(model: &MemberPanelModel, muted: gpui_kit::Hsla) -> impl IntoElement {
+fn email_line(model: &MemberPanelModel, muted: Hsla) -> impl IntoElement {
     caption(
         "card-email",
         model.email.clone().unwrap_or_default(),

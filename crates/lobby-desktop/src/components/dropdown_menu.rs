@@ -4,17 +4,18 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{
+use gpui::{
     Anchor, App, Context, DismissEvent, ElementId, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Point, RenderOnce, Styled as _, Subscription, Window,
-    base::{ElementExt as _, POPUP_PRIORITY, Popover, Positioner, Selectable},
-    deferred, div,
+    ParentElement as _, Point, RenderOnce, Styled as _, Subscription, Window, deferred, div,
 };
 
 use crate::{
-    kit::menu::PopupMenu,
     scale::u,
-    ui::motion::{Reveal, Side},
+    ui::{
+        ElementExt as _, POPUP_PRIORITY, Popover, Positioner, Selectable,
+        menu::PopupMenu,
+        motion::{Reveal, Side},
+    },
 };
 
 const MENU_OFFSET: f32 = 4.;
@@ -117,7 +118,6 @@ impl<T: Selectable + IntoElement + 'static> RenderOnce for RevealMenu<T> {
         let popover = Popover::new((self.id, "popover"))
             .anchor(self.anchor)
             .offset(u(self.offset).to_pixels(window.rem_size()))
-            .overlay_closable(false)
             .trigger(self.trigger)
             .on_open_change(move |open, window, cx| {
                 state_change.update(cx, |s, _| {

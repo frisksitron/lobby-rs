@@ -3,14 +3,14 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
-    App, ClickEvent, Entity, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window,
-    base::input::InputState, div,
+use gpui::{
+    App, ClickEvent, Entity, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div,
 };
 use lobby_client::copy;
 
 use super::screen::{ClickHandler, Feedback, control_row, feedback_line, primary_button, tag};
 use crate::components::controls::step_input;
+use crate::ui::input::InputState;
 
 /// The element ids of one use of the form, so a test can tell Connect's from Add Lobby's.
 #[derive(Debug, Clone, Copy)]

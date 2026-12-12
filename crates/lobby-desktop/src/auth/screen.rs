@@ -4,11 +4,11 @@
 
 use std::{rc::Rc, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, Div, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, assets::IconName,
-    div, ease_out_quint, prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    pulsating_between,
 };
 use lobby_client::{Chip, ChipAt, Stage, copy};
 
@@ -16,9 +16,10 @@ use crate::components::{
     Avatar, AvatarSize, BAR_CONTROL_H, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, Callback, ICON_SM,
     ICON_XS, IconDisc, PULSE_FPS,
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{self, Icon, Spinner};
+use crate::ui::{
+    self, ActiveTheme as _, Icon, IconName, Spinner, TestSupportExt as _, motion::ease_out_quint,
+};
 
 /// The default window (680) less 48 of side air each way.
 const COLUMN_W: f32 = 584.;
@@ -515,7 +516,7 @@ impl RenderOnce for AuthScreen {
                 .relative()
                 .with_animation(
                     SharedString::from(format!("auth-enter-{step}")),
-                    Animation::new(ENTER).with_easing(ease_out_quint()),
+                    Animation::new(ENTER).with_easing(ease_out_quint),
                     |d, t| d.top(u(ENTER_RISE * (1. - t))).opacity(t),
                 )
                 .into_any_element(),
@@ -567,7 +568,6 @@ fn air(min: f32, max: f32) -> Div {
 
 /// A mark that breathes while someone else is deciding (Waiting for a Vouch).
 pub fn waiting_mark(icon: IconName, accent: Hsla, size: f32) -> impl IntoElement {
-    use gpui_kit::pulsating_between;
     let ring = size + MARK_RING;
     div()
         .relative()

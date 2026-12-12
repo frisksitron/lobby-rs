@@ -1,8 +1,8 @@
 //! The screen each step draws on the one `AuthScreen` layout, and `Render`.
 
-use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, TestSupportExt as _, Window, assets::IconName, div, prelude::FluentBuilder as _,
+use gpui::{
+    App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use lobby_client::{Closed, EntryStep, NamePath, Resend, copy};
 
@@ -15,9 +15,8 @@ use super::{
     },
 };
 use crate::components::{BODY_LINE_HEIGHT, BODY_TEXT_SIZE, step_input};
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{self, Icon};
+use crate::ui::{self, ActiveTheme as _, Icon, IconName, TestSupportExt as _};
 
 /// What every step's screen shares, read once per render.
 struct Step {
@@ -30,17 +29,11 @@ struct Step {
 
 impl Step {
     /// The step's primary button, waiting out a pause unless it is the one in flight.
-    fn primary(
-        &self,
-        id: &'static str,
-        label: &str,
-        busy_label: &str,
-        cx: &gpui_kit::App,
-    ) -> ui::Button {
+    fn primary(&self, id: &'static str, label: &str, busy_label: &str, cx: &App) -> ui::Button {
         primary_button(id, label, busy_label, self.busy, cx).disabled(self.held && !self.busy)
     }
 
-    fn line(&self, default: Option<Feedback>, cx: &gpui_kit::App) -> impl IntoElement {
+    fn line(&self, default: Option<Feedback>, cx: &App) -> impl IntoElement {
         feedback_line(self.feedback.clone().or(default), cx)
     }
 }
@@ -106,11 +99,9 @@ impl AuthView {
     fn code_screen(&self, s: &Step, cx: &mut Context<Self>) -> AuthScreen {
         let busy = s.busy;
         let view = cx.weak_entity();
-        let on_paste = std::rc::Rc::new(
-            move |code: String, window: &mut Window, cx: &mut gpui_kit::App| {
-                let _ = view.update(cx, |v, cx| v.paste_code(code, window, cx));
-            },
-        );
+        let on_paste = std::rc::Rc::new(move |code: String, window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |v, cx| v.paste_code(code, window, cx));
+        });
         let resend = self.view(cx).resend;
         let label = self.view(cx).code_label.clone();
         let default_line = match resend {

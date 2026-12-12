@@ -1,7 +1,7 @@
 //! The dump: what the window shows, as JSON, for scenario predicates and transcripts. It is built
 //! from the same view models the views render, so a check reads what a person would see.
 
-use gpui_kit::{App, Entity, Window, base::test_support::snapshots};
+use gpui::{App, Entity, Window};
 use lobby_client::{Chip, ChipAt, Phase, Variant, picture};
 use serde_json::{Map, Value, json};
 
@@ -14,10 +14,11 @@ use crate::{
     files::FilePrompt,
     lobby_view::{LobbyView, MembersAt},
     shell::{QuitState, Route, Shell},
+    ui::test_probe::snapshots,
 };
 
 pub fn dump(shell: &Entity<Shell>, window: &mut Window, cx: &mut App) -> Value {
-    let dialog = crate::kit::WindowExt::has_active_dialog(window, cx);
+    let dialog = crate::ui::WindowExt::has_active_dialog(window, cx);
     let mut out = model(shell.read(cx), window, cx);
     out["window"]["dialog"] = Value::Bool(dialog);
     out["files"] = files(cx);
@@ -127,14 +128,14 @@ fn settings(shell: &Shell, cx: &App) -> Value {
         "input_device": format!("{:?}", saved.input_device),
         "output_device": format!("{:?}", saved.output_device),
         "shown": {
-            "font_size": (f64::from(cx.global::<crate::kit::Theme>().font_size) * 100.).round() / 100.,
+            "font_size": (f64::from(cx.global::<crate::ui::Theme>().font_size) * 100.).round() / 100.,
         },
     })
 }
 
 fn model(shell: &Shell, window: &Window, cx: &App) -> Value {
     let size = crate::scale::visible_size(window);
-    let margin = crate::kit::window_paddings(window);
+    let margin = crate::ui::window_paddings(window);
     let lobbies: Vec<Value> = shell
         .switcher_entries(cx)
         .into_iter()
@@ -467,8 +468,8 @@ fn ink(v: &LobbyView, state: &lobby_client::LobbyState, cx: &App) -> Value {
 /// colour and fade, and the names riding at the tips of strokes being drawn.
 fn painted_ink(view: &Entity<crate::components::ShareView>, cx: &App) -> Value {
     let strokes = view.read(cx).ink(cx.background_executor().now());
-    let hex = |c: gpui_kit::Hsla| {
-        let c = gpui_kit::Rgba::from(c);
+    let hex = |c: gpui::Hsla| {
+        let c = gpui::Rgba::from(c);
         let byte = |v: f32| (v * 255.).round() as u8;
         format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
     };

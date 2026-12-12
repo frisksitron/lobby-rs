@@ -2,13 +2,13 @@
 //! into the Center with its toast, the Center opening and closing, and what the actions in them
 //! do.
 
-use gpui_kit::{Context, Window};
+use gpui::{App, Context, Window};
 use lobby_client::{Issue, IssueAction, IssueKind};
 
 use super::toasts::{ConnectionToast, DecisionToast, IssueToast, remove_connection_toast};
 use super::{LobbyView, LobbyViewEvent, connection_toast, issue_toast};
 use crate::components::ConnectionAction;
-use crate::kit::WindowExt as _;
+use crate::ui::WindowExt as _;
 
 impl LobbyView {
     /// A toast for a connection state the person must act on, once per entering it. Do Not
@@ -36,7 +36,7 @@ impl LobbyView {
     }
 
     /// No toast: the person chose Do Not Disturb, or the Center is open and already shows it.
-    pub(super) fn toasts_held(&self, cx: &gpui_kit::App) -> bool {
+    pub(super) fn toasts_held(&self, cx: &App) -> bool {
         self.center_open || self.session.read(cx).dnd()
     }
 
@@ -60,7 +60,7 @@ impl LobbyView {
     }
 
     /// The Issue that offers Rejoin, if one is in the Center.
-    pub(super) fn rejoin_issue(&self, cx: &gpui_kit::App) -> Option<Issue> {
+    pub(super) fn rejoin_issue(&self, cx: &App) -> Option<Issue> {
         self.issues
             .read(cx)
             .issues()

@@ -1,6 +1,6 @@
 //! Moving between Lobbies: the ask before leaving Voice and the Add Lobby dialog.
 
-use gpui_kit::{App, AppContext as _, Context, Entity, ParentElement as _, Styled as _, Window};
+use gpui::{App, AppContext as _, Context, Entity, ParentElement as _, Styled as _, Window};
 use lobby_client::{LobbyOrigin, StoredSession, TokenStoreError, VoicePhase, copy};
 use lobby_protocol::LobbyInfo;
 use tracing::info;
@@ -8,8 +8,8 @@ use tracing::info;
 use super::{QuitState, Route, Shell, StartedSession};
 use crate::auth::{AddLobbyEvent, AddLobbyView, EntryEntity};
 use crate::components::{Avatar, AvatarSize, SwitcherPick, confirm_alert};
-use crate::kit::{WindowExt as _, dialog};
 use crate::scale::device;
+use crate::ui::{WindowExt as _, dialog};
 
 const ADD_LOBBY_WIDTH: f32 = 400.;
 
@@ -87,7 +87,7 @@ impl Shell {
         }
     }
 
-    /// Asks to Leave Voice and Switch, or Stay (the kit's alert dialog).
+    /// Asks to Leave Voice and Switch, or Stay (alert dialog).
     fn confirm_switch_dialog(
         &mut self,
         target: SwitchTarget,

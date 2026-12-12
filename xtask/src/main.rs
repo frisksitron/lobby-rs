@@ -3,7 +3,7 @@ use std::{fmt::Display, path::PathBuf, process::ExitCode};
 #[cfg(feature = "drive")]
 use xtask::drive;
 use xtask::{
-    changelog, check_api, check_comments, check_corners, check_deps, check_kit, check_px,
+    changelog, check_api, check_comments, check_corners, check_deps, check_px, check_ui,
     dpdfnet_weights, gates, release, toolchain, workspace_root,
 };
 
@@ -29,9 +29,10 @@ commands:
   check-px
       Fail on a `px(..)` call in the desktop's view files without a `// px: <why>` comment: layout
       sizes are `u(..)` so they follow the UI scale.
-  check-kit
-      Fail on a `component::` path in lobby-desktop outside src/kit.rs: gpui-kit's styled
-      components are imported only through that file.
+  check-ui
+      Fail if `src/ui/` imports `components`/`lobby_client`/`lobby_protocol`, if `gpui_kit`
+      appears in `lobby-desktop`, if a view uses raw `rgb(`/`rgba(`/`hsla(` without
+      `// color: <why>`, or if an unlisted `impl Global` lacks `// global: <why>`.
   check-corners
       Fail on corner shortcuts or literal radii: controls use named tiers, nested boxes use insets.
   check-toolchain
@@ -90,7 +91,7 @@ fn main() -> ExitCode {
             "finding",
             check_corners::check(&workspace_root()),
         ),
-        Some("check-kit") => report("check-kit", "finding", check_kit::check(&workspace_root())),
+        Some("check-ui") => report("check-ui", "finding", check_ui::check(&workspace_root())),
         Some("check-commits") => report(
             "check-commits",
             "bad subject",

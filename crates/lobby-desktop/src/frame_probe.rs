@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{AnyWindowHandle, App, Window};
+use gpui::{AnyWindowHandle, App, Window};
 use serde::Serialize;
 use tracing::{info, warn};
 

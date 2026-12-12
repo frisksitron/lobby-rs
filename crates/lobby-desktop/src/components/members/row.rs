@@ -3,14 +3,11 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, Bounds, ElementId, FontWeight, Hsla, ImageSource, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{ElementExt as _, spring},
-    div, point,
-    prelude::FluentBuilder as _,
+    StatefulInteractiveElement as _, Styled as _, Window, black, div, point,
+    prelude::FluentBuilder as _, white,
 };
 use lobby_protocol::{BlobId, Presence, UserId, VoiceState};
 
@@ -22,9 +19,11 @@ use crate::components::{
     truncated_text,
     voice::bar::Join,
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{self, Icon, Surface};
+use crate::ui::{
+    self, ActiveTheme as _, ElementExt as _, Icon, IconName, Surface, TestSupportExt as _,
+    motion::spring,
+};
 
 /// Matches the 8 px horizontal avatar inset (26 px avatar + 2 × 8 px = 42 px) so avatars, VAD
 /// speaking rings, and 28 px Voice controls keep identical horizontal and vertical margins.
@@ -104,7 +103,7 @@ pub fn voice_backdrop(height: f32, outset_t: f32, surface: Hsla, radius: f32) ->
                 .inset_0()
                 .rounded(box_radius)
                 .border_1()
-                .border_color(gpui_kit::white().opacity(0.08)),
+                .border_color(white().opacity(0.08)),
         )
         .test_support()
         .into_any_element()
@@ -325,7 +324,7 @@ impl RenderOnce for MemberRow {
         let dot = presence_badge_on(row.presence, self.known, DOT_SIZE, dot_surface, cx)
             .unwrap_or_else(|| div().size(u(DOT_SIZE)).flex_shrink_0().into_any_element());
         let speak_t = spring(
-            (SharedString::from(format!("member-rim-{key}")), "speaking"),
+            SharedString::from(format!("member-rim-{key}-speaking")),
             if speaking { 1. } else { 0. },
             ui::motion::QUICK,
             window,
@@ -334,7 +333,7 @@ impl RenderOnce for MemberRow {
         let speaking_rim = success.opacity(0.90);
         let rim = if has_banner {
             Some(ui::motion::mix(
-                gpui_kit::white().opacity(BANNER_RIM_ALPHA),
+                white().opacity(BANNER_RIM_ALPHA),
                 speaking_rim,
                 speak_t,
             ))
@@ -412,7 +411,7 @@ impl RenderOnce for MemberRow {
                     d.h(u(ui::BAR_CONTROL_H))
                         .px(u(STATUS_PILL_PAD))
                         .rounded_full()
-                        .bg(gpui_kit::black().opacity(BANNER_STATUS_WELL_ALPHA))
+                        .bg(black().opacity(BANNER_STATUS_WELL_ALPHA))
                 })
                 .children(deafened)
                 .children(mic)

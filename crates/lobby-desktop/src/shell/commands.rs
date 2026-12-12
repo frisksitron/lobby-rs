@@ -1,13 +1,17 @@
 //! Window dispatch: the same entry for a key or a control, with typed arguments checked at
 //! the edge. Session intents keep their own refusals; missing view state is said here.
 
-use gpui_kit::{Context, InputPreference, KeystrokeEvent, Window};
+use gpui::{
+    AnyElement, App, Context, Div, Empty, FocusHandle, InputPreference, InteractiveElement as _,
+    IntoElement, KeyDownEvent, KeystrokeEvent, ParentElement as _, Render, Role, Stateful,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+};
 use lobby_client::LobbyOrigin;
 
 use super::{QuitState, Shell, Zoom};
 use crate::commands::{Args, Call, Id};
 use crate::components::LobbyAction;
-use crate::kit::WindowExt as _;
+use crate::ui::{Root, RootPlugin, WindowExt as _};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Refused {
@@ -55,7 +59,7 @@ impl Shell {
 
     fn command_key_down(
         &mut self,
-        event: &gpui_kit::KeyDownEvent,
+        event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -76,7 +80,7 @@ impl Shell {
         }
     }
 
-    fn command_lobby(&self, args: &Args, cx: &gpui_kit::App) -> Result<LobbyOrigin, Refused> {
+    fn command_lobby(&self, args: &Args, cx: &App) -> Result<LobbyOrigin, Refused> {
         let lobbies = self.lobbies.read(cx).list();
         match args {
             Args::Place(place) => lobbies.get(place.saturating_sub(1)),
@@ -205,7 +209,7 @@ impl Shell {
         Ok(())
     }
 
-    pub(super) fn defer_command(this: gpui_kit::WeakEntity<Self>, id: Id, cx: &mut gpui_kit::App) {
+    pub(super) fn defer_command(this: WeakEntity<Self>, id: Id, cx: &mut App) {
         cx.defer(move |cx| {
             let Ok(handle) = this.read_with(cx, |shell, _| shell.window()) else {
                 return;
@@ -220,7 +224,7 @@ impl Shell {
 }
 
 pub(super) struct CommandKeys {
-    focus: gpui_kit::FocusHandle,
+    focus: FocusHandle,
 }
 
 impl CommandKeys {
@@ -231,13 +235,13 @@ impl CommandKeys {
     }
 }
 
-impl gpui_kit::Render for CommandKeys {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
-        gpui_kit::Empty
+impl Render for CommandKeys {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
     }
 }
 
-impl gpui_kit::base::RootPlugin for CommandKeys {
+impl RootPlugin for CommandKeys {
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Keep a window-local fallback when no control owns keyboard focus.
         if window.focused(cx).is_none() {
@@ -245,30 +249,23 @@ impl gpui_kit::base::RootPlugin for CommandKeys {
         }
     }
 
-    fn style(
-        &self,
-        surface: &mut gpui_kit::Stateful<gpui_kit::Div>,
-        _: &mut Window,
-        _: &mut gpui_kit::App,
-    ) {
-        use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
         // Track fallback focus on Root itself (inside key_context("Root")), so Tab and Shift-Tab
         // still work whenever an inner control unmounts or no inner control holds focus.
-        let taken = std::mem::replace(surface, gpui_kit::div().id("root"));
+        let taken = std::mem::replace(surface, div().id("root"));
         *surface = taken
-            .role(gpui_kit::Role::Region)
+            .role(Role::Region)
             .aria_label("Lobby")
             .track_focus(&self.focus);
     }
 
     fn decorate(
         &self,
-        surface: gpui_kit::AnyElement,
-        root: &gpui_kit::base::Root,
+        surface: AnyElement,
+        root: &Root,
         _: &mut Window,
-        _: &mut gpui_kit::App,
-    ) -> impl gpui_kit::IntoElement {
-        use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+        _: &mut App,
+    ) -> impl IntoElement {
         let shell = root
             .view()
             .clone()
@@ -276,7 +273,7 @@ impl gpui_kit::base::RootPlugin for CommandKeys {
             .ok()
             .map(|s| s.downgrade());
         // Raw key-downs arrive after interception and carry is_held, unlike KeystrokeEvent.
-        gpui_kit::div()
+        div()
             .id("lobby-window")
             .size_full()
             .capture_key_down(move |event, window, cx| {

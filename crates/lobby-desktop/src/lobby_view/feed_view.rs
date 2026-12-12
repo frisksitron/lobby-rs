@@ -5,7 +5,7 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use gpui_kit::{Context, Entity, IntoElement, Render, Subscription, Task, WeakEntity, Window};
+use gpui::{Context, Empty, Entity, IntoElement, Render, Subscription, Task, WeakEntity, Window};
 use lobby_protocol::{Attachment, MessageId};
 
 use super::LobbyView;
@@ -144,7 +144,7 @@ impl Render for FeedView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(cx);
         let Some(older) = self.session.read(cx).state().map(effective_older) else {
-            return gpui_kit::Empty.into_any_element();
+            return Empty.into_any_element();
         };
         let mut cards = self.cards.clone();
         cards.max_w = self.column.card_max_w();

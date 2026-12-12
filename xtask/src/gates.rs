@@ -22,7 +22,7 @@ const STEPS: [(&str, Step); 14] = [
     ("check-comments", Step::Xtask("check-comments")),
     ("check-px", Step::Xtask("check-px")),
     ("check-corners", Step::Xtask("check-corners")),
-    ("check-kit", Step::Xtask("check-kit")),
+    ("check-ui", Step::Xtask("check-ui")),
     ("check-commits", Step::Xtask("check-commits")),
     ("check-deps", Step::Xtask("check-deps")),
     ("check-api", Step::Xtask("check-api")),

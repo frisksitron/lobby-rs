@@ -3,10 +3,10 @@
 
 use std::{rc::Rc, time::Duration};
 
-use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Size, StatefulInteractiveElement as _, Styled as _,
-    Task, TestSupportExt as _, WeakEntity, Window, base::FocusTrapElement as _, px, size,
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Pixels, Role, Size, StatefulInteractiveElement as _,
+    Styled as _, Task, WeakEntity, Window, px, size,
 };
 use lobby_client::{
     Intent, LobbyState, ScreenSource, SourceId, StrainWarning, Thumbnails, Volume, list_sources,
@@ -19,8 +19,8 @@ use crate::components::{
     PICKER_W, PickerModel, PickerView, Place, Pointer, ShareToolbar, ShareView, Sharer, ToolbarAt,
     Whose, esc_hint, fullscreen_frame, panel_fit, panel_frame,
 };
-use crate::kit::{WindowExt as _, dialog};
 use crate::scale::device;
+use crate::ui::{FocusTrapElement as _, TestSupportExt as _, WindowExt as _, dialog};
 
 /// How long the Esc hint stays up. A second Esc inside it leaves fullscreen.
 pub const ESC_HINT_FOR: Duration = Duration::from_millis(2500);
@@ -110,7 +110,7 @@ pub struct Picker {
 }
 
 impl Picker {
-    pub fn has_thumbnail(&self, id: &SourceId, cx: &gpui_kit::App) -> bool {
+    pub fn has_thumbnail(&self, id: &SourceId, cx: &App) -> bool {
         self.view.read(cx).has_thumbnail(id)
     }
 }
@@ -612,7 +612,7 @@ impl LobbyView {
         Some(
             fullscreen_frame(toolbar, view, cx)
                 .id("share-fullscreen-overlay")
-                .role(gpui_kit::Role::Region)
+                .role(Role::Region)
                 .aria_label("Screen Share")
                 .debug_selector(|| "share-fullscreen-overlay".into())
                 .track_focus(&self.fullscreen_focus)

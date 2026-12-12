@@ -4,7 +4,7 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use gpui_kit::{App, AppContext as _, Context, Entity, ImageSource};
+use gpui::{App, AppContext as _, Context, Entity, ImageSource};
 use lobby_client::{Client, LobbyOrigin, Paths, Variant};
 use lobby_protocol::BlobId;
 

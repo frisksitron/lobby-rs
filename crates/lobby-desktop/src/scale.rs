@@ -3,8 +3,11 @@
 //! `appearance::apply`). Only what must not scale stays in `px(..)`: hairlines and borders, the
 //! OS window's size, and values that go to the OS.
 
-use crate::kit::ActiveTheme as _;
-use gpui_kit::{App, Pixels, Rems, Size, Styled, Window, px, rems, size};
+use gpui::{App, Pixels, Rems, Size, Styled, Window, px, rems, size};
+
+#[cfg(target_os = "linux")]
+use crate::ui::title_bar::window_corner_radii;
+use crate::ui::{theme::ActiveTheme as _, title_bar::window_paddings};
 
 /// The rem size at 100%.
 pub const BASE_REM: f32 = 16.;
@@ -34,7 +37,7 @@ pub fn app_scale(cx: &App) -> f32 {
 /// window keeps for its shadow (Linux; none on Windows). The compositor sizes the visible window,
 /// so this is the size it set.
 pub fn visible_size(window: &Window) -> Size<Pixels> {
-    let margin = crate::kit::window_paddings(window);
+    let margin = window_paddings(window);
     let surface = window.viewport_size();
     size(
         surface.width - margin.left - margin.right,
@@ -47,7 +50,7 @@ pub fn visible_size(window: &Window) -> Size<Pixels> {
 /// Only the Linux window Lobby draws itself has rounded corners; elsewhere this changes nothing.
 #[cfg(target_os = "linux")]
 pub fn round_to_window<E: Styled>(el: E, window: &Window, cx: &App) -> E {
-    let radii = crate::kit::window_corner_radii(window, cx);
+    let radii = window_corner_radii(window, cx);
     el.rounded_tl(radii.top_left)
         .rounded_tr(radii.top_right)
         .rounded_bl(radii.bottom_left)

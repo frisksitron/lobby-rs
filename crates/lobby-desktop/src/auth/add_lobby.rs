@@ -5,11 +5,9 @@
 //! The primary button keeps its width through "Connecting…" and the field is disabled meanwhile,
 //! so the attempt and the field cannot disagree.
 
-use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, TestSupportExt as _, Window,
-    base::input::{InputEvent, InputState},
-    div,
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use lobby_client::{Client, EntryIntent, EntryStep, LobbyOrigin, copy};
 use lobby_protocol::LobbyInfo;
@@ -20,8 +18,11 @@ use super::{
     screen::Feedback,
 };
 use crate::components::{DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header};
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
+use crate::ui::{
+    ActiveTheme as _, TestSupportExt as _,
+    input::{InputEvent, InputState},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddLobbyEvent {
@@ -58,7 +59,7 @@ impl AddLobbyView {
                 &url,
                 window,
                 |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                    InputEvent::PressEnter { secondary: false } => this.submit(window, cx),
                     InputEvent::Change if this.said(cx).is_some() => {
                         this.entry
                             .update(cx, |e, cx| e.act(EntryIntent::Edited, cx));
@@ -88,15 +89,15 @@ impl AddLobbyView {
         self.focus(window, cx);
     }
 
-    pub fn busy(&self, cx: &gpui_kit::App) -> bool {
+    pub fn busy(&self, cx: &App) -> bool {
         self.entry.read(cx).busy()
     }
 
-    fn said(&self, cx: &gpui_kit::App) -> Option<Feedback> {
+    fn said(&self, cx: &App) -> Option<Feedback> {
         self.entry.read(cx).said()
     }
 
-    pub fn error(&self, cx: &gpui_kit::App) -> Option<String> {
+    pub fn error(&self, cx: &App) -> Option<String> {
         match self.said(cx) {
             Some(Feedback::Error(e)) => Some(e.to_string()),
             _ => None,

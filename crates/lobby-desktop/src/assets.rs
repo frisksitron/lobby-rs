@@ -1,116 +1,21 @@
-//! Icons the app embeds: the kit's defaults plus the extra Lucide icons it uses, one by one.
+//! Icons the app embeds, served from Lobby's in-memory Lucide catalogue.
 
 use std::borrow::Cow;
 
-use gpui_kit::{AssetSource, Result, SharedString, assets::Assets};
+use gpui::{AssetSource, Result, SharedString};
 
-mod extra {
-    gpui_kit::assets::icon_assets!(
-        pub Icons,
-        [
-            Activity,
-            AppWindow,
-            AudioLines,
-            BellOff,
-            Bold,
-            ChevronsUpDown,
-            CircleAlert,
-            Clock,
-            Code,
-            Download,
-            FaceGrinning,
-            FileArchive,
-            FileImage,
-            FileMusic,
-            FilePlay,
-            CircleMinus,
-            CircleCheck,
-            CircleDot,
-            CloudOff,
-            Flag,
-            FlaskConical,
-            FolderOpen,
-            Globe,
-            HardDrive,
-            HeadphoneOff,
-            Headphones,
-            Hourglass,
-            Image,
-            ImageOff,
-            Italic,
-            KeyRound,
-            Link,
-            List,
-            ListOrdered,
-            Loader,
-            Lock,
-            LoaderCircle,
-            LogOut,
-            Mail,
-            MessageCircle,
-            Mic,
-            MicOff,
-            Minus,
-            Monitor,
-            MonitorSmartphone,
-            PanelLeftClose,
-            PanelLeftOpen,
-            Paperclip,
-            Pencil,
-            Phone,
-            Plus,
-            PhoneOff,
-            Plug,
-            RefreshCw,
-            Reply,
-            RotateCcw,
-            RotateCw,
-            ScreenShare,
-            ScreenShareOff,
-            Send,
-            SendHorizontal,
-            Sparkles,
-            SquareCode,
-            Strikethrough,
-            TextQuote,
-            ServerCrash,
-            Trash,
-            TriangleAlert,
-            Type,
-            Unplug,
-            User,
-            UserCheck,
-            UserMinus,
-            UserPen,
-            UserPlus,
-            UserX,
-            Users,
-            Volume2,
-            VolumeX,
-            Wifi,
-            WifiOff,
-            X
-        ]
-    );
-}
+use crate::ui::icons::LucideAssets;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LobbyAssets;
 
 impl AssetSource for LobbyAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        match extra::Icons.load(path)? {
-            Some(bytes) => Ok(Some(bytes)),
-            None => Assets.load(path),
-        }
+        LucideAssets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut names = extra::Icons.list(path)?;
-        names.extend(Assets.list(path)?);
-        names.sort();
-        names.dedup();
-        Ok(names)
+        LucideAssets.list(path)
     }
 }
 

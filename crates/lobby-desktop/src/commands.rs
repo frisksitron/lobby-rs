@@ -8,9 +8,9 @@ pub(crate) use keys::parse_keybinding;
 
 use lobby_client::compose::Format;
 
-pub(crate) fn dispatch(id: Id, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+pub(crate) fn dispatch(id: Id, window: &mut gpui::Window, cx: &mut gpui::App) {
     if let Some(shell) = window
-        .root::<gpui_kit::base::Root>()
+        .root::<crate::ui::Root>()
         .flatten()
         .and_then(|root| root.read(cx).view().clone().downcast::<crate::Shell>().ok())
     {
@@ -215,8 +215,8 @@ impl Call {
 pub(crate) fn setting(
     id: Id,
     on: Option<bool>,
-    lobbies: &gpui_kit::Entity<crate::lobbies::Lobbies>,
-    cx: &mut gpui_kit::App,
+    lobbies: &gpui::Entity<crate::lobbies::Lobbies>,
+    cx: &mut gpui::App,
 ) {
     lobbies.update(cx, |lobbies, cx| {
         lobbies.update_settings(

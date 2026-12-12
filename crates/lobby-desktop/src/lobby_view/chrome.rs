@@ -3,9 +3,9 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
+use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Window, assets::IconName, div,
+    Window, div,
 };
 use lobby_client::{Issue, LobbyState};
 
@@ -15,7 +15,7 @@ use crate::components::{
     AppTitleBar, BarButton, LobbySwitcher, NotificationBell, connection_notice, notification_rows,
 };
 use crate::lobby_icons::icons_of;
-use crate::ui;
+use crate::ui::{self, IconName};
 
 impl LobbyView {
     pub(super) fn title_bar(

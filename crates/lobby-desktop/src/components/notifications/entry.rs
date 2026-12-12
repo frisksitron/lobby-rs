@@ -1,4 +1,4 @@
-use gpui_kit::{
+use gpui::{
     AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
@@ -6,8 +6,8 @@ use gpui_kit::{
 use crate::components::{
     Avatar, AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, IconDisc, truncated_text,
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
+use crate::ui::ActiveTheme as _;
 
 pub const LEAD_SIZE: f32 = AvatarSize::Row.px();
 /// A title line, so the meta beside it centres on the first line however far the title wraps.

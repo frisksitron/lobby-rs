@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, Render, SharedString, Styled as _, StyledImage as _, Task,
-    TestSupportExt as _, WeakEntity, Window, assets::IconName, div, img,
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Render, SharedString, Styled as _, StyledImage as _, Task, WeakEntity,
+    Window, div, img,
 };
 use lobby_client::{
     Issue, IssueKind, MediaCacheError, Variant, copy,
@@ -19,9 +19,10 @@ use super::{
     card::{file_icon, kind_label, size_label},
     media_images::{MediaImages, Slot},
 };
-use crate::kit::{ActiveTheme as _, dialog::DialogFooter};
 use crate::scale::{design_viewport, u};
-use crate::ui::{self, Icon, Skeleton};
+use crate::ui::{
+    self, ActiveTheme as _, Icon, IconName, Skeleton, TestSupportExt as _, dialog::DialogFooter,
+};
 use crate::{files, lobby_view::LobbyView};
 
 pub fn dialog_width(window_w: f32) -> f32 {
@@ -138,7 +139,7 @@ impl AttachmentDialog {
         );
         let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let this = this.clone();
-            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 this.update(cx, |d, cx| f(d, window, cx))
             }
         };

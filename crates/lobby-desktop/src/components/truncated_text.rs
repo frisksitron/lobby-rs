@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{
+use gpui::{
     AppContext as _, Div, ElementId, EmptyView, InteractiveElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };

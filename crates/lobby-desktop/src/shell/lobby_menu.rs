@@ -12,7 +12,10 @@
 
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Context, Entity, ParentElement as _, Subscription, Task, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, ParentElement as _, Styled as _, Subscription, Task,
+    Window,
+};
 use lobby_client::{
     AccountOp, Intent, Issue, IssueKind, LobbyOrigin, Phase, UiEffect, banner::BannerSource, copy,
 };
@@ -22,9 +25,9 @@ use super::{LobbyRoute, QuitState, Route, Shell};
 use crate::components::{BannerTarget, LobbyAction, confirm_alert, open_banner_dialog};
 use crate::hand_over::HandOverView;
 use crate::in_window;
-use crate::kit::{WindowExt as _, dialog};
 use crate::scale::device;
 use crate::session_entity::{SessionEntity, SessionUiEvent};
+use crate::ui::{WindowExt as _, dialog};
 
 /// How long an errand waits for its Lobby to answer before saying it could not reach it.
 const ERRAND_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -407,7 +410,7 @@ impl Shell {
         let (ok, close) = (shell.clone(), shell.clone());
         let closed = {
             let origin = origin.clone();
-            move |cx: &mut gpui_kit::App| {
+            move |cx: &mut App| {
                 let _ = close.update(cx, |s, cx| s.leave_dialog_closed(&origin, cx));
             }
         };
@@ -434,7 +437,7 @@ impl Shell {
         let initial = heirs.clone();
         let dialog_id = dialog::open(window, cx, move |dialog, window, cx| {
             let (ok, origin, closed) = (ok.clone(), origin.clone(), closed.clone());
-            let hand_over = move |heir, cx: &mut gpui_kit::App| {
+            let hand_over = move |heir, cx: &mut App| {
                 let intent = Intent::HandOverAndLeave(heir);
                 let _ = ok.update(cx, |s, cx| s.confirm_leave(&origin, intent, cx));
             };

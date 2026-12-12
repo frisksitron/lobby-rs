@@ -17,12 +17,16 @@ path = "src/main.rs"
 [features]
 # The opt-in automation channel for `cargo drive` and the scenario tests. Dev builds only: a
 # release build with it refuses to compile.
-automation = ["gpui-kit/test-support", "lobby-client/test-support", "image/png"]
+automation = ["gpui/test-support", "lobby-client/test-support", "image/png"]
 
 [dependencies]
 lobby-client.workspace = true
 lobby-protocol.workspace = true
-gpui-kit.workspace = true
+gpui.workspace = true
+gpui-fast-platform.workspace = true
+icondata_lu.workspace = true
+markdown.workspace = true
+unicode-segmentation.workspace = true
 # The pixel buffer type GPUI's `RenderImage` holds.
 image.workspace = true
 # The runtime is built in main.rs only; the rest of the crate holds a Handle.
@@ -67,7 +71,7 @@ embed-resource.workspace = true
 [dev-dependencies]
 # The tests use the scenario interpreter.
 lobby-desktop = { path = ".", features = ["automation"] }
-gpui-kit = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 lobby-client = { workspace = true, features = ["test-support"] }
 # A real in-process server behind the two Shells.
 lobby-server = { workspace = true, features = ["test-support"] }

@@ -1,6 +1,6 @@
-//! Lobby's segmented radio switch. `base::RadioGroup` and `base::Radio` own the single tab stop,
-//! arrow-key navigation, Space activation and radio-group accessibility; this draws one connected
-//! silhouette with shared dividers and concentric end corners.
+//! Lobby's segmented radio switch. `ui::radio` (`RadioGroup` and `Radio`) owns the single tab
+//! stop, arrow-key navigation, Space activation and radio-group accessibility; this draws one
+//! connected silhouette with shared dividers and concentric end corners.
 //!
 //! ```ignore
 //! RadioSwitch::new("input-mode", current)
@@ -12,23 +12,20 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, Axis, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Refineable as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    base::{self, GlobalState},
-    div,
-    prelude::FluentBuilder as _,
+    MouseButton, ParentElement as _, Refineable as _, RenderOnce, SharedString, StyleRefinement,
+    Styled, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::{
     BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, PAGE_CONTROL_H, PRESSABLE, contrast, focus,
-    nested_radius,
+    focus_visible, nested_radius,
+    radio::{Radio, RadioGroup},
+    style::GlobalState,
+    theme::ActiveTheme as _,
 };
-use crate::{
-    kit::ActiveTheme as _,
-    scale::{CONTROL_RADIUS, u},
-};
+use crate::scale::{CONTROL_RADIUS, u};
 
 const OPTION_PAD_X: f32 = 12.;
 const INNER_RADIUS: f32 = nested_radius(CONTROL_RADIUS, BORDER);
@@ -122,16 +119,13 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for RadioSwitch<T> {
             let checked = opt.value == self.selected;
             let first = ix == 0;
             let last = ix + 1 == len;
-            let handle = window
-                .use_keyed_state(opt.id.clone(), cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone();
-            let focused = handle.is_focused(window);
+            let handle = focus_visible::keyed_focus_handle(opt.id.clone(), true, window, cx);
+            let focused = focus_visible::is_handle_focus_visible(&handle, window, cx);
             let selector = opt.id.to_string();
             let value = opt.value;
             let on_change = self.on_change.clone();
 
-            let mut radio = base::Radio::new(opt.id)
+            let mut radio = Radio::new(opt.id)
                 .checked(checked)
                 .set_position(ix + 1, len)
                 .accessibility_label(opt.label.clone())
@@ -179,7 +173,7 @@ impl<T: PartialEq + Clone + 'static> RenderOnce for RadioSwitch<T> {
             children.push(radio.into_any_element());
         }
 
-        let mut group = base::RadioGroup::new(self.id)
+        let mut group = RadioGroup::new(self.id)
             .axis(Axis::Horizontal)
             .when_some(self.accessibility_label, |g, label| g.aria_label(label))
             .max_w_full()

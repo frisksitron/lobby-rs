@@ -13,21 +13,17 @@ use crate::components::{
     Callback, FIELD_H,
     context_menu::{menu_frame, menu_item},
 };
-use crate::kit::{
-    ActiveTheme as _,
-    menu::{ContextMenuExt as _, PopupMenu},
-};
 use crate::scale::u;
+use crate::ui::{
+    ActiveTheme as _, ContextMenuExt as _, OtpInput, OtpState, PopupMenu, TestSupportExt as _,
+};
 use std::{f32::consts::TAU, time::Duration};
 
-use gpui_kit::{
-    Animation, AnimationExt as _, App, Bounds, Context, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _,
-    TestSupportExt as _, UTF16Selection, Window,
-    base::{OtpInput, OtpState},
-    canvas, div,
-    prelude::FluentBuilder as _,
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, RenderOnce, SharedString,
+    Styled as _, UTF16Selection, Window, canvas, div, prelude::FluentBuilder as _,
 };
 use lobby_client::copy;
 use lobby_protocol::MagicCode;
@@ -199,7 +195,7 @@ impl EntityInputHandler for CodeTyping {
 
     fn character_index_for_point(
         &mut self,
-        _point: gpui_kit::Point<Pixels>,
+        _point: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
@@ -311,7 +307,7 @@ impl RenderOnce for CodeInput {
                 .bg(bg)
                 .text_color(if wrong { danger } else { fg })
                 .text_xl()
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .font_weight(FontWeight::MEDIUM)
                 .when(here, |d| d.shadow_xs())
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     state.read(cx).focus_handle(cx).focus(window, cx)
@@ -324,7 +320,7 @@ impl RenderOnce for CodeInput {
                 })
                 .into_any_element()
         });
-        let group = |n: usize, cells: &mut dyn Iterator<Item = gpui_kit::AnyElement>| {
+        let group = |n: usize, cells: &mut dyn Iterator<Item = AnyElement>| {
             div().flex().gap(u(CELL_GAP)).children(cells.take(n))
         };
         let first = group(half, &mut cells);

@@ -1,10 +1,9 @@
 use std::time::Instant;
 
-use gpui_kit::{App, Hsla, SharedString};
+use gpui::{App, Hsla, SharedString};
 use lobby_client::{LobbyState, Phase, VoicePhase};
 
-use crate::kit::ActiveTheme as _;
-use crate::ui::ClickHandler;
+use crate::ui::{ActiveTheme as _, ClickHandler};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShareControl {

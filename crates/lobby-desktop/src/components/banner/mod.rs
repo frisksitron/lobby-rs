@@ -8,9 +8,9 @@ pub mod stage;
 pub use dialog::{BannerDialog, BannerTarget, open_banner_dialog};
 pub use stage::{BannerOverlay, BannerStage, BannerStageState, STAGE_W};
 
-use gpui_kit::{
+use gpui::{
     Div, Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    SharedString, Styled as _, StyledImage as _, div, img, prelude::FluentBuilder as _,
+    SharedString, Styled as _, StyledImage as _, black, div, img, prelude::FluentBuilder as _,
 };
 
 use crate::scale::u;
@@ -70,7 +70,7 @@ pub fn banner_shadowed(text: SharedString, foreground: impl IntoElement, scale: 
             .left_0()
             .right_0()
             .truncate()
-            .text_color(gpui_kit::black().opacity(alpha))
+            .text_color(black().opacity(alpha))
             .child(text.clone())
     };
     div()
@@ -98,9 +98,7 @@ pub fn banner_rim(radius: f32, color: Hsla) -> impl IntoElement {
 mod tests {
     use std::sync::Arc;
 
-    use gpui_kit::{
-        Context, Render, RenderImage, TestAppContext, VisualTestContext, Window, px, size,
-    };
+    use gpui::{Context, Render, RenderImage, TestAppContext, VisualTestContext, Window, px, size};
     use image::{Frame, RgbaImage};
 
     use super::*;
@@ -122,7 +120,7 @@ mod tests {
                 .overflow_hidden()
                 .child(banner_backdrop(
                     ImageSource::Render(self.img.clone()),
-                    gpui_kit::black(),
+                    black(),
                     self.radius,
                     false,
                 ))
@@ -133,9 +131,9 @@ mod tests {
         Arc::new(RenderImage::new([Frame::new(RgbaImage::new(edge, edge))]))
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn square_images_fill_wide_banner_bounds(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(crate::ui::init);
         for (edge, w, h, radius) in [(84_u32, 184., 42., 12.), (256_u32, 136., 28., 8.)] {
             let img = square_image(edge);
             let (_, cx) = cx.add_window_view(move |_, _| BoxBanner { w, h, radius, img });

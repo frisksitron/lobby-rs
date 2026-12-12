@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::{
+use gpui::{
     AbsoluteLength, AnyElement, AnyWindowHandle, App, Corners, FocusHandle, Global,
     IntoElement as _, Pixels, StyleRefinement, Styled as _, WeakFocusHandle, Window, div, px,
 };
@@ -98,7 +98,9 @@ pub fn ring(style: &StyleRefinement, window: &Window, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Context, InteractiveElement as _, ParentElement as _, Render, TestAppContext};
+    use gpui::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, TestAppContext,
+    };
 
     struct FocusTree {
         root: FocusHandle,
@@ -107,7 +109,7 @@ mod tests {
     }
 
     impl Render for FocusTree {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .track_focus(&self.root)
                 .child(div().track_focus(&self.control))
@@ -115,7 +117,7 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn restore_window_focus_uses_valid_fallback_or_window_root(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| FocusTree {
             root: cx.focus_handle(),

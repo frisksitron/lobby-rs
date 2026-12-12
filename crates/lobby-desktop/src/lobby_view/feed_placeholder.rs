@@ -1,10 +1,10 @@
 //! The feed before it has Messages: the skeleton while the newest page loads, the invite of a new
 //! Lobby, a Lobby not reached yet, and the calm empty state.
 
-use gpui_kit::{
-    AnyElement, App, Corners, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, WeakEntity, assets::IconName, div,
-    prelude::FluentBuilder as _, relative, rems,
+use gpui::{
+    AnyElement, App, Corners, Div, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
+    relative, rems, white,
 };
 
 use super::LobbyView;
@@ -12,9 +12,8 @@ use crate::components::{
     Avatar, AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, ConnectionAction,
     ConnectionNotice, ICON_SM, IconDisc, feed::feed_chip, nested_radius,
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{self, Icon, Skeleton};
+use crate::ui::{self, ActiveTheme as _, Icon, IconName, Skeleton, TestSupportExt as _};
 
 const EMPTY_TEXT_MAX: f32 = 420.;
 
@@ -123,7 +122,7 @@ pub(super) fn loading_rows(cx: &App) -> AnyElement {
         .children([0.55_f32, 0.8, 0.4].into_iter().enumerate().map(|(i, w)| {
             let words = ui::Surface::Message
                 .div(Corners::all(ui::CHAT_RADIUS), cx)
-                .border_color(gpui_kit::white().opacity(0.08))
+                .border_color(white().opacity(0.08))
                 .w(relative(w * 0.9))
                 .px(u(BUBBLE_PAD_X))
                 .py(u(BUBBLE_PAD_Y));
@@ -252,7 +251,7 @@ fn hello_note(lobby: &str, muted: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-fn empty_content() -> gpui_kit::Div {
+fn empty_content() -> Div {
     div()
         .flex()
         .flex_col()
@@ -269,7 +268,7 @@ fn empty_state(
     media: impl IntoElement,
     title: String,
     description: String,
-    content: Option<gpui_kit::Div>,
+    content: Option<Div>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -301,7 +300,7 @@ fn empty_state(
                 .line_clamp(2)
                 .whitespace_normal()
                 .text_base()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .child(feed_chip().max_w_full().child(title)),
         )
         .child(

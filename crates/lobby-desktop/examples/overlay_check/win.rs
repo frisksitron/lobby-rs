@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context as _, bail};
-use gpui_kit::{
+use gpui::{
     AppContext as _, AsyncApp, Bounds, IntoElement, Render, Styled as _, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
     px, rgb, size,
@@ -42,7 +42,7 @@ static PASSED: AtomicBool = AtomicBool::new(false);
 struct Marker;
 
 impl Render for Marker {
-    fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div().size_full().bg(rgb(0xff00ff))
     }
 }
@@ -234,7 +234,7 @@ fn pane(stroke: &[(f32, f32)], at: PaneAt) -> OverlayPane {
 /// A pop-up shows at once; a normal window, which a share can capture, opens hidden and is shown
 /// without activating it ([`DriveWindow::Restore`]).
 async fn open_marker(
-    bounds: Bounds<gpui_kit::Pixels>,
+    bounds: Bounds<gpui::Pixels>,
     kind: WindowKind,
     cx: &mut AsyncApp,
 ) -> WindowHandle<Marker> {
@@ -615,8 +615,8 @@ async fn window_share(
 
 /// The second process: one magenta window, never focused, hidden until the check shows it.
 fn marker_process() {
-    gpui_kit::application().run(|cx| {
-        gpui_kit::init(cx);
+    gpui_platform::application().run(|cx| {
+        lobby_desktop::ui::init(cx);
         let bounds = Bounds::new(point(px(200.), px(200.)), size(px(320.), px(200.)));
         cx.spawn(async move |cx| {
             let marker = open_marker(bounds, WindowKind::Normal, cx).await;
@@ -645,10 +645,10 @@ pub fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let out = first.map_or_else(|| PathBuf::from("target/verify/overlay"), PathBuf::from);
-    gpui_kit::application()
+    gpui_platform::application()
         .with_assets(LobbyAssets)
         .run(move |cx| {
-            gpui_kit::init(cx);
+            lobby_desktop::ui::init(cx);
             lobby_desktop::fonts::install(cx);
             cx.spawn(async move |cx| {
                 if let Err(e) = run(out, cx).await {

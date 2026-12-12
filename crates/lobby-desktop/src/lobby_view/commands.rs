@@ -1,6 +1,6 @@
 //! Commands whose state belongs to the Lobby view. Session rules stay in Session intents.
 
-use gpui_kit::{App, Context, Window};
+use gpui::{App, Context, Window};
 use lobby_client::{Intent, OwnerAction, Volume};
 
 use super::{LobbyView, MembersAt, SIDE_ID, SIDEBAR_STEP};
@@ -192,7 +192,7 @@ impl LobbyView {
             NotificationsToggle => self.set_center_open(!self.center_open, window, cx),
             NotificationsClear => {
                 self.issues.update(cx, |c, cx| c.clear(cx));
-                crate::kit::WindowExt::clear_notifications(window, cx);
+                crate::ui::WindowExt::clear_notifications(window, cx);
             }
             ConnectionRetry => {
                 self.session

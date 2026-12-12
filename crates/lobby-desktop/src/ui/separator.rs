@@ -1,11 +1,11 @@
 //! A hairline between two groups, across or down, with an optional label sitting on it.
 
-use gpui_kit::{
+use gpui::{
     App, Axis, Div, IntoElement, ParentElement as _, Refineable as _, RenderOnce, SharedString,
     StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::kit::ActiveTheme as _;
+use super::theme::ActiveTheme as _;
 
 #[derive(IntoElement)]
 pub struct Separator {

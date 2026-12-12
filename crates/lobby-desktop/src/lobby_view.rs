@@ -19,13 +19,11 @@ mod voice;
 
 use std::{cell::RefCell, rc::Rc, sync::Weak, time::Duration};
 
-use gpui_kit::{
-    Anchor, AnyElement, AnyView, AppContext as _, Bounds, ClipboardItem, Context, DragMoveEvent,
-    Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StyleRefinement, Styled,
-    Subscription, Task, TestSupportExt as _, Window,
-    base::{Align, GlobalState, POPUP_PRIORITY, Placement, Positioner},
-    canvas, deferred, div,
+use gpui::{
+    Anchor, AnyElement, AnyView, App, AppContext as _, Bounds, ClipboardItem, Context,
+    DragMoveEvent, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StyleRefinement, Styled, Subscription, Task, Window, canvas, deferred, div, point,
     prelude::FluentBuilder as _,
 };
 use lobby_client::{
@@ -50,7 +48,6 @@ pub use toasts::toast_margin;
 pub(crate) use toasts::{connection_toast, issue_toast};
 pub use voice::VoiceDevices;
 
-use crate::kit::{ActiveTheme as _, Theme, WindowExt as _, dialog};
 use crate::scale::{design_viewport, device, u, window_scale};
 use crate::{
     auth::busy_screen,
@@ -67,7 +64,8 @@ use crate::{
     lobby_icons::LobbyIcons,
     session_entity::{SessionEntity, SessionUiEvent},
     ui::{
-        self,
+        self, ActiveTheme as _, Align, GlobalState, POPUP_PRIORITY, Placement, Positioner,
+        SliderEvent, SliderState, TestSupportExt as _, Theme, WindowExt as _, dialog,
         motion::{Reveal, Side},
     },
 };
@@ -109,7 +107,7 @@ fn voice_active(state: &LobbyState) -> bool {
 fn saved_or_live_name(
     session: &Entity<SessionEntity>,
     lobbies: &Entity<Lobbies>,
-    cx: &gpui_kit::App,
+    cx: &App,
 ) -> String {
     let session = session.read(cx);
     let Some(origin) = session.origin() else {
@@ -168,7 +166,7 @@ pub struct LobbyView {
     pub voice_stats: Option<(Entity<VoiceStatsDialog>, dialog::DialogId)>,
     pub viewing: Viewing,
     /// Playback volume slider for watched Screen Share audio (0..=200 %).
-    pub(super) share_volume: Entity<gpui_kit::base::slider::SliderState>,
+    pub(super) share_volume: Entity<SliderState>,
     pub(super) share_volume_before_mute: Volume,
     /// The share asked for (its Intent's number), until the Session has taken it.
     share_asked: Option<u64>,
@@ -392,7 +390,7 @@ impl LobbyView {
         ];
         let initial_share_vol = lobbies.read(cx).settings().share_volume;
         let share_volume = cx.new(|_| {
-            gpui_kit::base::slider::SliderState::new()
+            SliderState::new()
                 .min(0.)
                 .max(f32::from(Volume::MAX_PERCENT))
                 .step(1.)
@@ -403,15 +401,17 @@ impl LobbyView {
         } else {
             Volume::DEFAULT
         };
-        subscriptions.push(cx.subscribe(
-            &share_volume,
-            |this, _, event: &gpui_kit::base::slider::SliderEvent, cx| match event {
-                gpui_kit::base::slider::SliderEvent::Change(value) => {
-                    this.set_share_volume(Volume::new(value.start().round() as u16), cx);
-                }
-                gpui_kit::base::slider::SliderEvent::Release(_) => {}
-            },
-        ));
+        subscriptions.push(
+            cx.subscribe(
+                &share_volume,
+                |this, _, event: &SliderEvent, cx| match event {
+                    SliderEvent::Change(value) => {
+                        this.set_share_volume(Volume::new(value.start().round() as u16), cx);
+                    }
+                    SliderEvent::Release(_) => {}
+                },
+            ),
+        );
         subscriptions.push(cx.on_release(|this, cx| this.close_overlay(cx)));
         let mut view = Self {
             session,
@@ -487,7 +487,7 @@ impl LobbyView {
         self.remember_seen(window, cx);
     }
 
-    pub fn lobby_name(&self, cx: &gpui_kit::App) -> String {
+    pub fn lobby_name(&self, cx: &App) -> String {
         saved_or_live_name(&self.session, &self.lobbies, cx)
     }
 
@@ -495,7 +495,7 @@ impl LobbyView {
         &self.session
     }
 
-    pub fn issues_center<'a>(&self, cx: &'a gpui_kit::App) -> &'a IssueCenter {
+    pub fn issues_center<'a>(&self, cx: &'a App) -> &'a IssueCenter {
         self.issues.read(cx)
     }
 
@@ -504,12 +504,12 @@ impl LobbyView {
     }
 
     /// The live connection entry: `None` while the Lobby is calm.
-    pub fn connection_notice(&self, cx: &gpui_kit::App) -> Option<ConnectionNotice> {
+    pub fn connection_notice(&self, cx: &App) -> Option<ConnectionNotice> {
         let state = self.session.read(cx).state()?;
         connection_notice(state, &self.lobby_name(cx), self.last_connected.as_deref())
     }
 
-    fn connected(&self, cx: &gpui_kit::App) -> bool {
+    fn connected(&self, cx: &App) -> bool {
         self.session
             .read(cx)
             .state()
@@ -620,7 +620,7 @@ impl LobbyView {
         });
     }
 
-    pub fn action_context(&self, cx: &gpui_kit::App) -> ActionContext {
+    pub fn action_context(&self, cx: &App) -> ActionContext {
         ActionContext {
             connected: self.connected(cx),
             can_resend: self.composer.read(cx).can_resend(cx),
@@ -894,7 +894,7 @@ impl LobbyView {
             Some(bounds) => EmotePickerAnchor::Above(bounds),
             None => {
                 let vp = window.viewport_size();
-                EmotePickerAnchor::Near(gpui_kit::point(
+                EmotePickerAnchor::Near(point(
                     vp.width - device(PICKER_WIDTH + 16., window),
                     vp.height - device(280., window),
                 ))
@@ -1221,11 +1221,7 @@ impl LobbyView {
         }
     }
 
-    fn unreached(
-        &self,
-        state: &LobbyState,
-        cx: &gpui_kit::App,
-    ) -> Option<(gpui_kit::Hsla, ConnectionNotice)> {
+    fn unreached(&self, state: &LobbyState, cx: &App) -> Option<(Hsla, ConnectionNotice)> {
         if state.me.is_some() || matches!(state.phase, Phase::Connecting { attempt: 0 }) {
             return None;
         }

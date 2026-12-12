@@ -1,17 +1,15 @@
 //! Inline search-match highlighting for the chat feed's `TextView::markdown`.
 
-use gpui_kit::{
-    App, FontWeight, ParentElement as _, Styled as _, Window,
-    base::{
+use gpui::{App, FontWeight, ParentElement as _, Styled as _, Window, div, white};
+
+use crate::scale::{CONTROL_RADIUS, u};
+use crate::ui::{
+    self, ActiveTheme as _,
+    markdown::{
         InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
         markdown_ast::Node,
     },
-    div,
 };
-
-use crate::kit::ActiveTheme as _;
-use crate::scale::{CONTROL_RADIUS, u};
-use crate::ui;
 
 const PLUGIN_NAME: &str = "lobby-hit";
 const HIT_SCHEME: &str = "lobby-hit:";
@@ -239,7 +237,7 @@ impl MarkdownPlugin for SearchHighlight {
         cx: &mut App,
     ) -> Option<InlineElement> {
         let fill = if self.mine {
-            gpui_kit::white().opacity(0.28)
+            white().opacity(0.28)
         } else {
             cx.theme().warning.opacity(0.32)
         };

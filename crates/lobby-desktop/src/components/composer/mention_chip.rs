@@ -3,25 +3,26 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{
+use gpui::{
     App, BorderStyle, Bounds, ContentMask, Edges, Entity, FontWeight, Hsla,
     InteractiveElement as _, MouseButton, ParentElement as _, Pixels, Point, Styled as _, Window,
-    base::{
-        InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
-        input::TextareaState, markdown_ast::Node,
-    },
-    div, point,
-    prelude::FluentBuilder as _,
-    quad, size,
+    div, point, prelude::FluentBuilder as _, quad, size, white,
 };
 use lobby_client::{
     compose::mention_spans,
     message_text::{MENTION_SCHEME, MentionNames},
 };
 
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::contrast::{MENTION_FILL_OPACITY, colours};
+use crate::ui::{
+    ActiveTheme as _,
+    contrast::{MENTION_FILL_OPACITY, colours},
+    input::TextareaState,
+    markdown::{
+        InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+        markdown_ast::Node,
+    },
+};
 
 const NAME: &str = "lobby-mention";
 /// The chip's air to the sides of its words.
@@ -130,7 +131,7 @@ impl MarkdownPlugin for MentionChip {
         let (ink, chip) = if self.mine {
             (
                 colours(cx).own_mention,
-                Some(gpui_kit::white().opacity(MENTION_FILL_OPACITY)),
+                Some(white().opacity(MENTION_FILL_OPACITY)),
             )
         } else {
             (cx.theme().link, None)
@@ -141,7 +142,7 @@ impl MarkdownPlugin for MentionChip {
             .cloned();
         let clickable = target.zip(self.on_mention.clone());
         let hover_bg = if self.mine {
-            gpui_kit::white().opacity(MENTION_FILL_OPACITY + 0.08)
+            white().opacity(MENTION_FILL_OPACITY + 0.08)
         } else {
             cx.theme().primary.opacity(0.12)
         };

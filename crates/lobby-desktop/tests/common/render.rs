@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui_kit::{
+use gpui::{
     AnyWindowHandle, Bounds, DevicePixels, Entity, Font, FontId, FontMetrics, FontRun, GlyphId,
     HeadlessAppContext, Hsla, LineLayout, MissingGlyphSink, Pixels, PlatformHeadlessRenderer,
     PlatformTextSystem, RenderGlyphParams, Result, Size, TextRenderingMode, px, size,
@@ -30,8 +30,8 @@ pub fn enabled() -> bool {
     std::env::var("LOBBY_RENDER_TESTS").is_ok_and(|v| v == "1")
 }
 
-/// Wraps `CosmicTextSystem` without system fonts so probes for missing system families (such as
-/// the kit's default monospace probe) resolve to the bundled Figtree instead of panicking.
+/// Wraps `CosmicTextSystem` without system fonts so probes for missing system families (such as a
+/// default monospace probe) resolve to the bundled Figtree instead of panicking.
 struct BundledTextSystem(gpui_wgpu::CosmicTextSystem);
 
 impl PlatformTextSystem for BundledTextSystem {
@@ -168,7 +168,7 @@ pub fn open(rt: &tokio::runtime::Runtime, o: Opening) -> Rendered {
         &o.store,
         WindowSetup {
             size: o.size,
-            origin: Some(gpui_kit::point(px(0.), px(0.))),
+            origin: Some(gpui::point(px(0.), px(0.))),
             focus: false,
             show: true,
             remember: false,
@@ -182,7 +182,6 @@ pub fn open(rt: &tokio::runtime::Runtime, o: Opening) -> Rendered {
     let slot = opened.clone();
     cx.update(|cx| {
         cx.set_global(TokioRuntime::borrowed(handle));
-        gpui_kit::init(cx);
         lobby_desktop::ui::init(cx);
         cx.set_global(lobby_desktop::links::LinkRecorder::default());
         cx.set_global(lobby_desktop::os_toasts::OsToastRecorder::default());
@@ -239,7 +238,7 @@ impl Rendered {
         self.window = self.cx.update(|cx| shell.read(cx).window());
         self.cx
             .update_window(self.window, |_, window, cx| {
-                use gpui_kit::test::TestWindowExt as _;
+                use lobby_desktop::ui::test_probe::TestWindowExt as _;
                 window.render_frame(cx);
             })
             .unwrap();

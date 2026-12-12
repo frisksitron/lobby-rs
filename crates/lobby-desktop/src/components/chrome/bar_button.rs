@@ -1,13 +1,13 @@
 //! The title bar's controls: `ui::Size::Bar` buttons in a wrapper that occludes, because the
 //! title bar drags the window everywhere else.
 
-use gpui_kit::{
+use gpui::{
     App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
-    assets::IconName, div,
+    div,
 };
 
 use crate::scale::u;
-use crate::ui;
+use crate::ui::{self, IconName};
 
 const BADGE: f32 = 6.;
 

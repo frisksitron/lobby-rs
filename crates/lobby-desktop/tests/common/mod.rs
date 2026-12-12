@@ -8,7 +8,7 @@ pub mod scripted;
 
 use std::{cell::Cell, path::Path, rc::Rc, sync::Arc};
 
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use gpui::{AnyWindowHandle, Entity, TestAppContext};
 use lobby_client::{
     Client, ClientStore, HttpPolicy, MemoryTokenStore, OpenedStore, Paths, TokenStore as _,
 };
@@ -31,7 +31,7 @@ pub struct Opened {
     _dir: Rc<tempfile::TempDir>,
 }
 
-pub fn caught_up(shell: &Entity<Shell>, cx: &gpui_kit::App) -> bool {
+pub fn caught_up(shell: &Entity<Shell>, cx: &gpui::App) -> bool {
     shell
         .read(cx)
         .session()
@@ -78,7 +78,6 @@ pub fn open_shell_with_client(
     cx.update(|cx| {
         if !cx.has_global::<TokioRuntime>() {
             cx.set_global(TokioRuntime::borrowed(rt.handle().clone()));
-            gpui_kit::init(cx);
             lobby_desktop::ui::init(cx);
             cx.set_global(lobby_desktop::links::LinkRecorder::default());
             // File prompts are scripted and Open and Show in folder recorded: the test platform

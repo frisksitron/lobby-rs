@@ -1,23 +1,19 @@
 //! Fields, selects and dialogs at the heights of the surface they stand on (see `ui::Size`), so a
 //! page never sizes a control by hand.
 
-use gpui_kit::{
+use gpui::{
     App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Window,
-    assets::IconName,
-    base::{actions::Cancel, input::InputState},
-    div,
+    SharedString, Styled as _, Window, div,
 };
 
 use super::PAGE_CONTROL_H;
-use crate::kit::{
-    ActiveTheme as _, WindowExt as _,
-    dialog::{AlertDialog, DialogFooter},
-    searchable_list::{SearchableListDelegate, SearchableListItem},
-    select::{Select, SelectState},
-};
 use crate::scale::u;
-use crate::ui;
+use crate::ui::{
+    self, ActiveTheme as _, IconName, WindowExt as _,
+    dialog::{AlertDialog, DialogFooter},
+    input::{Cancel, InputState},
+    select::{Select, SelectItem, SelectState},
+};
 
 pub(crate) const DIALOG_HEADER_H: f32 = 44.;
 pub(crate) const DIALOG_PAD_X: f32 = 16.;
@@ -110,11 +106,11 @@ pub fn confirm_alert(
 }
 
 /// A page's select at the page control height, at its row's full width unless the caller sets one.
-pub fn page_select<D>(state: &Entity<SelectState<D>>, label: &'static str, cx: &App) -> Select<D>
-where
-    D: SearchableListDelegate + 'static,
-    <D::Item as SearchableListItem>::Value: PartialEq + Clone,
-{
+pub fn page_select<T: SelectItem>(
+    state: &Entity<SelectState<T>>,
+    label: &'static str,
+    cx: &App,
+) -> Select<T> {
     Select::new(state)
         .border_color(ui::contrast::colours(cx).field_edge)
         .h(u(PAGE_CONTROL_H))

@@ -25,10 +25,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, Global, Window,
-    test::TestWindowExt as _,
-};
+use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, Global, Window};
 use image::RgbaImage;
 use serde_json::{Map, Value, json};
 #[cfg(windows)]
@@ -48,22 +45,23 @@ use super::{
     scenario::{self, Step},
     script_host,
 };
-use crate::{TokioRuntime, host::NativeWindow, shell::Shell};
+use crate::{TokioRuntime, host::NativeWindow, shell::Shell, ui::test_probe::TestWindowExt as _};
 
 const POLL: Duration = Duration::from_millis(50);
 const SETTLE_FRAME: Duration = Duration::from_millis(50);
 const SETTLE_WITHIN: Duration = Duration::from_secs(1);
-/// Longer than a dialog's exit transition (180 ms, set in `appearance::apply`).
+/// Wait budget when a step hits an active dialog that is still closing.
 const COVERED_WITHIN: Duration = Duration::from_secs(2);
 
 /// The count tracks frames drawn for the app's own reasons, so discard the driver's forced draws.
-/// The closure also covers draws hidden inside gpui-kit's input and key helpers.
+/// The closure also covers draws hidden inside `test_probe`'s input and key helpers.
 pub(super) fn draw_for_driver(
     window: &mut Window,
     cx: &mut App,
     draw: impl FnOnce(&mut Window, &mut App),
 ) {
-    let shell = gpui_kit::base::Root::read(window, cx)
+    let shell = crate::ui::Root::read(window, cx)
+        .expect("automation window must have Root")
         .view()
         .clone()
         .downcast::<Shell>()
@@ -94,7 +92,7 @@ type Request = (String, oneshot::Sender<String>);
 
 pub struct Channel {
     _serve: AbortOnDropHandle<()>,
-    _steps: gpui_kit::Task<()>,
+    _steps: gpui::Task<()>,
 }
 
 impl Global for Channel {}
@@ -483,7 +481,7 @@ fn resize(name: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<Valu
         })
         .map_err(|e| e.to_string())?;
     let native = native.ok_or("this window cannot be resized")?;
-    let px = |v: gpui_kit::Pixels| (f32::from(v) * scale).round() as i32;
+    let px = |v: gpui::Pixels| (f32::from(v) * scale).round() as i32;
     if !native.resize_client(px(size.width), px(size.height)) {
         return Err("the window could not be resized".into());
     }

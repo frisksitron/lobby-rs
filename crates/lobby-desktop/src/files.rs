@@ -10,7 +10,7 @@ use std::{
     rc::Rc,
 };
 
-use gpui_kit::{App, Global, PathPromptOptions};
+use gpui::{App, Global, PathPromptOptions};
 use tokio::sync::oneshot;
 use tracing::warn;
 

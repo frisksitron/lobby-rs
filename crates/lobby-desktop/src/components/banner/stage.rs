@@ -7,20 +7,19 @@
 
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
-use gpui_kit::{
+use gpui::{
     App, Bounds, Context, DispatchPhase, ElementId, Entity, ExternalPaths, FontWeight, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Pixels, Point, RenderImage, RenderOnce, ScrollEvent,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    assets::IconName, canvas, div, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
+    prelude::FluentBuilder as _, px, white,
 };
 use image::{Frame, RgbaImage};
 use lobby_client::banner::{BANNER_MAX_ZOOM, BannerError, BannerFraming, BannerSource};
 
 use super::{banner_backdrop, banner_rim, banner_shadowed};
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::{HeldButtons, Icon, Surface};
+use crate::ui::{ActiveTheme as _, HeldButtons, Icon, IconName, Surface, TestSupportExt as _};
 
 /// Exact 6:1 preview stage (2x of a 240 x 40 Member row inner box).
 pub const STAGE_W: f32 = 480.;
@@ -373,7 +372,7 @@ impl RenderOnce for BannerStage {
         let rim_color = if is_dragging || (self.require_arm && zoom_armed) {
             primary
         } else if has_banner {
-            gpui_kit::white().opacity(0.14)
+            white().opacity(0.14)
         } else {
             border
         };

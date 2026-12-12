@@ -16,7 +16,10 @@ lobby-protocol = { path = "crates/lobby-protocol" }
 lobby-server = { path = "crates/lobby-server" }
 lobby-client = { path = "crates/lobby-client" }
 
-gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+gpui = { package = "gpui-fast", version = "=0.1.22", features = ["windows-manifest-provided-by-host"] }
+gpui-fast-platform = { version = "=0.1.22", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+icondata_lu = "=0.1.0"
+unicode-segmentation = "=1.14.0"
 # Rendered tests draw real GPUI frames headlessly through wgpu (dev-dependency only; the version
 # gpui-kit's gpui-fast builds for other platforms).
 gpui-fast-wgpu = "=0.1.22"

@@ -5,17 +5,11 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Point, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    assets::IconName,
-    base::{
-        Scrollbar, ScrollbarAxis,
-        input::{InputEvent, InputState},
-    },
-    div,
-    prelude::FluentBuilder as _,
+    div, prelude::FluentBuilder as _,
 };
 use lobby_protocol::{Emote, MessageId, seventv_reaction};
 
@@ -25,10 +19,12 @@ use super::{
 };
 use crate::components::{BAR_CONTROL_H, ICON_SM, section_label};
 use crate::{
-    kit::ActiveTheme as _,
     scale::{CONTROL_RADIUS, design_viewport, u},
     session_entity::SessionEntity,
-    ui::{self, Icon},
+    ui::{
+        self, ActiveTheme as _, Icon, IconName, Scrollbar, ScrollbarAxis,
+        input::{InputEvent, InputState},
+    },
 };
 
 pub const PICKER_WIDTH: f32 = 316.;

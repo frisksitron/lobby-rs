@@ -24,10 +24,10 @@ use std::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use chrono::NaiveDate;
-use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Entity, FontWeight,
-    Hsla, InteractiveElement as _, IntoElement, ListAlignment, ParentElement as _, SharedString,
-    StyleRefinement, Styled as _, Subscription, TestSupportExt as _, Window, assets::IconName, div,
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, Entity,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ParentElement as _,
+    Pixels, Point, SharedString, Stateful, StyleRefinement, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use lobby_client::{
@@ -46,12 +46,12 @@ pub use typing::TypingLine;
 
 use super::{BORDER, ICON_SM, ICON_XS, SURFACE_PAD, attachments::Cards};
 use crate::{
-    kit::{
-        ActiveTheme as _,
-        message_scroller::{MessageScroller, MessageScrollerState},
-    },
     scale::u,
-    ui::{self, Icon, Spinner, motion},
+    ui::{
+        self, ActiveTheme as _, Icon, IconName, Spinner, TestSupportExt as _,
+        message_scroller::{MessageScroller, MessageScrollerState},
+        motion,
+    },
 };
 
 /// Author label above the first Message of a run by another Member; wears a banner pill when
@@ -140,7 +140,7 @@ pub enum MessageChange {
     Delete,
     Reply,
     React { emoji: String, active: bool },
-    OpenReactionPicker(gpui_kit::Point<gpui_kit::Pixels>),
+    OpenReactionPicker(Point<Pixels>),
     JumpTo(MessageId),
 }
 
@@ -266,7 +266,7 @@ impl Feed {
             !s.is_scrolled_up()
                 && top.item_ix < s.item_count()
                 && (target > top.item_ix
-                    || (target == top.item_ix && top.offset_in_item <= gpui_kit::Pixels::ZERO))
+                    || (target == top.item_ix && top.offset_in_item <= Pixels::ZERO))
         };
         if !already_visible {
             self.scroller
@@ -885,16 +885,11 @@ fn history_row(older: Older, on_load: FeedAction, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn feed_chip() -> gpui_kit::Div {
+pub(crate) fn feed_chip() -> Div {
     div().px(u(8.)).py(u(4.))
 }
 
-fn divider(
-    id: SharedString,
-    label: SharedString,
-    line: Hsla,
-    text: Hsla,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
+fn divider(id: SharedString, label: SharedString, line: Hsla, text: Hsla) -> Stateful<Div> {
     div()
         .id(id)
         .w_full()
@@ -961,9 +956,7 @@ const NEW_DIVIDER_QUIETS: Duration = Duration::from_secs(4);
 #[cfg(test)]
 mod tests {
     use chrono::{Local, TimeZone as _};
-    use gpui_kit::{
-        Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size,
-    };
+    use gpui::{Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size};
     use lobby_client::PendingMessage;
     use lobby_protocol::{AuthorRef, Message, UnixMs, UserId};
 
@@ -1055,7 +1048,6 @@ mod tests {
         cx: &mut TestAppContext,
         tail: impl FnOnce(&mut LobbyState),
     ) -> (Entity<Chat>, &mut VisualTestContext) {
-        cx.update(gpui_kit::init);
         cx.update(ui::init);
         let mut state = LobbyState {
             phase: Phase::Connected,
@@ -1118,12 +1110,12 @@ mod tests {
         frame(cx);
     }
 
-    fn reading_y(cx: &mut VisualTestContext) -> gpui_kit::Pixels {
+    fn reading_y(cx: &mut VisualTestContext) -> Pixels {
         let text = cx.debug_bounds("message-text-m115");
         text.expect("Message 115 is drawn").origin.y
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn an_older_page_leaves_the_message_being_read_where_it_was(cx: &mut TestAppContext) {
         let (chat, cx) = reading(cx, |_| {});
         let before = reading_y(cx);
@@ -1134,7 +1126,7 @@ mod tests {
     /// Alice's own Messages and her send still on its way end the feed. Bob's new Message comes
     /// in under her last one, in the same snapshot as an older page: news, though the last row
     /// is still her send.
-    #[gpui_kit::test]
+    #[gpui::test]
     fn news_beside_an_older_page_is_news_under_a_pending_send(cx: &mut TestAppContext) {
         let (chat, cx) = reading(cx, |state| {
             for id in 132..=134 {

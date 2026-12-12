@@ -7,7 +7,7 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use futures_lite::future;
-use gpui_kit::{
+use gpui::{
     AnyWindowHandle, AppContext as _, AsyncApp, Bounds, Context, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Point, Render, Styled as _, Task, TitlebarOptions,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
@@ -66,7 +66,7 @@ impl InkOverlay {
     pub async fn open(
         target: OverlayTarget,
         cx: &mut AsyncApp,
-    ) -> gpui_kit::Result<WindowHandle<InkOverlay>> {
+    ) -> gpui::Result<WindowHandle<InkOverlay>> {
         let _dpi = PerMonitorV2::enter();
         let options = WindowOptions {
             // The host covers the target in physical pixels once the window exists.

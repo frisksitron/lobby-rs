@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
-use gpui_kit::{App, Context, Global, Task, Window};
+use gpui::{App, Context, Global, Task, Window};
 use tracing::debug;
 
 use super::OsToast;

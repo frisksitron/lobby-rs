@@ -1,7 +1,7 @@
 //! The Notification Center's Decisions on access requests: Vouch, Decline and its Undo. Each row
 //! keeps its place until it folds away, so the next one never slides under the pointer.
 
-use gpui_kit::{Context, Task, Window};
+use gpui::{App, Context, Task, Window};
 use lobby_client::Intent;
 use lobby_protocol::{AccessRequest, AccessRequestId, UnixMs};
 
@@ -12,7 +12,7 @@ use super::{
 use crate::components::{
     Decide, DecisionRow, FOLD_FOR, RowStage, SETTLE_FOR, Settled, decision_rows,
 };
-use crate::kit::WindowExt as _;
+use crate::ui::WindowExt as _;
 
 /// A request this Member acted on, until its row folds away.
 pub(super) struct Decision {
@@ -248,7 +248,7 @@ impl LobbyView {
         }
     }
 
-    pub fn decisions(&self, cx: &gpui_kit::App) -> Vec<DecisionRow> {
+    pub fn decisions(&self, cx: &App) -> Vec<DecisionRow> {
         let Some(state) = self.session.read(cx).state() else {
             return Vec::new();
         };

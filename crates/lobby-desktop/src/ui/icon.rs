@@ -1,10 +1,12 @@
-//! An icon from the kit's icon set, drawn in the text colour around it at the text's size unless
-//! it is given its own.
+//! An icon from Lobby's Lucide icon set, drawn in the text colour around it at the text's size
+//! unless it is given its own.
 
-use gpui_kit::{
+use gpui::{
     App, IntoElement, Refineable as _, RenderOnce, StyleRefinement, Styled, Transformation, Window,
-    assets::IconName, svg,
+    svg,
 };
+
+use super::icons::IconName;
 
 #[derive(IntoElement)]
 pub struct Icon {

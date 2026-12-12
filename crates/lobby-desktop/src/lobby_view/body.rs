@@ -3,17 +3,11 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, Point, Render, SharedString, StyleRefinement, Styled,
-    TestSupportExt as _, WeakEntity, Window,
-    base::{
-        HandleEdge, InteractiveElementExt as _, ResizeHandleContext, ResizeHandleRenderer,
-        ResizeHandleState, Transition, resize_handle, transition,
-    },
-    deferred, div,
-    prelude::FluentBuilder as _,
-    px,
+use gpui::{
+    AnyElement, AnyView, App, AppContext as _, Context, Div, Empty, Entity,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
+    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, WeakEntity, Window,
+    deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use super::place::{COLLAPSE_SLACK, MembersAt, Placed, Room, SIDE_ID, SIDEBAR_MIN, place};
@@ -22,11 +16,16 @@ use super::{
     members::{MemberList, RING_PAD},
 };
 use crate::components::{BORDER, ContentColumn, SURFACE_PAD, SURFACE_RADIUS};
-use crate::kit::ActiveTheme as _;
 use crate::scale::{design_viewport, u, window_scale};
-use crate::ui::{PAGE_INSET, PAGE_RADIUS, PAGE_TOP_INSET, nested_radius, page};
+use crate::ui::{
+    ActiveTheme as _, InteractiveElementExt as _, PAGE_INSET, PAGE_RADIUS, PAGE_TOP_INSET,
+    TestSupportExt as _,
+    motion::{Transition, transition},
+    nested_radius, page,
+};
 
 const EDGE_PILL_W: f32 = 3.;
+const EDGE_HIT_W: f32 = 6.;
 
 /// What the body render hands to the chat page.
 pub(super) struct Parts {
@@ -42,7 +41,7 @@ pub(super) struct SidebarDrag;
 
 impl Render for SidebarDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui_kit::Empty
+        Empty
     }
 }
 
@@ -65,18 +64,119 @@ pub(super) struct Hands {
 /// the sidebar without re-rendering every member row.
 pub(super) struct Sidebar {
     hands: Hands,
+    edge_hovered: bool,
+    edge_pressed: bool,
 }
 
 impl Sidebar {
     pub fn new(hands: Hands) -> Self {
-        Self { hands }
+        Self {
+            hands,
+            edge_hovered: false,
+            edge_pressed: false,
+        }
+    }
+
+    /// The drag handle on the sidebar's right edge: nothing at rest, and a pill that grows with
+    /// the pointer's hold on it.
+    fn edge(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let dragging = self.edge_pressed && cx.has_active_drag();
+        let (length, opacity) = if dragging {
+            (44., 0.9)
+        } else if self.edge_pressed {
+            (28., 0.6)
+        } else if self.edge_hovered {
+            (20., 0.35)
+        } else {
+            (0., 0.)
+        };
+        let motion = cx.theme().motion_tokens();
+        let easing = motion.easing_move;
+        let policy = Transition::new(motion.duration_fast).ease(move |t| easing.apply(t));
+        let length = transition("sidebar-edge-length", length, policy.clone(), window, cx);
+        let opacity = transition("sidebar-edge-opacity", opacity, policy, window, cx).clamp(0., 1.);
+        let pill = div()
+            .flex_none()
+            .rounded_full()
+            .bg(cx.theme().muted_foreground)
+            .opacity(opacity)
+            .w(px(EDGE_PILL_W)) // px: drawn across a hairline
+            .h(px(length)) // px: drawn along a hairline
+            .ml(px((1. - EDGE_PILL_W) / 2.)); // px: centred on the hairline
+        let line = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .w(px(1.)) // px: hairline
+            .h_full()
+            .when(length > 0.5, |line| line.child(deferred(pill)));
+        let (grabbed, reset) = (self.hands.lobby.clone(), self.hands.lobby.clone());
+        let band = div()
+            .id("sidebar-edge")
+            .w(px(EDGE_HIT_W)) // px: fixed pointer grab strip on the sidebar edge
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .cursor_col_resize()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.edge_hovered != *hovered {
+                    this.edge_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.edge_pressed {
+                        this.edge_pressed = true;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.edge_pressed {
+                        this.edge_pressed = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.edge_pressed {
+                        this.edge_pressed = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drag(SidebarDrag, move |drag, _, window, cx| {
+                let _ = grabbed.update(cx, |v, cx| v.grab_sidebar(window, cx));
+                cx.new(|_| drag.clone())
+            })
+            .on_double_click(move |_, _, cx| {
+                let _ = reset.update(cx, |v, cx| v.reset_sidebar(cx));
+            })
+            .child(line)
+            .test_support();
+        let inset = u(SURFACE_RADIUS);
+        div()
+            .absolute()
+            .right_0()
+            .top(inset)
+            .bottom(inset)
+            .child(band)
+            .into_any_element()
     }
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let members = AnyView::from(self.hands.members.clone())
             .cached(StyleRefinement::default().flex_1().min_w_0().min_h_0());
+        let edge = self.edge(window, cx);
         div()
             .id("members")
             .relative()
@@ -90,65 +190,9 @@ impl Render for Sidebar {
                 RING_PAD,
             ))
             .child(members)
-            .child(sidebar_edge(&self.hands))
+            .child(edge)
             .test_support()
     }
-}
-
-/// The drag handle on the sidebar's right edge: nothing at rest, and a pill that grows with the
-/// pointer's hold on it.
-fn edge_line(handle: &ResizeHandleContext, window: &mut Window, cx: &mut App) -> AnyElement {
-    let (length, opacity) = match handle.state() {
-        ResizeHandleState::Idle => (0., 0.),
-        ResizeHandleState::Hovered => (20., 0.35),
-        ResizeHandleState::Pressed => (28., 0.6),
-        ResizeHandleState::Dragging => (44., 0.9),
-    };
-    let motion = cx.theme().motion_tokens();
-    let policy = Transition::new(motion.duration_fast).easing(motion.easing_move.clone());
-    let length = transition("sidebar-edge-length", length, policy.clone(), window, cx);
-    let opacity = transition("sidebar-edge-opacity", opacity, policy, window, cx).clamp(0., 1.);
-    let pill = div()
-        .flex_none()
-        .rounded_full()
-        .bg(cx.theme().muted_foreground)
-        .opacity(opacity)
-        .w(px(EDGE_PILL_W)) // px: drawn across a hairline
-        .h(px(length)) // px: drawn along a hairline
-        .ml(px((1. - EDGE_PILL_W) / 2.)); // px: centred on the hairline
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .w(px(1.)) // px: hairline
-        .h_full()
-        .when(length > 0.5, |line| line.child(deferred(pill)))
-        .into_any_element()
-}
-
-fn sidebar_edge(hands: &Hands) -> AnyElement {
-    let appearance: ResizeHandleRenderer =
-        Rc::new(|context, window, cx| Some(edge_line(context, window, cx)));
-    let (grabbed, reset) = (hands.lobby.clone(), hands.lobby.clone());
-    let band =
-        resize_handle::<SidebarDrag, SidebarDrag>("sidebar-edge", gpui_kit::Axis::Horizontal)
-            .with_appearance(appearance)
-            .inside(HandleEdge::Trailing)
-            .on_drag(SidebarDrag, move |drag, _, window, cx| {
-                let _ = grabbed.update(cx, |v, cx| v.grab_sidebar(window, cx));
-                cx.new(|_| drag.clone())
-            })
-            .on_double_click(move |_, _, cx| {
-                let _ = reset.update(cx, |v, cx| v.reset_sidebar(cx));
-            });
-    let inset = u(SURFACE_RADIUS);
-    div()
-        .absolute()
-        .right_0()
-        .top(inset)
-        .bottom(inset)
-        .child(band)
-        .into_any_element()
 }
 
 impl LobbyView {

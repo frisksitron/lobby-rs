@@ -1,8 +1,8 @@
 //! Colour roles whose ink must survive the surfaces a control can stand on.
 
-use gpui_kit::{App, Global, Hsla, Rgba};
+use gpui::{App, Global, Hsla, Rgba, black, white};
 
-use crate::kit::{Colorize as _, Theme};
+use super::theme::{Colorize as _, Theme};
 
 pub(crate) const TEXT: f64 = 4.5;
 pub(crate) const MARK: f64 = 3.;
@@ -108,8 +108,8 @@ pub(crate) fn colour(ink: [u8; 4]) -> Hsla {
 pub(super) fn key_ink(ink: Hsla, wash: Hsla, theme: &Theme) -> Hsla {
     use super::surface::chrome_tint;
     let tint = chrome_tint(theme);
-    let darkest = gpui_kit::black().blend(tint);
-    let lightest = gpui_kit::white().blend(tint);
+    let darkest = black().blend(tint);
+    let lightest = white().blend(tint);
     let fills = [
         theme.background,
         theme.popover,
@@ -201,9 +201,7 @@ impl Colours {
             own_mention: raise(
                 theme.foreground,
                 &[bytes(
-                    theme
-                        .primary
-                        .blend(gpui_kit::white().opacity(MENTION_FILL_OPACITY)),
+                    theme.primary.blend(white().opacity(MENTION_FILL_OPACITY)),
                 )],
                 TEXT,
             ),
@@ -245,7 +243,6 @@ pub(crate) fn sample(amount: f32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kit::ActiveTheme as _;
     use crate::ui::{
         Size, Variant,
         button::look,
@@ -254,12 +251,13 @@ mod tests {
             chrome_secondary, chrome_tint, voice_control_active, voice_control_hover,
             voice_control_well, voice_group,
         },
+        theme::ActiveTheme as _,
     };
 
-    #[gpui_kit::test]
-    fn chrome_text_reads_over_a_white_desktop(cx: &mut gpui_kit::TestAppContext) {
+    #[gpui::test]
+    fn chrome_text_reads_over_a_white_desktop(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
+            crate::ui::init(cx);
             crate::appearance::apply(&lobby_client::Settings::default(), cx);
             let theme = cx.theme();
             let tint = chrome_tint(theme).to_rgb();
@@ -274,15 +272,15 @@ mod tests {
         });
     }
 
-    #[gpui_kit::test]
-    fn keys_read_on_the_page_and_over_the_chrome_range(cx: &mut gpui_kit::TestAppContext) {
+    #[gpui::test]
+    fn keys_read_on_the_page_and_over_the_chrome_range(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
+            crate::ui::init(cx);
             crate::appearance::apply(&lobby_client::Settings::default(), cx);
             let theme = cx.theme();
             let tint = chrome_tint(theme);
-            let darkest = gpui_kit::black().blend(tint);
-            let lightest = gpui_kit::white().blend(tint);
+            let darkest = black().blend(tint);
+            let lightest = white().blend(tint);
             let surfaces = [
                 ("page", theme.background, false),
                 ("popover", theme.popover, false),
@@ -377,10 +375,10 @@ mod tests {
         });
     }
 
-    #[gpui_kit::test]
-    fn look_json_text_and_mark_pairs_meet_wcag_aa(cx: &mut gpui_kit::TestAppContext) {
+    #[gpui::test]
+    fn look_json_text_and_mark_pairs_meet_wcag_aa(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
+            crate::ui::init(cx);
             crate::appearance::apply(&lobby_client::Settings::default(), cx);
             let theme = cx.theme();
             let derived = colours(cx);
@@ -589,9 +587,7 @@ mod tests {
             check(
                 "own_mention on mention fill",
                 derived.own_mention,
-                theme
-                    .primary
-                    .blend(gpui_kit::white().opacity(MENTION_FILL_OPACITY)),
+                theme.primary.blend(white().opacity(MENTION_FILL_OPACITY)),
                 TEXT,
             );
             check(

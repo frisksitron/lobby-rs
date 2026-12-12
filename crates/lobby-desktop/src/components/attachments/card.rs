@@ -4,20 +4,12 @@
 
 use std::{f32::consts::TAU, rc::Rc, time::Duration};
 
-use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity,
-    FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ObjectFit, ParentElement, PathBuilder, Pixels, Refineable as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, StyledImage as _,
-    TestSupportExt as _, Window,
-    assets::IconName,
-    base::{
-        Progress, Transition,
-        plot::shape::{Arc, ArcData},
-        transition, v_flex,
-    },
-    black, canvas, div, img, point,
-    prelude::FluentBuilder as _,
+use gpui::{
+    Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId,
+    Entity, FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Refineable as _, Rems,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
+    StyledImage as _, Window, black, canvas, div, img, point, prelude::FluentBuilder as _,
     relative, white,
 };
 use lobby_client::{Variant, copy, files::open_allowed, picture};
@@ -31,12 +23,13 @@ use crate::components::{
     feed::ChangeMessage,
     nested_radius,
 };
-use crate::kit::{
-    ActiveTheme as _,
-    menu::{ContextMenuExt as _, PopupMenu},
-};
 use crate::scale::u;
-use crate::ui::{self, ClickHandler, Icon, Skeleton};
+use crate::ui::{
+    self, ActiveTheme as _, ClickHandler, Icon, IconName, Skeleton, TestSupportExt as _,
+    menu::{ContextMenuExt as _, PopupMenu},
+    motion::{Transition, transition},
+    v_flex,
+};
 
 pub const PICTURE_MAX_W: f32 = 360.;
 pub const PICTURE_MAX_H: f32 = 240.;
@@ -129,7 +122,7 @@ pub fn attachment_cards(
     cards: &Cards,
     pending: bool,
     cx: &mut App,
-) -> gpui_kit::Div {
+) -> Div {
     attachment_cards_with_radius(
         row,
         attachments,
@@ -147,7 +140,7 @@ pub(crate) fn attachment_cards_with_radius(
     pending: bool,
     radius: f32,
     cx: &mut App,
-) -> gpui_kit::Div {
+) -> Div {
     let children: Vec<AnyElement> = attachments
         .iter()
         .enumerate()
@@ -246,7 +239,7 @@ impl RenderOnce for PictureCard {
             .bg(muted)
             .cursor_pointer()
             .hover(move |s| s.border_color(ring))
-            .role(gpui_kit::Role::Button)
+            .role(Role::Button)
             .aria_label(name.clone())
             .track_focus(&focus)
             .key_context(ui::PRESSABLE)
@@ -515,19 +508,18 @@ impl Styled for FileCard {
 
 impl RenderOnce for FileCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = cx.theme().semantic_tokens();
+        let theme = cx.theme();
         let m = self.size.metrics();
         let failed = self.upload == Upload::Failed;
         let clickable = self.on_click.is_some();
-        let c = tokens.colors;
         let (border, destructive, background, foreground, muted, muted_fg, primary) = (
-            c.border,
-            c.destructive,
-            c.background,
-            c.foreground,
-            c.muted,
-            c.muted_foreground,
-            c.primary,
+            theme.border,
+            theme.danger,
+            theme.background,
+            theme.foreground,
+            theme.muted,
+            theme.muted_foreground,
+            theme.primary,
         );
         let radius = crate::scale::device(crate::scale::CONTROL_RADIUS, window);
         let media_inset = (m.height - m.media) / 2.;
@@ -701,7 +693,7 @@ impl RenderOnce for FileCard {
                     div()
                         .id(ElementId::from(id.clone()))
                         .test_support()
-                        .role(gpui_kit::Role::Button)
+                        .role(Role::Button)
                         .aria_label(label_name)
                         .track_focus(&focus)
                         .key_context(ui::PRESSABLE)
@@ -747,17 +739,20 @@ const FAILED_SCRIM: f32 = 0.55;
 fn ring(
     id: ElementId,
     percent: f32,
-    size: gpui_kit::Rems,
+    size: Rems,
     color: Hsla,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let motion = cx.theme().motion_tokens();
-    let policy = Transition::new(motion.duration_normal).easing(motion.easing_move.clone());
+    let easing = motion.easing_move;
+    let policy = Transition::new(motion.duration_normal).ease(move |t| easing.apply(t));
     let key = ElementId::from((id.clone(), "value"));
     let shown = transition(key, percent, policy, window, cx).clamp(0., 100.);
-    Progress::new(id)
-        .value(percent)
+    div()
+        .id(id)
+        .role(Role::ProgressIndicator)
+        .relative()
         .flex()
         .items_center()
         .justify_center()
@@ -778,24 +773,52 @@ fn paint_ring(bounds: Bounds<Pixels>, percent: f32, color: Hsla, window: &mut Wi
     let side = f32::from(bounds.size.width.min(bounds.size.height));
     let stroke = (f32::from(bounds.size.width) * 0.15).min(5.);
     let middle = (side - stroke) / 2.;
-    let arc = Arc::new()
-        .inner_radius(middle - stroke / 2.)
-        .outer_radius(middle + stroke / 2.);
-    arc.paint(
-        &ArcData::new(&(), 0, 100., 0., TAU),
-        color.opacity(0.2),
-        &bounds,
-        window,
-    );
-    if percent > 0. {
-        let end = percent / 100. * TAU;
-        arc.paint(
-            &ArcData::new(&(), 1, percent, 0., end),
-            color,
-            &bounds,
-            window,
-        );
+    let inner_r = (middle - stroke / 2.).max(0.);
+    let outer_r = middle + stroke / 2.;
+    if let Some(track) = ring_arc_path(bounds, inner_r, outer_r, 0., TAU) {
+        window.paint_path(track, color.opacity(0.2));
     }
+    if percent > 0. {
+        let end = (percent / 100.).clamp(0., 1.) * TAU;
+        if let Some(fill) = ring_arc_path(bounds, inner_r, outer_r, 0., end) {
+            window.paint_path(fill, color);
+        }
+    }
+}
+
+fn ring_arc_path(
+    bounds: Bounds<Pixels>,
+    inner_r: f32,
+    outer_r: f32,
+    start: f32,
+    end: f32,
+) -> Option<Path> {
+    let sweep = end - start;
+    if sweep <= 0. || outer_r <= inner_r {
+        return None;
+    }
+    let steps = ((sweep / TAU * 48.).ceil() as usize).clamp(4, 48);
+    let center = bounds.center();
+    let cx = f32::from(center.x);
+    let cy = f32::from(center.y);
+    let at = |r: f32, angle: f32| {
+        point(
+            Pixels::from(cx + r * angle.sin()),
+            Pixels::from(cy - r * angle.cos()),
+        )
+    };
+    let mut path = PathBuilder::fill();
+    path.move_to(at(outer_r, start));
+    for i in 1..=steps {
+        let angle = start + sweep * (i as f32 / steps as f32);
+        path.line_to(at(outer_r, angle));
+    }
+    for i in (0..=steps).rev() {
+        let angle = start + sweep * (i as f32 / steps as f32);
+        path.line_to(at(inner_r, angle));
+    }
+    path.close();
+    path.build().ok()
 }
 
 const BAR_THICKNESS: f32 = 2.;
@@ -814,7 +837,7 @@ fn upload_bar(percent: f32, radius: Pixels, color: Hsla) -> impl IntoElement {
     .inset_0()
 }
 
-fn bar_path(bounds: Bounds<Pixels>, percent: f32, radius: f32) -> Option<gpui_kit::Path> {
+fn bar_path(bounds: Bounds<Pixels>, percent: f32, radius: f32) -> Option<Path> {
     const ROWS: usize = 6;
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let radius = radius.clamp(0., w.min(h) / 2.);
@@ -875,12 +898,7 @@ fn shimmer(text: SharedString, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn shimmer_layer(
-    text: SharedString,
-    phase: f32,
-    layer: usize,
-    color: Hsla,
-) -> Option<gpui_kit::Div> {
+fn shimmer_layer(text: SharedString, phase: f32, layer: usize, color: Hsla) -> Option<Div> {
     let margin = SHIMMER_HALF_WIDTH + 0.05;
     let middle = phase * (1. + 2. * margin) - margin;
     let half = SHIMMER_HALF_WIDTH * (1. - layer as f32 / SHIMMER_LAYERS as f32);

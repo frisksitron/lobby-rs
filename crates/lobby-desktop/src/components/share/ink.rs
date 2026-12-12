@@ -12,11 +12,11 @@ use std::{
 
 use rustc_hash::FxHashMap;
 
-use gpui_kit::{
+use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Hitbox, HitboxBehavior, Hsla, InteractiveElement as _,
     IntoElement, LineCap, LineJoin, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Path, PathBuilder, PathStyle, Pixels, Point, SharedString, Size,
-    StrokeOptions, Styled as _, TestSupportExt as _, Window, canvas, div, hsla, point, px,
+    StrokeOptions, Styled as _, Window, canvas, div, hsla, point, px,
 };
 use lobby_client::ink::{InkBoard, PenPoint};
 use lobby_protocol::{DrawingEpoch, ShareId, StrokeId, UserId};
@@ -26,9 +26,8 @@ use crate::components::{
     Callback,
     avatar::{IDENTITY_HUES, identity_slot},
 };
-use crate::kit::oklch;
 use crate::scale::u;
-use crate::ui::HeldButtons;
+use crate::ui::{HeldButtons, TestSupportExt as _, oklch};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PenInput {
@@ -778,15 +777,16 @@ mod tests {
             assert_eq!(pair[0].last(), pair[1].first());
         }
 
-        let bounds = Bounds::new(point(px(0.), px(0.)), gpui_kit::size(px(800.), px(600.)));
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(800.), px(600.)));
         let (rim, fill) = build_stroke_paths(&[long], bounds);
         assert_eq!(rim.len(), 3);
         assert_eq!(fill.len(), 3);
     }
 
-    #[gpui_kit::test]
-    fn deactivating_window_mid_stroke_lifts_the_pen(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::{AppContext as _, Modifiers, Render, VisualTestContext, base::Root, size};
+    #[gpui::test]
+    fn deactivating_window_mid_stroke_lifts_the_pen(cx: &mut gpui::TestAppContext) {
+        use crate::ui::Root;
+        use gpui::{AppContext as _, Context, Modifiers, Render, VisualTestContext, size};
 
         struct CanvasHost {
             pen: Callback<PenInput>,
@@ -795,11 +795,7 @@ mod tests {
         }
 
         impl Render for CanvasHost {
-            fn render(
-                &mut self,
-                _: &mut Window,
-                cx: &mut gpui_kit::Context<Self>,
-            ) -> impl IntoElement {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let area = size(px(200.), px(200.));
                 div()
                     .relative()
@@ -819,17 +815,12 @@ mod tests {
 
         struct Empty;
         impl Render for Empty {
-            fn render(
-                &mut self,
-                _: &mut Window,
-                _: &mut gpui_kit::Context<Self>,
-            ) -> impl IntoElement {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div()
             }
         }
 
         cx.update(|cx| {
-            gpui_kit::init(cx);
             crate::ui::init(cx);
         });
         let events: Rc<RefCell<Vec<PenInput>>> = Rc::default();

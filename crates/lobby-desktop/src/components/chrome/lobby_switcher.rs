@@ -12,15 +12,11 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Entity, Hsla, ImageSource,
+use gpui::{
+    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Entity, FontWeight, Hsla, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
-    assets::IconName,
-    base::{ElementExt as _, POPUP_PRIORITY, Positioner},
-    deferred, div, point,
-    prelude::FluentBuilder as _,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, deferred,
+    div, point, prelude::FluentBuilder as _, white,
 };
 use lobby_client::{LobbyOrigin, copy};
 use lobby_protocol::BlobId;
@@ -34,10 +30,11 @@ use crate::components::{
     },
     truncated_text,
 };
-use crate::kit::{ActiveTheme as _, menu::PopupMenuItem};
 use crate::scale::{CONTROL_RADIUS, design_viewport, device, u};
 use crate::ui::{
-    self,
+    self, ActiveTheme as _, ElementExt as _, IconName, POPUP_PRIORITY, Positioner,
+    TestSupportExt as _,
+    menu::PopupMenuItem,
     motion::{Reveal, Side},
 };
 /// Keeps the connection label near the name; narrower windows shrink it further.
@@ -110,28 +107,37 @@ pub enum LobbyAction {
 }
 
 /// Whose Lobby menu is open, and where its corner goes.
-#[derive(Default)]
 struct LobbyMenu {
     open: Option<(LobbyOrigin, Point<Pixels>)>,
     /// The menu as last opened, which it shows while it fades out.
     drawn: Option<(LobbyOrigin, Point<Pixels>)>,
-    /// A press landed in it: the kit's menu closing under that press leaves it open.
-    pressed: bool,
+    /// Last painted bounds of the Lobby menu so closing the switcher under a click in it leaves it
+    /// open for its own MouseUp regardless of capture-listener registration order.
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Default for LobbyMenu {
+    fn default() -> Self {
+        Self {
+            open: None,
+            drawn: None,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+        }
+    }
 }
 
 impl LobbyMenu {
     fn show(&mut self, origin: LobbyOrigin, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.open = Some((origin.clone(), at));
         self.drawn = Some((origin, at));
-        self.pressed = false;
         cx.notify();
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.open.take().is_some() {
+            self.bounds.set(Bounds::default());
             cx.notify();
         }
-        self.pressed = false;
     }
 }
 
@@ -208,7 +214,7 @@ impl RenderOnce for LobbySwitcher {
             .flex_1()
             .min_w_0()
             .text_size(u(14.))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::SEMIBOLD)
             .child(if has_banner {
                 banner_shadowed(name.clone(), label_fg, 1.)
             } else {
@@ -281,7 +287,7 @@ impl RenderOnce for LobbySwitcher {
             .when(has_banner, |b| {
                 b.child(banner_rim(
                     CONTROL_RADIUS,
-                    gpui_kit::white().opacity(BANNER_RIM_ALPHA),
+                    white().opacity(BANNER_RIM_ALPHA),
                 ))
             });
         let state = window.use_keyed_state("lobby-menu", cx, |_, _| LobbyMenu::default());
@@ -330,10 +336,11 @@ impl RenderOnce for LobbySwitcher {
                 )
             },
         )
-        // A press in the Lobby's menu closes the kit's under it; anything else closes both.
-        .on_open_change(move |open, _, cx| {
+        // A press in the Lobby's menu closes the switcher under it; anything else closes both.
+        .on_open_change(move |open, window, cx| {
             state.update(cx, |m, cx| {
-                if *open || !m.pressed {
+                let in_menu = m.bounds.get().contains(&window.mouse_position());
+                if *open || !in_menu {
                     m.close(cx);
                 }
             })
@@ -418,19 +425,17 @@ fn lobby_menu(
             .into_any_element(),
         None => icon.into_any_element(),
     };
-    let (pressed, closed) = (state.clone(), state.clone());
+    let closed = state.clone();
+    let bounds_slot = state.read(cx).bounds.clone();
     let panel = div()
         .id("lobby-menu")
         .debug_selector(|| "lobby-menu".into())
         .w(u(LOBBY_MENU_WIDTH));
     let panel = ui::popover_surface(panel, MEMBER_CARD_RADIUS, cx)
         .p(u(MEMBER_CARD_PAD))
+        .on_prepaint(move |bounds, _, _| bounds_slot.set(bounds))
         .when(!reveal.is_closing(), |panel| {
-            // A disabled line stops its press before it bubbles here, so pressing one closes
-            // both.
-            panel
-                .on_any_mouse_down(move |_, _, cx| pressed.update(cx, |m, _| m.pressed = true))
-                .on_mouse_down_out(move |_, _, cx| closed.update(cx, |m, cx| m.close(cx)))
+            panel.on_mouse_down_out(move |_, _, cx| closed.update(cx, |m, cx| m.close(cx)))
         })
         .child(icon_row)
         .children(emotes)
@@ -563,7 +568,7 @@ fn lobby_row(
                         .child(banner_backdrop(img, popover_bg, CONTROL_RADIUS, false))
                         .child(banner_rim(
                             CONTROL_RADIUS,
-                            gpui_kit::white().opacity(if entry.current {
+                            white().opacity(if entry.current {
                                 0.20
                             } else {
                                 BANNER_RIM_ALPHA
@@ -586,7 +591,7 @@ fn lobby_row(
                         div()
                             .min_w_0()
                             .text_sm()
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .font_weight(FontWeight::MEDIUM)
                             .child(if has_banner {
                                 banner_shadowed(name, title_fg, 1.)
                             } else {

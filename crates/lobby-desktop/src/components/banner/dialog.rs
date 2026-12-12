@@ -3,7 +3,7 @@
 
 use std::{path::Path, rc::Rc, sync::Arc};
 
-use gpui_kit::{
+use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _,
@@ -12,9 +12,8 @@ use lobby_client::banner::{BannerError, BannerSource};
 
 use super::stage::{BannerOverlay, BannerStage, BannerStageState, STAGE_W};
 use crate::components::controls::{DIALOG_PAD_X, DIALOG_PAD_Y, dialog_header};
-use crate::kit::{ActiveTheme as _, WindowExt as _, dialog};
 use crate::scale::{design_viewport, device, u};
-use crate::ui;
+use crate::ui::{self, ActiveTheme as _, WindowExt as _, dialog};
 
 const DIALOG_W: f32 = 536.;
 

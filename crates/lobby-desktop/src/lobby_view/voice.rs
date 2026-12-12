@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window};
+use gpui::{AppContext as _, Context, ParentElement as _, Styled as _, Window};
 use lobby_client::{
     DeviceSource, DspControl, FakeDevices, Intent, IssueKind, MediaConfig, MicLevel,
     MonitorControl, PttControl, Settings, SystemDevices,
@@ -11,9 +11,9 @@ use lobby_client::{
 
 use super::LobbyView;
 use crate::components::{VoiceStatsDialog, stats_dialog_width};
-use crate::kit::{WindowExt as _, dialog};
 use crate::scale::{design_viewport, device};
 use crate::settings::VoiceShared;
+use crate::ui::{WindowExt as _, dialog};
 
 /// Which devices Voice uses: the ones Settings chose on this computer, or `LOBBY_FAKE_MEDIA=1`'s
 /// tone, no speakers and a fixed list of pretend devices.

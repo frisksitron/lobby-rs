@@ -1,14 +1,15 @@
 //! Toasts in the operating system's own notification center, for what happens while the window
-//! cannot be seen. They go through gpui-kit's system delivery: one tag per thing, so a repeat
-//! replaces the toast before it, and a click comes back as a call. A driven or tested app records
-//! them instead (the [`OsToastRecorder`] global): the person's Action Center is never touched.
+//! cannot be seen. On Linux they go to the desktop daemon (`host::notify`); elsewhere they go
+//! through Lobby's toast layer with one tag per thing, so a repeat replaces the toast before it
+//! and a click comes back as a call. A driven or tested app records them instead (the
+//! [`OsToastRecorder`] global): the person's Action Center is never touched.
 
 use std::{cell::RefCell, rc::Rc};
 
 #[cfg(target_os = "linux")]
 mod linux;
 
-use gpui_kit::{App, Context, Global, Window};
+use gpui::{App, Context, Global, Window};
 use lobby_client::{
     LobbyOrigin, copy,
     message_text::MessageText,
@@ -18,7 +19,7 @@ use lobby_protocol::{AccessRequest, AccessRequestId, Message};
 
 use crate::Shell;
 #[cfg(not(target_os = "linux"))]
-use crate::kit::{WindowExt as _, notification::Notification};
+use crate::ui::{Notification, WindowExt as _};
 
 /// Marks the toasts this module posts, so their tags never meet another kind's.
 #[cfg(not(target_os = "linux"))]

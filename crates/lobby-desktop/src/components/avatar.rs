@@ -1,19 +1,16 @@
 //! Built on the kit's unstyled `base::Avatar`: the kit's styled Avatar sizes the initials' box
 //! instead of their text, leaving them in the top-left of a half-size box.
 
-use gpui_kit::{
+use gpui::{
     App, FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, Window,
-    base::{Avatar as BaseAvatar, AvatarFallback, AvatarImage},
-    div,
-    prelude::FluentBuilder as _,
-    relative,
+    RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, relative,
 };
 
 use super::tokens::{AvatarSize, mark_on_dark};
-use crate::kit::{ActiveTheme as _, oklch};
 use crate::scale::{CONTROL_RADIUS, u};
-use crate::ui::nested_radius;
+use crate::ui::{
+    ActiveTheme as _, Avatar as BaseAvatar, AvatarFallback, AvatarImage, nested_radius, oklch,
+};
 
 const STOP_WORDS: [&str; 5] = ["the", "a", "an", "our", "my"];
 pub(super) const IDENTITY_HUES: usize = 12;
@@ -111,13 +108,13 @@ impl RenderOnce for Avatar {
                 } else {
                     color
                 };
-                (color, gpui_kit::white(), color)
+                (color, gpui::white(), color)
             }
         };
         let circle = self.paint == Paint::Identity;
         // A Lobby's own picture is not framed in the colour of its letter mark.
         let border = if self.image.is_some() && !circle && self.paint != Paint::Primary {
-            gpui_kit::transparent_black()
+            gpui::transparent_black()
         } else {
             border
         };
@@ -195,7 +192,7 @@ fn identity_colors(name: &str) -> (Hsla, Hsla, Hsla) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Context, Render, TestAppContext, VisualTestContext, px};
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, px};
 
     struct Sheet;
 
@@ -214,7 +211,7 @@ mod tests {
                         Avatar::member("Mary Jane")
                             .size(size)
                             .selector(format!("two-{key}")),
-                        Avatar::lobby("Dev Lobby", gpui_kit::black())
+                        Avatar::lobby("Dev Lobby", gpui::black())
                             .size(size)
                             .selector(format!("mark-{key}")),
                     ]
@@ -222,9 +219,9 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn the_initials_sit_in_the_middle_at_every_size(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(crate::ui::init);
         let (_, cx) = cx.add_window_view(|_, _| Sheet);
         let cx: &mut VisualTestContext = cx;
         cx.update(|window, cx| window.draw(cx).clear(cx));

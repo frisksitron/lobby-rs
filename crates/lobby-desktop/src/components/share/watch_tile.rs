@@ -1,16 +1,15 @@
 //! The Watch button at the end of a sharer's Member row.
 
-use gpui_kit::{
+use gpui::{
     App, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, assets::IconName, div, prelude::FluentBuilder as _,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use lobby_client::copy;
 
 use super::{Sharer, Whose};
 use crate::components::Callback;
-use crate::kit::{ActiveTheme as _, Theme};
 use crate::scale::u;
-use crate::ui::{self, Icon};
+use crate::ui::{self, ActiveTheme as _, Icon, IconName, Theme};
 
 const SLOT_W: f32 = ui::BAR_CONTROL_H;
 

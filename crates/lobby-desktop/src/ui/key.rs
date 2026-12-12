@@ -2,14 +2,14 @@
 //! a step darker than the face at rest. A press drops the face onto the lip, and a
 //! latched or inert key lies flush. A switch's or a slider's thumb is a small key, its lip inside.
 
-use gpui_kit::{
+use gpui::{
     AbsoluteLength, AnyElement, App, Background, BoxShadow, DefiniteLength, Div, Hsla,
     InteractiveElement as _, IntoElement as _, Length, ParentElement as _, Pixels, StyleRefinement,
-    Styled as _, Window, black, div, prelude::FluentBuilder as _, px,
+    Styled as _, Window, black, div, prelude::FluentBuilder as _, px, white,
 };
 
-use super::{Size, motion};
-use crate::{kit::ActiveTheme as _, scale::device};
+use super::{Size, motion, theme::ActiveTheme as _};
+use crate::scale::device;
 
 /// How much darker than its face at rest a lip is, in OKLab lightness. A fixed step, not a share
 /// of the fill: a share of a dark fill is nothing, and its lip would melt into a dark page.
@@ -115,7 +115,7 @@ impl Key {
                     if fill.is_opaque() {
                         catch_light(fill, cx)
                     } else {
-                        Some(gpui_kit::white().opacity(NEUTRAL_CATCH))
+                        Some(white().opacity(NEUTRAL_CATCH))
                     }
                 })
                 .map(|catch| BoxShadow::new(Pixels::ZERO, line, catch));

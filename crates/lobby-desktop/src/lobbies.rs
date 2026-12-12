@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::{Context, EventEmitter, Hsla, SharedString, Task};
+use gpui::{Context, EventEmitter, Hsla, SharedString, Task};
 use lobby_client::{
     ClientStore, Issue, Lobby, LobbyOrigin, PersistError, Persisted, SavedWindow, Settings,
     Upserted,

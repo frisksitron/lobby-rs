@@ -16,16 +16,12 @@ use std::{
     rc::Rc,
 };
 
-use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window,
-    assets::IconName,
-    base::{ElementExt as _, Scrollbar, ScrollbarAxis},
-    canvas, div, point,
-    prelude::FluentBuilder as _,
-    px,
+use gpui::{
+    AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, EventEmitter, FocusHandle,
+    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use lobby_client::{
     Paths, UI_SCALE_MAX, UI_SCALE_MIN, copy,
@@ -40,11 +36,13 @@ use crate::{
         section_label,
     },
     host::HotkeyAction,
-    kit::ActiveTheme as _,
     lobbies::Lobbies,
     lobby_view::VoiceDevices,
     session_entity::SessionEntity,
-    ui,
+    ui::{
+        self, ActiveTheme as _, ElementExt as _, IconName, Scrollbar, ScrollbarAxis,
+        TestSupportExt as _,
+    },
     updates::AppUpdates,
 };
 
@@ -437,7 +435,7 @@ impl SettingsView {
         action: HotkeyAction,
         binding: Option<lobby_client::GlobalHotkey>,
         cx: &Context<Self>,
-    ) -> gpui_kit::AnyElement {
+    ) -> AnyElement {
         let is_recording = self.recording == Some(action);
         let text: SharedString = if is_recording {
             "Press a key…".into()
@@ -481,7 +479,7 @@ impl SettingsView {
         .into_any_element()
     }
 
-    fn keys_section(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+    fn keys_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if !cfg!(windows) {
             return None;
         }
@@ -507,7 +505,7 @@ impl SettingsView {
     }
 
     /// Per-Lobby desktop notification level on this computer.
-    fn notifications_section(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+    fn notifications_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let origin = self.session.as_ref()?.read(cx).origin()?.clone();
         let current = self.lobbies.read(cx).notification_level(&origin);
         let live_name = self
@@ -578,7 +576,7 @@ impl SettingsView {
 }
 
 /// The column the header and the sections share, so their left edges line up.
-fn column() -> gpui_kit::Div {
+fn column() -> Div {
     div()
         .w_full()
         .max_w(u(COLUMN_MAX_W))
@@ -587,11 +585,7 @@ fn column() -> gpui_kit::Div {
 }
 
 /// A named run of settings: its heading, then what it holds.
-pub(crate) fn section(
-    title: &'static str,
-    body: impl IntoElement,
-    cx: &gpui_kit::App,
-) -> impl IntoElement {
+pub(crate) fn section(title: &'static str, body: impl IntoElement, cx: &App) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -610,9 +604,9 @@ pub(crate) fn section(
 /// A group of rows under its small heading, with a smaller gap between the rows.
 pub(crate) fn group(
     label: &'static str,
-    rows: impl IntoIterator<Item = gpui_kit::AnyElement>,
-    cx: &gpui_kit::App,
-) -> gpui_kit::Div {
+    rows: impl IntoIterator<Item = AnyElement>,
+    cx: &App,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -679,11 +673,7 @@ fn size_stepper(percent: u16) -> impl IntoElement {
 
 /// One setting: a line that says what it does, and its control on the right. A control that does
 /// not fit beside the line stands under it.
-pub(crate) fn row(
-    label: impl Into<SharedString>,
-    control: impl IntoElement,
-    cx: &gpui_kit::App,
-) -> gpui_kit::Div {
+pub(crate) fn row(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
     div()
         .w_full()
         .min_h(u(ROW_H))
@@ -766,7 +756,7 @@ impl Render for SettingsView {
                     .on_click(cx.listener(move |this, _, _, cx| this.jump_to(section, cx)))
             })
             .collect();
-        let section_box = |section: SettingsSection, content: gpui_kit::AnyElement| {
+        let section_box = |section: SettingsSection, content: AnyElement| {
             let tops = self.section_tops.clone();
             let ix = section.index();
             div()
@@ -884,7 +874,7 @@ impl Render for SettingsView {
                 .absolute()
                 .inset_0()
             });
-        let layout: gpui_kit::AnyElement = if wide {
+        let layout: AnyElement = if wide {
             div()
                 .flex_1()
                 .min_h_0()
@@ -940,11 +930,11 @@ impl Render for SettingsView {
         div()
             .id("settings")
             .test_support()
-            .role(gpui_kit::Role::Region)
+            .role(Role::Region)
             .aria_label("Settings")
             .debug_selector(|| "settings".into())
             .track_focus(&self.focus)
-            .on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| {
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&focus, cx)
             })
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))

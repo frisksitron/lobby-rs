@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{App, Global};
+use gpui::{App, Global};
 use lobby_client::links::external_url;
 use tracing::{info, warn};
 

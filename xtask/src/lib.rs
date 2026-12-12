@@ -5,8 +5,8 @@ pub mod check_api;
 pub mod check_comments;
 pub mod check_corners;
 pub mod check_deps;
-pub mod check_kit;
 pub mod check_px;
+pub mod check_ui;
 pub mod dpdfnet_weights;
 #[cfg(feature = "drive")]
 pub mod drive;

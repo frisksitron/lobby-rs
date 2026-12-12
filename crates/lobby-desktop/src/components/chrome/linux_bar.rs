@@ -4,16 +4,14 @@
 
 use std::{rc::Rc, sync::OnceLock};
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, ClickEvent, Decorations, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement, Refineable as _, RenderOnce, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, TestSupportExt as _, Window, WindowButton, WindowButtonLayout, assets::IconName, div,
-    prelude::FluentBuilder as _,
+    Styled, Window, WindowButton, WindowButtonLayout, div, prelude::FluentBuilder as _,
 };
 
-use crate::kit::{ActiveTheme as _, TitleBar};
 use crate::scale::u;
-use crate::ui;
+use crate::ui::{self, ActiveTheme as _, IconName, TestSupportExt as _, TitleBar};
 
 const CONTROL: f32 = 24.;
 const CONTROL_ICON: f32 = 16.;
@@ -28,7 +26,7 @@ const BACKDROP: f32 = 0.55;
 
 type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-#[derive(gpui_kit::IntoElement)]
+#[derive(IntoElement)]
 pub struct LinuxBar {
     style: StyleRefinement,
     children: Vec<AnyElement>,

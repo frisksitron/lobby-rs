@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use gpui_kit::{
+use gpui::{
     Action, App, AsKeystroke as _, KeyBinding, KeyBindingContextPredicate, KeybindingKeystroke,
     Keystroke, OperatingSystem, PlatformKeyboardMapper, actions,
 };
@@ -170,9 +170,9 @@ impl LoadedBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{NoAction, TestAppContext};
+    use gpui::{NoAction, TestAppContext};
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn parse_keybinding_accepts_valid_and_skips_invalid(cx: &mut TestAppContext) {
         cx.update(|cx| {
             assert!(parse_keybinding("ctrl-k", NoAction, None, cx).is_some());
@@ -186,7 +186,7 @@ mod tests {
         });
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn all_default_command_keys_parse_and_load(cx: &mut TestAppContext) {
         cx.update(|cx| {
             for command in COMMANDS {

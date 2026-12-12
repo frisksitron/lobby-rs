@@ -1,15 +1,9 @@
 //! Inline room for the time at the end of a Message's last paragraph.
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    base::{
-        InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
-        markdown_ast::Node,
-    },
-    div,
-    prelude::FluentBuilder as _,
-    relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, relative,
 };
 use lobby_client::copy;
 
@@ -17,7 +11,13 @@ use super::MessageRow;
 use crate::{
     components::{BODY_LINE_HEIGHT, ICON_XS},
     scale::u,
-    ui,
+    ui::{
+        self, TestSupportExt as _,
+        markdown::{
+            InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+            markdown_ast::Node,
+        },
+    },
 };
 
 pub(crate) const MARKER: &str = "[](lobby-meta:)";

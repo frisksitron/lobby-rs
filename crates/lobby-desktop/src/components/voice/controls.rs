@@ -1,13 +1,9 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use gpui_kit::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent, ElementId,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
-    Styled as _, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{ElementExt as _, POPUP_PRIORITY, Positioner, Transition, transition},
-    canvas, deferred, div, point,
-    prelude::FluentBuilder as _,
+use gpui::{
+    Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, Canvas, ClickEvent, ElementId,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
+    Pixels, Styled as _, Window, canvas, deferred, div, point, prelude::FluentBuilder as _,
     relative,
 };
 use lobby_client::copy;
@@ -20,12 +16,11 @@ use crate::components::{
     },
     tokens::{AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE},
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::{device, u};
-use crate::ui::ClickHandler;
 use crate::ui::{
-    self, Spinner,
-    motion::{Reveal, Side},
+    self, ActiveTheme as _, ClickHandler, ElementExt as _, IconName, POPUP_PRIORITY, Positioner,
+    Spinner, TestSupportExt as _,
+    motion::{Reveal, Side, Transition, transition},
 };
 
 const CONTROLS_GAP: f32 = 2.;
@@ -631,9 +626,9 @@ fn share_callout(
 }
 
 fn callout_card(
-    fill: gpui_kit::Hsla,
-    fg: gpui_kit::Hsla,
-    rim: gpui_kit::Hsla,
+    fill: Hsla,
+    fg: Hsla,
+    rim: Hsla,
     on_dismiss: Option<DismissHandler>,
 ) -> impl IntoElement {
     let dismiss = ui::Button::new("share-hint-dismiss")
@@ -694,12 +689,7 @@ fn callout_card(
 
 /// Paints the callout's directional pointer triangle, overlapping the card border so there is no
 /// seam between the beak and the card.
-fn beak_canvas(
-    points_left: bool,
-    fill: gpui_kit::Hsla,
-    rim: gpui_kit::Hsla,
-    window: &Window,
-) -> gpui_kit::Canvas<()> {
+fn beak_canvas(points_left: bool, fill: Hsla, rim: Hsla, window: &Window) -> Canvas<()> {
     let overlap = device(1.5, window);
     let edge = device(1., window);
     canvas(

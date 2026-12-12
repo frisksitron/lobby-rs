@@ -2,7 +2,7 @@
 
 use std::{future::Future, time::Duration};
 
-use gpui_kit::Context;
+use gpui::Context;
 use lobby_client::{ClientTask, Intent};
 use tracing::{info, warn};
 

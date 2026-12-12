@@ -1,7 +1,6 @@
-//! Lobby on Linux is a Wayland app. GPUI is built with its X11 backend too (gpui-kit turns it on
-//! and no manifest here can turn it off), so what keeps Lobby off X11 is that `host::application`
-//! allows GPUI no other mode, and that [`exit_unless_wayland_session`] ends the process before
-//! GPUI would panic for want of a session.
+//! Lobby on Linux is a Wayland app. GPUI is built with its X11 backend too, so what keeps Lobby
+//! off X11 is that `host::application` allows GPUI no other mode, and that
+//! [`exit_unless_wayland_session`] ends the process before GPUI would panic for want of a session.
 
 use std::{env, process};
 

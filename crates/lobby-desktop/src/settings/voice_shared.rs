@@ -3,7 +3,7 @@
 //! the call: the Shell keeps the cleaning equal to the saved Settings ([`follow_settings`]), and
 //! a call reads it from its next frame whether the page is open or not.
 
-use gpui_kit::{App, Global};
+use gpui::{App, Global};
 use lobby_client::{DspControl, InputMode, MicLevel, MonitorControl, PttControl, Settings};
 
 use crate::host::HotkeyControl;

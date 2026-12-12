@@ -1,24 +1,27 @@
-//! Lobby's slider for one value over a range. `base::Slider` owns the pointer, the value and its
-//! accessibility actions (`SliderState`, `SliderEvent` and the range are base's, imported by their
-//! path); this draws the bar, the thumb and its ring, and adds the arrow keys.
+//! Lobby's slider for one value over a range. `ui::slider_core` owns the pointer drag, value
+//! snapping, keyboard stepping and accessibility role (`SliderState`, `SliderEvent`,
+//! `SliderValue`); this draws the bar, the thumb and its focus ring.
 //!
 //! ```ignore
 //! let volume = cx.new(|_| SliderState::new().min(0.).max(200.).step(1.).default_value(100.));
 //! Slider::new(&volume).accessibility_label("Volume")
 //! ```
 
-use gpui_kit::{
-    App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement as _, Refineable as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
-    base::{self, SliderIndicator, SliderThumb, SliderTrack, slider::SliderState, spring},
-    div,
-    prelude::FluentBuilder as _,
-    px, relative,
+use gpui::{
+    App, ElementId, Entity, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseUpEvent, ParentElement as _, Refineable as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 
-use super::{focus::RING_WIDTH, key};
-use crate::{kit::ActiveTheme as _, scale::u};
+use super::{
+    focus::RING_WIDTH,
+    focus_visible, key,
+    motion_core::{Spring, spring},
+    slider_core::{SliderIndicator, SliderRoot, SliderState, SliderThumb, SliderTrack},
+    theme::ActiveTheme as _,
+};
+use crate::scale::u;
 
 const THUMB: f32 = 16.;
 const THUMB_RISE: f32 = 5.;
@@ -67,18 +70,6 @@ impl Styled for Slider {
     }
 }
 
-fn key_move(key: &str, state: &SliderState) -> Option<f32> {
-    let step = state.accessibility_step();
-    let range = state.max_value() - state.min_value();
-    match key {
-        "left" | "down" => Some(-step),
-        "right" | "up" => Some(step),
-        "home" => Some(-range),
-        "end" => Some(range),
-        _ => None,
-    }
-}
-
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let disabled = self.disabled;
@@ -91,15 +82,11 @@ impl RenderOnce for Slider {
         let (clear, foreground, ring) = (theme.transparent, theme.foreground, colours.focus);
         let (track, pressed) = (colours.slider_track, colours.slider_pressed);
         let pill = theme.radius_full();
-        let spring_control = theme.motion_tokens().spring_control;
+        let spring_control = Spring::from_response(theme.motion_tokens().spring_control.duration);
 
-        let focus = window
-            .use_keyed_state(("slider-focus", entity_id), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
-        let focused = focus.is_focused(window) && !disabled;
+        let focus =
+            focus_visible::keyed_focus_handle(("slider-focus", entity_id), !disabled, window, cx);
+        let focused = focus_visible::is_handle_focus_visible(&focus, window, cx) && !disabled;
         let key: ElementId = ("slider-thumb-ring", entity_id).into();
         let touch = window.use_keyed_state((key.clone(), "touch"), cx, |_, _| Touch::default());
         let active = {
@@ -162,7 +149,7 @@ impl RenderOnce for Slider {
                     .size(u(THUMB))
                     .p_px()
                     .on_hover(hover)
-                    // The base thumb stops a press to own the drag, so it is read on the way down.
+                    // The thumb stops a press to own the drag, so it is read on the way down.
                     .capture_any_mouse_down(down)
                     .capture_any_mouse_up(up.clone())
                     .on_mouse_up_out(MouseButton::Left, up)
@@ -188,20 +175,7 @@ impl RenderOnce for Slider {
                     )
             });
 
-        let on_key = {
-            let state = self.state.clone();
-            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                let Some(delta) = key_move(event.keystroke.key.as_str(), state.read(cx)) else {
-                    return;
-                };
-                state.update(cx, |state, cx: &mut Context<SliderState>| {
-                    state.step_thumb(false, delta, window, cx)
-                });
-                cx.stop_propagation();
-            }
-        };
-
-        let mut base = base::Slider::new(&self.state)
+        let mut base = SliderRoot::new(&self.state)
             .disabled(disabled)
             .when_some(self.accessibility_label, |base, label| {
                 base.accessibility_label(label)
@@ -215,7 +189,7 @@ impl RenderOnce for Slider {
             .bg(clear)
             .text_color(foreground);
         base.style().refine(&self.style);
-        let base = base.child(
+        base.child(
             SliderTrack::new(&self.state)
                 .disabled(disabled)
                 // A press moves the value without taking the focus, as a button's does: the ring
@@ -247,12 +221,6 @@ impl RenderOnce for Slider {
                         )
                         .child(thumb),
                 ),
-        );
-        div()
-            .flex()
-            .flex_1()
-            .w_full()
-            .when(!disabled, |keys| keys.on_key_down(on_key))
-            .child(base)
+        )
     }
 }

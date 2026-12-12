@@ -1,7 +1,7 @@
-//! Lobby's text field, one line or several. The base state (`InputState`, `TextareaState`, and
-//! `InputEvent` and the editing actions with them, imported by their `base::input` path) owns the
-//! text, the caret, the keys, the selection and the accessibility node; this draws the frame,
-//! gives the editor its colours and inset, and adds the right-click menu and the paste hook.
+//! Lobby's text field, one line or several. `ui::input` (`InputState`, `TextareaState`,
+//! `InputEvent` and editing actions) owns the text, caret, keys, selection and accessibility node;
+//! this draws the frame, gives the editor its colours and inset, and adds the right-click menu and
+//! the paste hook.
 //!
 //! ```ignore
 //! let email = cx.new(|cx| InputState::new(window, cx).placeholder("you@example.com"));
@@ -10,28 +10,24 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, ClipboardItem, Edges, ElementId, Entity, EntityId, FocusHandle,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    Refineable as _, RenderOnce, Role, StyleRefinement, Styled, Window,
-    base::{
-        RoleOverride,
-        input::{
-            self, InlineTokenContext, InputAccessibility, InputBase, InputBaseState,
-            InputContextMenuCapabilities, InputEditorStyle, InputModeKind, InputState,
-            TextareaState,
-        },
-        v_flex,
-    },
-    div,
+    Refineable as _, RenderOnce, Role, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _,
 };
 
-use super::{Size, focus};
-use crate::{
-    kit::{ActiveTheme as _, Colorize as _, native_menu::NativeMenu},
-    scale::{device, u},
+use super::{
+    Size, focus,
+    input::{
+        self, InlineTokenContext, InputAccessibility, InputBaseState, InputContextMenuCapabilities,
+        InputEditorStyle, InputModeKind, InputState, TextareaState,
+    },
+    menu::NativeMenu,
+    style::v_flex,
+    theme::{ActiveTheme as _, Colorize as _},
 };
+use crate::scale::{device, u};
 
 const LINE_H: f32 = 20.;
 
@@ -155,8 +151,8 @@ struct Editing {
 }
 
 /// What the primary selection of a Linux desktop asks of a field: the selected text, and text
-/// put in at the caret. GPUI and the base field leave the selection alone: what a Member selects
-/// is never offered, and a middle click pastes nothing.
+/// put in at the caret. GPUI leaves the selection alone: what a Member selects is never offered,
+/// and a middle click pastes nothing.
 #[cfg(target_os = "linux")]
 #[derive(Clone)]
 struct Primary {
@@ -197,8 +193,8 @@ impl Primary {
     }
 }
 
-/// Base lays a multi-line editor's text out against its own inset, so the frame hands its padding
-/// over on every render.
+/// The multi-line editor lays text out against its own inset, so the frame hands its padding over
+/// on every render.
 fn sync<M: InputModeKind>(
     state: &Entity<InputBaseState<M>>,
     paddings: Edges<Pixels>,
@@ -212,7 +208,6 @@ fn sync<M: InputModeKind>(
         muted_foreground: theme.muted_foreground,
         selection: theme.selection,
         caret: theme.caret,
-        ..InputEditorStyle::default()
     };
     state.update(cx, |state, cx| {
         let placeholder =
@@ -247,7 +242,6 @@ fn sync<M: InputModeKind>(
 }
 
 fn edit_menu(
-    _: input::NativeMenu,
     capabilities: InputContextMenuCapabilities,
     position: Point<Pixels>,
     window: &mut Window,
@@ -267,7 +261,7 @@ fn edit_menu(
 /// A selection made with the mouse is offered as the primary selection, and a middle click in a
 /// field that can be edited pastes it.
 #[cfg(target_os = "linux")]
-fn primary_selection<E: gpui_kit::InteractiveElement + gpui_kit::prelude::FluentBuilder>(
+fn primary_selection<E: gpui::InteractiveElement + gpui::prelude::FluentBuilder>(
     frame: E,
     primary: Primary,
     focus: FocusHandle,
@@ -290,11 +284,17 @@ impl RenderOnce for Field {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (pad_x, pad_y, text) = metrics(self.size);
         let multi_line = matches!(self.editor, Editor::Lines(_));
+        let input_id = self
+            .id
+            .unwrap_or_else(|| ElementId::Name("input-state".into()));
         let (editing, child) = match &self.editor {
-            Editor::Line(state) => (
-                sync(state, Edges::default(), self.disabled, window, cx),
-                input::Input::new(state).into_any_element(),
-            ),
+            Editor::Line(state) => {
+                let editor = input::Input::new(state).id(input_id);
+                (
+                    sync(state, Edges::default(), self.disabled, window, cx),
+                    editor.into_any_element(),
+                )
+            }
             Editor::Lines(state) => {
                 let (x, y) = (device(pad_x, window), device(pad_y, window));
                 let paddings = Edges {
@@ -303,13 +303,13 @@ impl RenderOnce for Field {
                     bottom: y,
                     left: x,
                 };
-                let mut textarea = input::Textarea::new(state);
+                let mut textarea = input::Textarea::new(state).id(input_id);
                 if let Some(render) = self.token_renderer {
                     textarea = textarea.token(move |ctx, window, cx| render(ctx, window, cx));
                 }
                 let child = v_flex()
                     .size_full()
-                    .child(div().relative().flex_1().child(textarea));
+                    .child(div().relative().flex_1().w_full().min_w_0().child(textarea));
                 (
                     sync(state, paddings, self.disabled, window, cx),
                     child.into_any_element(),
@@ -339,11 +339,8 @@ impl RenderOnce for Field {
         let disabled = self.disabled;
         let paste = self.on_paste.filter(|_| editable);
 
-        let mut frame = InputBase::new(self.id.unwrap_or_else(|| ("input", entity).into()))
-            .semantic_owner(entity)
-            .role(RoleOverride::Presentational)
-            .focused(focused)
-            .disabled(disabled)
+        let mut frame = div()
+            .id(("field-frame", entity))
             .relative()
             .flex()
             .items_center()
@@ -359,11 +356,9 @@ impl RenderOnce for Field {
             })
             .when(self.appearance, |frame| {
                 frame.bg(bg).rounded(radius).border_1().border_color(edge)
-            })
-            .when(ringed, |frame| {
-                frame.styles(|styles| styles.focused(|style| style.border_color(ring_color)))
             });
         frame.style().refine(&self.style);
+        let mut frame = frame.when(focused && ringed, |frame| frame.border_color(ring_color));
         let ring = (focused && ringed).then(|| focus::ring(frame.style(), window, cx));
         #[cfg(target_os = "linux")]
         let primary_focus = focus.clone();
@@ -376,6 +371,7 @@ impl RenderOnce for Field {
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !window.default_prevented() {
                     window.focus(&focus, cx);
+                    window.prevent_default();
                 }
             })
             .when(disabled, |frame| {

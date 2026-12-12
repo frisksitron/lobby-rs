@@ -13,18 +13,16 @@ pub use screen::{AuthScreen, Feedback, StepRail, busy_screen};
 
 use std::time::Duration;
 
-use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Hsla, Subscription, Task, Window,
-    base::{
-        OtpEvent, OtpState,
-        input::{InputEvent, InputState},
-    },
-};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Hsla, Subscription, Task, Window};
 use lobby_client::{Chip, EntryIntent, EntryStep, EntryView, Fill, LobbyOrigin, Stage, copy};
 use lobby_protocol::{LobbyInfo, MagicCode};
 use tracing::info;
 
 use crate::components::mark_color;
+use crate::ui::{
+    OtpEvent, OtpState,
+    input::{InputEvent, InputState},
+};
 
 pub const ADMITTED_PAUSE: Duration = Duration::from_millis(900);
 pub const WRONG_CODE_SHOWN: Duration = Duration::from_millis(600);
@@ -101,7 +99,7 @@ impl AuthView {
                 field,
                 window,
                 move |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::PressEnter { shift: false, .. } => enter(this, window, cx),
+                    InputEvent::PressEnter { secondary: false } => enter(this, window, cx),
                     InputEvent::Change => this.act(EntryIntent::Edited, cx),
                     _ => {}
                 },
@@ -175,20 +173,20 @@ impl AuthView {
         }
     }
 
-    pub fn view<'a>(&self, cx: &'a gpui_kit::App) -> &'a EntryView {
+    pub fn view<'a>(&self, cx: &'a App) -> &'a EntryView {
         self.entry.read(cx).view()
     }
 
-    pub fn info<'a>(&'a self, cx: &'a gpui_kit::App) -> &'a LobbyInfo {
+    pub fn info<'a>(&'a self, cx: &'a App) -> &'a LobbyInfo {
         self.view(cx).info.as_ref().unwrap_or(&self.first_info)
     }
 
-    pub fn busy(&self, cx: &gpui_kit::App) -> bool {
+    pub fn busy(&self, cx: &App) -> bool {
         self.admitted || self.entry.read(cx).busy()
     }
 
     /// The screen's feedback line: what Entry says, else the notice it was opened with.
-    pub fn feedback(&self, cx: &gpui_kit::App) -> Option<Feedback> {
+    pub fn feedback(&self, cx: &App) -> Option<Feedback> {
         self.entry.read(cx).said().or_else(|| self.notice.clone())
     }
 
@@ -196,7 +194,7 @@ impl AuthView {
         &self.last_rail
     }
 
-    pub fn step_name(&self, cx: &gpui_kit::App) -> AuthStepName {
+    pub fn step_name(&self, cx: &App) -> AuthStepName {
         if self.admitted {
             return AuthStepName::AwaitingVouch;
         }

@@ -2,7 +2,7 @@
 //! click-through and left out of captures before it ever shows, shown only while it has ink to
 //! paint, and closed with the share.
 
-use gpui_kit::{App, Context, Entity, Task, WindowHandle};
+use gpui::{App, Context, Entity, Task, WindowHandle};
 use lobby_client::SourceId;
 
 use super::{

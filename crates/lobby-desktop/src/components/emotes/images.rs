@@ -12,7 +12,7 @@ use std::{
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use gpui_kit::{
+use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Corners, Entity, EntityId, Global, Hsla,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, RenderImage,
     SharedString, StyleRefinement, Styled as _, Task, Window, canvas, div,
@@ -24,9 +24,8 @@ use lobby_client::{
 };
 use lobby_protocol::SevenTvId;
 
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui;
+use crate::ui::{self, ActiveTheme as _};
 
 /// Decoded emote frames in GPU memory (animated emotes hold multiple frames).
 const EMOTE_DECODED_BUDGET_BYTES: usize = 64 * 1024 * 1024;

@@ -8,7 +8,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui::{AppContext as _, TestAppContext};
 use lobby_client::{
     Client, HttpPolicy, MemoryTokenStore, TokenStore as _,
     testing::{FakeBehavior, FakeLobby, fast_reconnects, tokens_for_tests},
@@ -73,7 +73,7 @@ pub fn in_lobby_with(cx: &mut TestAppContext, behavior: FakeBehavior) -> Scripte
 pub fn dump(cx: &mut TestAppContext, o: &Opened) -> serde_json::Value {
     let shell = o.shell.clone();
     cx.update_window(o.window, |_, window, cx| {
-        gpui_kit::test::TestWindowExt::render_frame(window, cx);
+        lobby_desktop::ui::test_probe::TestWindowExt::render_frame(window, cx);
         automation::dump(&shell, window, cx)
     })
     .unwrap()
@@ -115,8 +115,12 @@ pub fn settle(cx: &mut TestAppContext, o: &Opened) {
 /// Click `id`, as a person would.
 pub fn click(cx: &mut TestAppContext, o: &Opened, id: &'static str) {
     cx.update_window(o.window, |_, window, cx| {
-        gpui_kit::test::TestWindowExt::render_frame(window, cx);
-        gpui_kit::test::TestWindowExt::click(window, gpui_kit::SharedString::from(id), cx);
+        lobby_desktop::ui::test_probe::TestWindowExt::render_frame(window, cx);
+        lobby_desktop::ui::test_probe::TestWindowExt::click(
+            window,
+            gpui::SharedString::from(id),
+            cx,
+        );
     })
     .unwrap();
     settle(cx, o);
@@ -127,7 +131,7 @@ pub fn click(cx: &mut TestAppContext, o: &Opened, id: &'static str) {
 pub fn input(cx: &mut TestAppContext, o: &Opened, step: automation::WindowStep) {
     let shell = o.shell.clone();
     cx.update_window(o.window, |_, window, cx| {
-        gpui_kit::test::TestWindowExt::render_frame(window, cx);
+        lobby_desktop::ui::test_probe::TestWindowExt::render_frame(window, cx);
         automation::perform(&shell, &step, window, cx).unwrap();
     })
     .unwrap();

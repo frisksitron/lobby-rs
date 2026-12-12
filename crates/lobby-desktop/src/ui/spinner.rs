@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use gpui_kit::{
+use gpui::{
     Animation, AnimationExt as _, App, Hsla, IntoElement, ParentElement as _, Rems, RenderOnce,
-    Styled as _, Transformation, Window, assets::IconName, div, ease_in_out, percentage,
+    Styled as _, Transformation, Window, div, ease_in_out, percentage,
 };
 
-use super::{ICON_MD, Icon};
+use super::{ICON_MD, Icon, icons::IconName};
 use crate::scale::u;
 
 const TURN: Duration = Duration::from_millis(800);

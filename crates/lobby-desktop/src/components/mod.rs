@@ -21,7 +21,7 @@ pub mod voice;
 
 use std::rc::Rc;
 
-use gpui_kit::{App, Window};
+use gpui::{App, Window};
 
 /// What a child component calls with a value when the person acts.
 pub type Callback<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
@@ -40,8 +40,6 @@ pub use chrome::{
     SwitcherEntry, SwitcherPick, TITLE_BAR_HEIGHT, UpdatePill, mark_color, mark_slots,
     shown_address, slot_color,
 };
-#[cfg(target_os = "linux")]
-pub use chrome::{DialogScrim, dim_for_dialogs};
 pub(crate) use composer::{
     COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, COMPOSER_POPOVER_OFFSET, composer_key,
 };

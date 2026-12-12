@@ -1,7 +1,7 @@
 //! Lobby's control sizes. A control takes its height from the surface it stands on, so every
 //! control of a surface lines up with the others, and its type, padding and icon follow.
 
-use gpui_kit::{FontWeight, Rems};
+use gpui::{FontWeight, Rems};
 
 use crate::scale::u;
 
@@ -12,8 +12,7 @@ pub const ICON_MD: f32 = 16.;
 pub const BODY_TEXT_SIZE: f32 = 13.5;
 pub const BODY_LINE_HEIGHT: f32 = 20.;
 
-// A control takes its height from here and never from the kit's size, whose steps do not match
-// (`Button::large` is still 32).
+// A control takes its height from here so every control on a surface shares the same vertical step.
 
 /// The onboarding screens' fields, the button beside a field and the code's cells.
 pub const FIELD_H: f32 = 44.;

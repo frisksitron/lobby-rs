@@ -3,7 +3,7 @@
 //! Both triggers share the same keyboard navigation (Up/Down/Tab/Enter/Esc), dismissal at a
 //! trigger offset, and open-state tracking, with `@mention` taking precedence when active.
 
-use gpui_kit::Keystroke;
+use gpui::Keystroke;
 use lobby_client::{
     LobbyState,
     compose::{self, EmoteQuery, MentionQuery, MentionTarget},

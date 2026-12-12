@@ -14,21 +14,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, ClipboardEntry, ClipboardItem, Context,
-    Corners, DragMoveEvent, Entity, EventEmitter, ExternalPaths, Focusable as _, ImageFormat,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement as _,
-    Pixels, Render, SharedString, Styled as _, Subscription, Task, TestSupportExt as _, Window,
-    assets::IconName,
-    base::{
-        ElementExt as _,
-        input::{
-            self, Cut, InlineToken, InlineTokenContext, InputContent, InputEvent, Paste, SelectAll,
-            TextareaState,
-        },
-    },
-    canvas, div,
-    prelude::FluentBuilder as _,
+    Corners, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths, Focusable as _, ImageFormat,
+    InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseUpEvent,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
+    canvas, div, prelude::FluentBuilder as _, white,
 };
 use lobby_client::{
     AttachError, DraftAttachment, DraftId, DraftSource, DraftState, Intent, Issue, IssueKind,
@@ -44,7 +35,6 @@ pub use drafts::{RESTORE_AFTER_PAUSE, composer_placeholder, restore_draft, withd
 
 use super::forward;
 use crate::scale::{u, window_scale};
-use crate::ui::Surface;
 use crate::{
     components::{
         BODY_TEXT_SIZE, BORDER, COMPOSER_KEY_HEIGHT, COMPOSER_KEY_INSET, ComposerBanner,
@@ -55,13 +45,16 @@ use crate::{
         draft_strip, emote_box, emote_menu, emote_pictures, mention_menu, render_emote_snippet,
         snippet_parts, synced_emote_img,
     },
-    kit::{
-        ActiveTheme as _,
-        menu::{ContextMenuExt as _, PopupMenu},
-    },
     lobbies::Lobbies,
     session_entity::SessionEntity,
-    ui,
+    ui::{
+        self, ActiveTheme as _, ContextMenuExt as _, ElementExt as _, IconName, PopupMenu, Surface,
+        TestSupportExt as _,
+        input::{
+            self, Cut, InlineToken, InlineTokenContext, InputContent, InputEvent, Paste, SelectAll,
+            TextareaState,
+        },
+    },
 };
 
 /// The mention and emote menus float this far above the composer's frame.
@@ -208,7 +201,7 @@ impl ComposerView {
                 &input,
                 window,
                 |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::PressEnter { shift: false, .. } => this.enter(window, cx),
+                    InputEvent::PressEnter { secondary: false } => this.enter(window, cx),
                     InputEvent::Change => this.changed(cx),
                     _ => {}
                 },
@@ -976,12 +969,7 @@ impl ComposerView {
         )
     }
 
-    fn render_controls(
-        &mut self,
-        value: &SharedString,
-        pad: f32,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::Div {
+    fn render_controls(&mut self, value: &SharedString, pad: f32, cx: &mut Context<Self>) -> Div {
         let blocked = self.send_block_of(value, cx);
         let editing = self.editing.is_some();
         let can_send = if editing {
@@ -995,6 +983,9 @@ impl ComposerView {
             .flex_1()
             .w_full()
             .min_w_0()
+            .pl(u(5.))
+            .py(u(5.))
+            .min_h(u(COMPOSER_KEY_HEIGHT))
             .child(
                 ui::Field::multi_line(&self.input)
                     .appearance(false)
@@ -1025,7 +1016,9 @@ impl ComposerView {
             .children(self.mention_chips(value, cx))
             .test_support()
             .context_menu(input_menu(self.input.clone()))
-            .occlude(true);
+            .occlude(true)
+            .flex_1()
+            .min_w_0();
         let ink = cx.theme().muted_foreground;
         let attach = composer_key(
             ui::Button::new("attach-button")
@@ -1101,7 +1094,7 @@ impl ComposerView {
             .items_end()
             .gap_1()
             .py(u(pad))
-            .child(text.pl(u(5.)).py(u(5.)).min_h(u(COMPOSER_KEY_HEIGHT)))
+            .child(text)
             .child(
                 div()
                     .h(u(COMPOSER_KEY_HEIGHT))
@@ -1121,7 +1114,7 @@ impl ComposerView {
         value: &str,
         cursor: usize,
         cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::Div> {
+    ) -> Option<Div> {
         let offer = self
             .session
             .read(cx)
@@ -1322,7 +1315,7 @@ impl Render for ComposerView {
             .flex()
             .px(u(pad))
             .min_h(u(COMPOSER_HEIGHT))
-            .border_color(gpui_kit::white().opacity(0.10))
+            .border_color(white().opacity(0.10))
             .when(focused, |d| {
                 d.border_color(Surface::composer_focus_edge(cx)).shadow_sm()
             })
@@ -1380,7 +1373,7 @@ impl Render for ComposerView {
             }))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, e: &gpui_kit::MouseUpEvent, window, cx| {
+                cx.listener(|this, e: &MouseUpEvent, window, cx| {
                     let Some((bounds, paths)) = this.drop_over.take() else {
                         return;
                     };

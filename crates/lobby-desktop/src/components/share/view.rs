@@ -22,13 +22,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{
+use gpui::{
     AnyElement, App, Bounds, Context, DevicePixels, Div, DynamicTexture, Entity, FocusHandle,
     FontWeight, InteractiveElement as _, IntoElement, MouseMoveEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, RenderImage, RenderOnce, SharedString, Size, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, TestSupportExt as _,
-    Window, assets::IconName, canvas, div, ease_out_quint, img, point, prelude::FluentBuilder as _,
-    px, size,
+    ParentElement as _, Pixels, Render, RenderImage, RenderOnce, Role, SharedString, Size,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, Window, canvas,
+    div, img, point, prelude::FluentBuilder as _, px, size,
 };
 use image::{Frame as ImageFrame, RgbaImage};
 use lobby_client::{PaintSize, StrainWarning, VideoFeed, VideoFrame, copy};
@@ -40,9 +39,10 @@ use super::ink::{InkLayer, InkStroke, InkTags, ink_canvas};
 use crate::components::{
     BAR_CONTROL_H, BORDER, Callback, ICON_SM, MemberRowModel, SURFACE_RADIUS, live_red,
 };
-use crate::kit::ActiveTheme as _;
 use crate::scale::{CONTROL_RADIUS, u, window_scale};
-use crate::ui;
+use crate::ui::{
+    self, ActiveTheme as _, IconName, SliderState, TestSupportExt as _, motion::ease_out_quint,
+};
 
 const FPS_WINDOW: Duration = Duration::from_secs(1);
 const SPINNER_LG: f32 = 24.;
@@ -637,7 +637,7 @@ const TOOLBAR_H: f32 = BAR_CONTROL_H + 2. * (TOOLBAR_PAD + BORDER);
 #[derive(Clone)]
 pub struct WatchAudioControl {
     pub muted: bool,
-    pub slider: Entity<gpui_kit::base::slider::SliderState>,
+    pub slider: Entity<SliderState>,
     pub on_mute: Callback<()>,
 }
 
@@ -925,7 +925,7 @@ impl RenderOnce for ShareToolbar {
         let cover = over.filter(|_| look == Look::Hidden);
         let pill = div()
             .id("share-controls")
-            .role(gpui_kit::Role::Toolbar)
+            .role(Role::Toolbar)
             .aria_label("Screen Share controls")
             .h(u(TOOLBAR_H))
             .px(u(TOOLBAR_PAD))
@@ -969,7 +969,7 @@ impl RenderOnce for ShareToolbar {
             Look::Hidden => pill.opacity(0.),
             Look::Fading { shown, progress } => {
                 window.request_animation_frame();
-                let delta = ease_out_quint()(progress);
+                let delta = ease_out_quint(progress);
                 pill.opacity(if shown { delta } else { 1. - delta })
             }
         };
@@ -1262,7 +1262,7 @@ impl Render for ShareView {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use gpui_kit::{
+    use gpui::{
         AppContext as _, Bounds, DevicePixels, DynamicTextureId, DynamicTexturePlatform, Size,
         TestAppContext, set_dynamic_texture_platform,
     };
@@ -1324,7 +1324,7 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn dynamic_texture_reuses_same_size_recreates_on_resize_and_removes_on_release(
         cx: &mut TestAppContext,
     ) {
@@ -1332,7 +1332,6 @@ mod tests {
         set_dynamic_texture_platform(platform.clone());
 
         cx.update(|cx| {
-            gpui_kit::init(cx);
             ui::init(cx);
         });
         let (_tx, feed) = test_feed();
@@ -1381,12 +1380,11 @@ mod tests {
         assert_eq!(stats.images_dropped, 0);
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn headless_window_without_dynamic_platform_falls_back_to_render_image(
         cx: &mut TestAppContext,
     ) {
         cx.update(|cx| {
-            gpui_kit::init(cx);
             ui::init(cx);
         });
         let (_tx, feed) = test_feed();

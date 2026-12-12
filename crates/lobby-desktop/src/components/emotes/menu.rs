@@ -1,17 +1,16 @@
 //! Floating `:emote...` autocomplete menu above the composer, showing live 7TV emote previews
 //! alongside each `:name:` (same interaction model as `components::composer::mention_menu`).
 
-use gpui_kit::{
+use gpui::{
     App, Corners, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, Styled as _, TestSupportExt as _, div, prelude::FluentBuilder as _,
+    SharedString, Styled as _, div, prelude::FluentBuilder as _,
 };
 use lobby_protocol::Emote;
 
 use super::images::{EmotePictureOf, EmoteSlot, emote_box, synced_emote_img};
 use crate::components::{Callback, tokens::BORDER};
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui::Surface;
+use crate::ui::{ActiveTheme as _, Surface, TestSupportExt as _};
 
 const WIDTH: f32 = 250.;
 const PAD: f32 = 4.;

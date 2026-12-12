@@ -3,22 +3,22 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gpui_kit::{
+use gpui::{
     App, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
-    base::{
-        InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
-        markdown_ast::Node,
-    },
-    div,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use lobby_client::message_text::EMOTE_SCHEME;
 use lobby_protocol::SevenTvId;
 
 use super::images::{EmotePictureOf, EmoteSlot, emote_box, synced_emote_img};
-use crate::kit::ActiveTheme as _;
 use crate::scale::u;
-use crate::ui;
+use crate::ui::{
+    self, ActiveTheme as _,
+    markdown::{
+        InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+        markdown_ast::Node,
+    },
+};
 
 const NAME: &str = "lobby-emote";
 const INLINE_HEIGHT: f32 = 24.;

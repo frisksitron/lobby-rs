@@ -2,14 +2,21 @@
 
 use std::time::Duration;
 
-use gpui_kit::{
-    Animation, AnimationExt as _, App, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, base::spring, div,
+use gpui::{
+    Animation, AnimationExt as _, App, Empty, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, pulsating_between,
 };
 
 use super::{AVATAR_GAP, ContentColumn, feed_chip};
-use crate::{components::PULSE_FPS, kit::ActiveTheme as _, scale::u, ui::motion};
+use crate::{
+    components::PULSE_FPS,
+    scale::u,
+    ui::{
+        ActiveTheme as _, TestSupportExt as _,
+        motion::{self, spring},
+    },
+};
 
 /// Who is typing, floating over the feed's foot. It fades in and out on [`motion::QUICK`] and keeps
 /// its words while it fades out. Draw it on every frame of its view, typing or not.
@@ -32,9 +39,9 @@ impl RenderOnce for TypingLine {
             last.update(cx, |last, _| last.clone_from(&self.line));
         }
         let target = if self.line.is_some() { 1. } else { 0. };
-        let shown = spring(("typing-line", "shown"), target, motion::QUICK, window, cx);
+        let shown = spring("typing-line-shown", target, motion::QUICK, window, cx);
         let Some(line) = last.read(cx).clone().filter(|_| shown > 0.) else {
-            return gpui_kit::Empty.into_any_element();
+            return Empty.into_any_element();
         };
         let muted = cx.theme().muted_foreground;
         let dot = |i: usize| {

@@ -10,17 +10,15 @@ pub use draft_strip::{DRAFT_STRIP_H, draft_strip};
 pub use mention_chip::MentionChip;
 pub use mention_menu::mention_menu;
 
-use gpui_kit::{
+use gpui::{
     Anchor, AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, assets::IconName, div,
-    prelude::FluentBuilder as _,
+    RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use lobby_client::compose::Format;
 
 use super::{Callback, ICON_SM, RevealMenu};
-use crate::kit::{ActiveTheme as _, menu::PopupMenuItem};
 use crate::scale::{device, u};
-use crate::ui;
+use crate::ui::{self, ActiveTheme as _, IconName, TestSupportExt as _, menu::PopupMenuItem};
 
 pub(crate) const COMPOSER_KEY_INSET: f32 = 5.;
 pub(crate) const COMPOSER_KEY_HEIGHT: f32 = ui::DOCK_HEIGHT - 2. * COMPOSER_KEY_INSET;

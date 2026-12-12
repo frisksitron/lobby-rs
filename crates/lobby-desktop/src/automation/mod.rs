@@ -14,7 +14,7 @@ mod model;
 pub mod pipe;
 pub mod scenario;
 
-use gpui_kit::{Bounds, Pixels};
+use gpui::{Bounds, Pixels};
 use image::RgbaImage;
 
 pub use input::{
@@ -25,10 +25,10 @@ pub use model::{dump, elements};
 /// GPUI's clock as the Sessions' clock, for the tests: `advance_clock` then moves a Session's
 /// deadlines with the views' timers, and the instants a Session hands the views (a cooldown's
 /// end, a stroke's fade) are on the clock the views compare them with.
-pub struct GpuiClock(gpui_kit::BackgroundExecutor);
+pub struct GpuiClock(gpui::BackgroundExecutor);
 
 impl GpuiClock {
-    pub fn of(executor: gpui_kit::BackgroundExecutor) -> std::sync::Arc<GpuiClock> {
+    pub fn of(executor: gpui::BackgroundExecutor) -> std::sync::Arc<GpuiClock> {
         std::sync::Arc::new(GpuiClock(executor))
     }
 }
@@ -51,9 +51,9 @@ impl lobby_client::Clock for GpuiClock {
 #[derive(Debug, Clone)]
 pub struct StartFault(pub lobby_client::MediaError);
 
-impl gpui_kit::Global for StartFault {}
+impl gpui::Global for StartFault {}
 
-pub fn stage_faults(media: &mut lobby_client::MediaConfig, cx: &gpui_kit::App) {
+pub fn stage_faults(media: &mut lobby_client::MediaConfig, cx: &gpui::App) {
     if let Some(StartFault(error)) = cx.try_global::<StartFault>() {
         media.start_fails = Some(error.clone());
     }
@@ -62,7 +62,7 @@ pub fn stage_faults(media: &mut lobby_client::MediaConfig, cx: &gpui_kit::App) {
 pub fn script_host(
     picks: Vec<Vec<std::path::PathBuf>>,
     save_dir: Option<std::path::PathBuf>,
-    cx: &mut gpui_kit::App,
+    cx: &mut gpui::App,
 ) -> Result<(), String> {
     let recorder = cx
         .try_global::<crate::files::FileRecorder>()
@@ -73,8 +73,8 @@ pub fn script_host(
     Ok(())
 }
 
-pub fn clipboard_image(path: &std::path::Path) -> Result<gpui_kit::ClipboardItem, String> {
-    use gpui_kit::{Image, ImageFormat};
+pub fn clipboard_image(path: &std::path::Path) -> Result<gpui::ClipboardItem, String> {
+    use gpui::{Image, ImageFormat};
     let format = match path
         .extension()
         .and_then(|e| e.to_str())
@@ -89,16 +89,16 @@ pub fn clipboard_image(path: &std::path::Path) -> Result<gpui_kit::ClipboardItem
         _ => return Err(format!("{} is not a picture file", path.display())),
     };
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    Ok(gpui_kit::ClipboardItem::new_image(&Image::from_bytes(
+    Ok(gpui::ClipboardItem::new_image(&Image::from_bytes(
         format, bytes,
     )))
 }
 
-pub fn clipboard_files(paths: &[std::path::PathBuf]) -> gpui_kit::ClipboardItem {
-    let mut files = gpui_kit::ExternalPaths::default();
+pub fn clipboard_files(paths: &[std::path::PathBuf]) -> gpui::ClipboardItem {
+    let mut files = gpui::ExternalPaths::default();
     files.0.extend(paths.iter().cloned());
-    gpui_kit::ClipboardItem {
-        entries: vec![gpui_kit::ClipboardEntry::ExternalPaths(files)],
+    gpui::ClipboardItem {
+        entries: vec![gpui::ClipboardEntry::ExternalPaths(files)],
     }
 }
 
