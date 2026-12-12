@@ -158,11 +158,82 @@ mutex_atomic = "deny"
 dbg_macro = "deny"
 todo = "deny"
 
-# The shipped app and server: one optimisation unit across every crate.
+# The shipped app and server: size-optimized by default with -O3 kept on rendering, DSP, video and
+# crypto crates, linked as one optimisation unit.
 [profile.release]
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"
+
+[profile.release.package.gpui-fast]
+opt-level = 3
+
+[profile.release.package.gpui-fast-d3d11]
+opt-level = 3
+
+[profile.release.package.gpui-fast-windows]
+opt-level = 3
+
+[profile.release.package.lobby-client]
+opt-level = 3
+
+[profile.release.package.fast_image_resize]
+opt-level = 3
+
+[profile.release.package.yuvutils-rs]
+opt-level = 3
+
+[profile.release.package.nnnoiseless]
+opt-level = 3
+
+[profile.release.package.sonora]
+opt-level = 3
+
+[profile.release.package.sonora-aec3]
+opt-level = 3
+
+[profile.release.package.sonora-agc2]
+opt-level = 3
+
+[profile.release.package.sonora-common-audio]
+opt-level = 3
+
+[profile.release.package.sonora-fft]
+opt-level = 3
+
+[profile.release.package.sonora-ns]
+opt-level = 3
+
+[profile.release.package.sonora-simd]
+opt-level = 3
+
+[profile.release.package.easyfft]
+opt-level = 3
+
+[profile.release.package.realfft]
+opt-level = 3
+
+[profile.release.package.rustfft]
+opt-level = 3
+
+[profile.release.package.str0m-rust-crypto]
+opt-level = 3
+
+[profile.release.package.polyval]
+opt-level = 3
+
+[profile.release.package.opus]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.graviola]
+opt-level = 3
+
+[profile.release.package.rustls-graviola]
+opt-level = 3
 
 # Line tables only: backtraces still resolve, a debugger shows no variables, and target/ stays a
 # fraction of the size.
