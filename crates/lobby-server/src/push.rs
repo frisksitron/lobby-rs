@@ -78,9 +78,12 @@ impl Pusher {
         let roots = RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
-        let cfg = ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let cfg =
+            ClientConfig::builder_with_provider(Arc::new(rustls_graviola::default_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("safe TLS protocol versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         let (stale_tx, stale_rx) = mpsc::channel(STALE_QUEUE);
         let pusher = Pusher {
             tls: TlsConnector::from(Arc::new(cfg)),

@@ -16,11 +16,11 @@ lobby-protocol = { path = "crates/lobby-protocol" }
 lobby-server = { path = "crates/lobby-server" }
 lobby-client = { path = "crates/lobby-client" }
 
-gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
 # Rendered tests draw real GPUI frames headlessly through wgpu (dev-dependency only; the version
 # gpui-kit's gpui-fast builds for other platforms).
 gpui-fast-wgpu = "=0.1.22"
-tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "fs", "io-util"] }
+tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "fs", "io-util"] }
 tokio-util = { version = "=0.7.20", features = ["rt"] }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "tracing", "matched-path"] }
 tower-http = { version = "=0.7.1", features = ["trace", "timeout", "limit", "fs", "catch-panic"] }
@@ -55,9 +55,9 @@ insta = { version = "=1.49.0", features = ["json"] }
 sha2 = "=0.11.3"
 base64 = "=0.23.1"
 keyring = "=4.2.0"
-chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "std"] }
 # STARTTLS over rustls with rustls-graviola, the one rustls provider (no ring or aws-lc).
-lettre = { version = "=0.11.25", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls", "rustls-no-provider", "webpki-roots"] }
+lettre = { version = "=0.11.26", default-features = false, features = ["builder", "smtp-transport", "pool", "hostname", "tokio1-rustls", "rustls-no-provider", "webpki-roots"] }
 # The one rustls crypto provider: post-quantum X25519MLKEM768 with no C toolchain.
 rustls-graviola = "=0.4.6"
 # Underlying crypto library of rustls-graviola, used directly by `lobby-push` for RS256 JWTs.
@@ -70,8 +70,8 @@ rustls-pki-types = "=1.16.0"
 bytes = "=1.12.2"
 http = "=1.6.0"
 http-body-util = "=0.1.5"
-hyper = { version = "=1.13.0", features = ["client", "http1"] }
-hyper-util = { version = "=0.1.21", features = ["tokio"] }
+hyper = { version = "=1.13.1", features = ["client", "http1"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
 # Android HTTPS uses webpki-roots (the version tokio-tungstenite already builds), avoiding JNI
 # verifier setup for reqwest.
 webpki-roots = "=1.0.12"
@@ -111,7 +111,7 @@ raw-window-handle = "=0.6.2"
 fast_image_resize = "=6.2.0"
 yuvutils-rs = { version = "=0.8.3", default-features = false, features = ["avx", "sse"] }
 image = { version = "=0.25.10", default-features = false }
-socket2 = "=0.6.5"
+socket2 = "=0.6.7"
 proptest = "=1.12.0"
 # markdown-rs, the version gpui-component already builds.
 markdown = "=1.0.0"
@@ -128,7 +128,7 @@ rustix = { version = "=1.1.6", features = ["event"] }
 # The Linux tray icon (StatusNotifierItem, Unlicense). Its default `tokio` feature would switch
 # zbus to Tokio for the whole graph and build a runtime of its own; `async-io` is what zbus already
 # runs on here, and `blocking` makes the service a thread of its own.
-ksni = { version = "=0.3.8", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "=0.3.9", default-features = false, features = ["async-io", "blocking"] }
 
 # Zeroize secret newtypes (`lobby-protocol`) on drop; already in the graph via rustls.
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
