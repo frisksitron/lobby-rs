@@ -870,23 +870,12 @@ internal fun MemberCardSheet(
                             color = Color.Black.copy(alpha = 0.45f),
                             shape = RoundedCornerShape(6.dp),
                         ) {
-                            Row(
+                            Text(
+                                text = "Owner",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LobbyColors.Foreground,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = LobbyIcons.Crown,
-                                    contentDescription = null,
-                                    tint = LobbyColors.IdleYellow,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Text(
-                                    text = "Owner",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LobbyColors.Foreground,
-                                )
-                            }
+                            )
                         }
                     }
                 }

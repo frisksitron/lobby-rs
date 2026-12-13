@@ -392,7 +392,7 @@ private fun VoiceControlIconButton(
 /**
  * Desktop-faithful `MemberRow` (`crates/lobby-desktop/src/components/members/row.rs`):
  * uniform full-bleed 6:1 banner card (100% opaque image or `#2D3047` default backdrop),
- * drop-shadowed label, presence dot, owner crown, LIVE badge, speaking rim, and Voice icons.
+ * drop-shadowed label, presence dot, LIVE badge, speaking rim, and Voice icons.
  */
 @Composable
 internal fun MemberBannerRow(
@@ -467,26 +467,6 @@ internal fun MemberBannerRow(
                 shadowed = !dimmed,
                 modifier = Modifier.weight(1f),
             )
-
-            if (member.isOwner) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.42f),
-                    shape = RoundedCornerShape(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(
-                            imageVector = LobbyIcons.Crown,
-                            contentDescription = "Owner",
-                            tint = LobbyColors.IdleYellow,
-                            modifier = Modifier.size(12.dp),
-                        )
-                    }
-                }
-            }
 
             if (member.sharingScreen) {
                 Surface(

@@ -13,7 +13,6 @@ import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.ClipboardPaste
 import com.composables.icons.lucide.Copy
-import com.composables.icons.lucide.Crown
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.EllipsisVertical
 import com.composables.icons.lucide.File
@@ -62,7 +61,6 @@ object LobbyIcons {
     val Volume2: ImageVector get() = Lucide.Volume2
     val VolumeLow: ImageVector get() = Lucide.Volume1
     val VolumeOff: ImageVector get() = Lucide.VolumeX
-    val Crown: ImageVector get() = Lucide.Crown
     val UserMinus: ImageVector get() = Lucide.UserMinus
     val Sliders: ImageVector get() = Lucide.SlidersHorizontal
     val Bluetooth: ImageVector get() = Lucide.Bluetooth
