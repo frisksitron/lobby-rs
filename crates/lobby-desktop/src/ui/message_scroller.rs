@@ -92,6 +92,7 @@ struct ScrollbarInteraction {
     grab_offset: f32,
     last_offset_y: Option<f32>,
     last_activity: Option<Instant>,
+    hide_scheduled_for: Option<Instant>,
 }
 
 /// Persistent state entity for [`MessageScroller`].
@@ -984,7 +985,7 @@ impl Element for MessageScroller {
         };
 
         let now = cx.background_executor().now();
-        let (dragging, recent) = {
+        let (dragging, recent, hide_delay) = {
             let mut st = sb_state.borrow_mut();
             if st
                 .last_offset_y
@@ -993,11 +994,28 @@ impl Element for MessageScroller {
                 st.last_activity = Some(now);
             }
             st.last_offset_y = Some(offset_y);
-            let recent = st
-                .last_activity
-                .is_some_and(|at| now.saturating_duration_since(at) < REVEAL_FOR);
-            (st.dragging, recent)
+            let elapsed = st.last_activity.map(|at| now.saturating_duration_since(at));
+            let recent = elapsed.is_some_and(|d| d < REVEAL_FOR);
+            let delay = if self.scrollbar_mode != ScrollbarMode::Always
+                && recent
+                && !st.dragging
+                && st.hide_scheduled_for != st.last_activity
+            {
+                st.hide_scheduled_for = st.last_activity;
+                elapsed.map(|d| REVEAL_FOR.saturating_sub(d))
+            } else {
+                None
+            };
+            (st.dragging, recent, delay)
         };
+        if let Some(delay) = hide_delay {
+            let handle = window.window_handle();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = handle.update(cx, |_, window, _| window.refresh());
+            })
+            .detach();
+        }
 
         let hovered = hitbox.is_hovered(window);
         let show = match self.scrollbar_mode {

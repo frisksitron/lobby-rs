@@ -164,6 +164,7 @@ pub struct RichTextLayoutCache {
     bounds: Option<Bounds<Pixels>>,
     atoms_font_size: Option<Pixels>,
     atoms: Vec<FlowAtom>,
+    widget_sizes: Vec<Size<Pixels>>,
     shape_count: usize,
     hovered_link: Option<usize>,
     last_mouse_down: Option<MouseDownEvent>,
@@ -178,6 +179,7 @@ impl Default for RichTextLayoutCache {
             bounds: None,
             atoms_font_size: None,
             atoms: Vec::new(),
+            widget_sizes: Vec::new(),
             shape_count: 0,
             hovered_link: None,
             last_mouse_down: None,
@@ -1315,6 +1317,12 @@ fn layout_trailing_widget(
     spec: &TrailingWidgetSpec,
     window: &mut Window,
 ) -> Size<Pixels> {
+    if cache.widget_sizes.as_slice() != [spec.widget_size] {
+        cache.key = None;
+        cache.unwrapped_size = None;
+        cache.widget_sizes.clear();
+        cache.widget_sizes.push(spec.widget_size);
+    }
     if cache.matches_key(key, true)
         && let CachedMode::Mixed(mixed) = &cache.mode
     {
@@ -1464,10 +1472,31 @@ fn prepare_mixed_atoms(
 ) {
     // Atoms are shaped once per frame/font-size so Taffy re-measures do pure arithmetic.
     if cache.atoms_font_size == Some(font_size) && !cache.atoms.is_empty() {
+        if cache.widget_sizes == widget_sizes {
+            return;
+        }
+        // Widget dimensions changed (e.g. emote transitioned Loading -> Failed text): update
+        // widget atom sizes in place without re-shaping text, and invalidate cached row wrapping.
+        for atom in &mut cache.atoms {
+            if let FlowAtom::Widget {
+                widget_ix, size, ..
+            } = atom
+            {
+                *size = widget_sizes.get(*widget_ix).copied().unwrap_or_default();
+            }
+        }
+        cache.widget_sizes.clear();
+        cache.widget_sizes.extend_from_slice(widget_sizes);
+        cache.key = None;
+        cache.unwrapped_size = None;
         return;
     }
     cache.atoms.clear();
     cache.atoms_font_size = Some(font_size);
+    cache.widget_sizes.clear();
+    cache.widget_sizes.extend_from_slice(widget_sizes);
+    cache.key = None;
+    cache.unwrapped_size = None;
     cache.shape_count += 1;
 
     for seg in segments {

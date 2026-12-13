@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, Empty, ImageSource, InteractiveElement, Interactivity, IntoElement,
-    ObjectFit, ParentElement, Refineable as _, RenderOnce, SharedString, StyleRefinement, Styled,
+    ObjectFit, ParentElement, Refineable as _, RenderOnce, StyleRefinement, Styled,
     StyledImage as _, Window, div, img,
 };
 
@@ -119,7 +119,6 @@ pub struct Avatar {
     base: Div,
     image: Option<AvatarImage>,
     fallback: Option<AvatarFallback>,
-    accessibility_label: Option<SharedString>,
 }
 
 impl Avatar {
@@ -135,7 +134,6 @@ impl Avatar {
             base,
             image: None,
             fallback: None,
-            accessibility_label: None,
         }
     }
 
@@ -146,11 +144,6 @@ impl Avatar {
 
     pub fn fallback(mut self, fallback: AvatarFallback) -> Self {
         self.fallback = Some(fallback);
-        self
-    }
-
-    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.accessibility_label = Some(label.into());
         self
     }
 }
@@ -180,7 +173,6 @@ impl RenderOnce for Avatar {
             (None, Some(fallback)) => Some(fallback.into_any_element()),
             (None, None) => None,
         };
-        let _ = self.accessibility_label;
         self.base.children(child)
     }
 }

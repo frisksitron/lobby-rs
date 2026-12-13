@@ -210,16 +210,34 @@ impl<T: SelectItem> SelectState<T> {
             .selected_index
             .filter(|&ix| ix < self.items.len())
             .or(Some(0));
+        if let Some(ix) = self.highlighted_index {
+            self.scroll.scroll_to_item(ix);
+        }
         window.focus(&self.list_focus, cx);
         cx.notify();
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with_focus(true, window, cx);
+    }
+
+    fn dismiss_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_with_focus(false, window, cx);
+    }
+
+    fn close_with_focus(
+        &mut self,
+        restore_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.open {
             return;
         }
         self.open = false;
-        window.focus(&self.focus_handle, cx);
+        if restore_focus {
+            window.focus(&self.focus_handle, cx);
+        }
         cx.notify();
     }
 
@@ -263,6 +281,15 @@ impl<T: SelectItem> SelectState<T> {
         };
         if self.highlighted_index != Some(next) {
             self.highlighted_index = Some(next);
+            self.scroll.scroll_to_item(next);
+            cx.notify();
+        }
+    }
+
+    fn highlight_edge(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.highlighted_index != Some(index) {
+            self.highlighted_index = Some(index);
+            self.scroll.scroll_to_item(index);
             cx.notify();
         }
     }
@@ -586,8 +613,7 @@ impl<T: SelectItem> RenderOnce for Select<T> {
                             "home" => {
                                 state_key.update(cx, |s, cx| {
                                     if !s.items.is_empty() {
-                                        s.highlighted_index = Some(0);
-                                        cx.notify();
+                                        s.highlight_edge(0, cx);
                                     }
                                 });
                                 cx.stop_propagation();
@@ -595,8 +621,7 @@ impl<T: SelectItem> RenderOnce for Select<T> {
                             "end" => {
                                 state_key.update(cx, |s, cx| {
                                     if !s.items.is_empty() {
-                                        s.highlighted_index = Some(s.items.len() - 1);
-                                        cx.notify();
+                                        s.highlight_edge(s.items.len() - 1, cx);
                                     }
                                 });
                                 cx.stop_propagation();
@@ -620,7 +645,7 @@ impl<T: SelectItem> RenderOnce for Select<T> {
                         if trigger_box.get().contains(&ev.position) {
                             return;
                         }
-                        state_out.update(cx, |s, cx| s.close(window, cx));
+                        state_out.update(cx, |s, cx| s.dismiss_outside(window, cx));
                     })
                     .child(list_body),
                 MENU_RADIUS,

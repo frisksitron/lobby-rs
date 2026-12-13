@@ -450,7 +450,10 @@ impl ToastLayer {
         let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
         let pad = window_paddings(window);
         let margins = theme.notification.margins;
-        let width = theme.notification.width;
+        let available_w =
+            (window.viewport_size().width - pad.left - pad.right - margins.left - margins.right)
+                .max(Pixels::ZERO);
+        let width = theme.notification.width.min(available_w);
         let shadow = toast_shadow(&theme);
 
         let mut items: Vec<AnyElement> = Vec::with_capacity(self.active.len() + self.leaving.len());

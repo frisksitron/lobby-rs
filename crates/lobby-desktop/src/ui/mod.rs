@@ -109,4 +109,5 @@ pub fn init(cx: &mut App) {
     button::init(cx);
     press_guard::init(cx);
     tooltip::init(cx);
+    motion_core::start_os_probe(cx);
 }

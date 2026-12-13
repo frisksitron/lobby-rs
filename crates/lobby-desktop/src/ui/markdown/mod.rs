@@ -10,6 +10,7 @@ pub mod selection;
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
+    hash::{Hash as _, Hasher as _},
     ops::Range,
     rc::Rc,
 };
@@ -22,7 +23,7 @@ use gpui::{
     StyleRefinement, Styled, TextRun, UnderlineStyle, Window, WindowId, canvas, div, font,
     prelude::FluentBuilder as _, px, rems,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::scale::{CONTROL_RADIUS, u};
 use crate::ui::{
@@ -55,14 +56,39 @@ const CODE_BLOCK_PAD_X: f32 = 10.;
 /// never leaks memory while visible rows skip re-parsing, re-highlighting, and re-shaping.
 const MAX_CACHED_DOCS: usize = 128;
 
+fn color_bits(color: Hsla) -> [u32; 4] {
+    [
+        color.h.to_bits(),
+        color.s.to_bits(),
+        color.l.to_bits(),
+        color.a.to_bits(),
+    ]
+}
+
+fn hash_plugins(plugins: &[Rc<dyn MarkdownPlugin>]) -> u64 {
+    let mut hasher = FxHasher::default();
+    plugins.len().hash(&mut hasher);
+    for plugin in plugins {
+        plugin.name().hash(&mut hasher);
+        plugin.cache_key().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct DocCacheKey {
     view_id: SharedString,
     source: SharedString,
-    plugin_count: usize,
+    plugins_hash: u64,
+    font_family: SharedString,
+    mono_font_family: SharedString,
+    font_weight_bits: u32,
     font_size_bits: u32,
     mono_font_size_bits: u32,
     fg_bits: [u32; 4],
+    muted_bits: [u32; 4],
+    link_bits: [u32; 4],
+    dark: bool,
 }
 
 #[derive(Clone)]
@@ -73,21 +99,16 @@ struct CachedDoc {
     code_runs: Rc<RefCell<FxHashMap<usize, Vec<TextRun>>>>,
 }
 
+#[derive(Default)]
 struct WindowDocCache {
-    focus_handle: FocusHandle,
+    /// One stable `FocusHandle` per `view_id` so sibling Markdown views never overwrite each
+    /// other's GPUI dispatch node (which would break `Ctrl/Cmd+C` on all but the last message).
+    focus_handles: FxHashMap<SharedString, FocusHandle>,
     entries: FxHashMap<DocCacheKey, CachedDoc>,
     order: VecDeque<DocCacheKey>,
 }
 
 impl WindowDocCache {
-    fn new(focus_handle: FocusHandle) -> Self {
-        Self {
-            focus_handle,
-            entries: FxHashMap::default(),
-            order: VecDeque::new(),
-        }
-    }
-
     fn get_or_parse(
         &mut self,
         key: DocCacheKey,
@@ -118,6 +139,9 @@ impl WindowDocCache {
         while self.order.len() > MAX_CACHED_DOCS {
             if let Some(oldest) = self.order.pop_front() {
                 self.entries.remove(&oldest);
+                if !self.entries.keys().any(|k| k.view_id == oldest.view_id) {
+                    self.focus_handles.remove(&oldest.view_id);
+                }
             }
         }
         doc
@@ -147,17 +171,35 @@ impl MarkdownDocCache {
         }
         let needs_entry = !cx.global::<Self>().by_window.contains_key(&wid);
         if needs_entry {
-            let focus = cx.focus_handle();
+            let open_windows: Vec<WindowId> = cx.windows().iter().map(|h| h.window_id()).collect();
+            let by_window = &mut cx.global_mut::<Self>().by_window;
+            by_window.retain(|id, _| open_windows.contains(id));
+            by_window.insert(wid, WindowDocCache::default());
+        }
+        let view_id = key.view_id.clone();
+        let needs_focus = need_focus
+            && !cx
+                .global::<Self>()
+                .by_window
+                .get(&wid)
+                .is_some_and(|cache| cache.focus_handles.contains_key(&view_id));
+        if needs_focus {
+            let handle = cx.focus_handle();
             cx.global_mut::<Self>()
                 .by_window
-                .insert(wid, WindowDocCache::new(focus));
+                .get_mut(&wid)
+                .expect("inserted above")
+                .focus_handles
+                .insert(view_id.clone(), handle);
         }
         let win_cache = cx
             .global_mut::<Self>()
             .by_window
             .get_mut(&wid)
             .expect("inserted above");
-        let focus = need_focus.then(|| win_cache.focus_handle.clone());
+        let focus = need_focus
+            .then(|| win_cache.focus_handles.get(&view_id).cloned())
+            .flatten();
         let doc = win_cache.get_or_parse(key, source, plugins);
         (doc, focus)
     }
@@ -523,15 +565,16 @@ impl RenderOnce for MarkdownView {
         let cache_key = DocCacheKey {
             view_id: view_id.clone(),
             source: self.source.clone(),
-            plugin_count: self.plugins.len(),
+            plugins_hash: hash_plugins(&self.plugins),
+            font_family: resolved.base_font.family.clone(),
+            mono_font_family: resolved.mono_font.family.clone(),
+            font_weight_bits: resolved.base_font.weight.0.to_bits(),
             font_size_bits: f32::from(font_size).to_bits(),
             mono_font_size_bits: f32::from(mono_font_size).to_bits(),
-            fg_bits: [
-                foreground.h.to_bits(),
-                foreground.s.to_bits(),
-                foreground.l.to_bits(),
-                foreground.a.to_bits(),
-            ],
+            fg_bits: color_bits(resolved.foreground),
+            muted_bits: color_bits(resolved.muted_foreground),
+            link_bits: color_bits(resolved.link),
+            dark: tv.dark,
         };
         let (
             CachedDoc {
@@ -1781,5 +1824,85 @@ pub fn hello() -> usize { 42 }
             1,
             "shrink-to-fit paragraph with trailing widget must shape once across redraws and list index shifts"
         );
+    }
+
+    #[gpui::test]
+    fn copy_shortcut_works_on_earlier_message_when_multiple_markdown_views_render(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(Theme::init);
+        let first_caches = Rc::new(RefCell::new(Vec::new()));
+
+        struct TwoMessages {
+            first_caches: LayoutCaches,
+        }
+
+        impl Render for TwoMessages {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div()
+                    .w(px(400.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        MarkdownView::new("msg-first", "Alpha beta gamma")
+                            .selectable(true)
+                            .with_layout_caches(Rc::clone(&self.first_caches)),
+                    )
+                    .child(MarkdownView::new("msg-second", "Delta epsilon").selectable(true))
+            }
+        }
+
+        let (_, visual) = cx.add_window_view({
+            let first_caches = Rc::clone(&first_caches);
+            move |_, _| TwoMessages { first_caches }
+        });
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+
+        let bounds = first_caches.borrow()[0]
+            .borrow()
+            .bounds()
+            .expect("first message bounds");
+        let mid_y = bounds.origin.y + bounds.size.height / 2.;
+        visual.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(bounds.origin.x + px(4.), mid_y),
+                    modifiers: Modifiers::default(),
+                    click_count: 3,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            let mut copy_mods = Modifiers::default();
+            if cfg!(target_os = "macos") {
+                copy_mods.platform = true;
+            } else {
+                copy_mods.control = true;
+            }
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        modifiers: copy_mods,
+                        key: "c".into(),
+                        key_char: None,
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text()),
+                Some("Alpha beta gamma".into())
+            );
+        });
     }
 }

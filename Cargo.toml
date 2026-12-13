@@ -175,6 +175,9 @@ opt-level = 3
 [profile.release.package.gpui-fast]
 opt-level = 3
 
+[profile.release.package.gpui-fast-platform]
+opt-level = 3
+
 [profile.release.package.gpui-fast-d3d11]
 opt-level = 3
 

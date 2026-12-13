@@ -5,11 +5,14 @@
 //! animations advance deterministically in tests without sleeping on a real timer and snap
 //! immediately to their targets under reduced motion.
 
+#[cfg(not(target_os = "linux"))]
+use std::sync::OnceLock;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     f32::consts::TAU,
     fmt,
     rc::Rc,
-    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -477,9 +480,57 @@ pub fn os_reduced_motion() -> bool {
     platform::os_reduced_motion()
 }
 
-fn cached_os_reduced_motion() -> bool {
-    static CACHED: OnceLock<bool> = OnceLock::new();
-    *CACHED.get_or_init(os_reduced_motion)
+#[cfg(target_os = "linux")]
+static OS_REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+static OS_PROBE_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Starts the one-shot background OS reduced-motion probe on platforms where querying the OS
+/// setting may block (Linux D-Bus portal). Safe to call multiple times.
+pub fn start_os_probe(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    {
+        if is_test_scheduler(cx) || OS_PROBE_STARTED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        cx.spawn(async move |cx| {
+            let reduced = cx
+                .background_executor()
+                .spawn(async { os_reduced_motion() })
+                .await;
+            OS_REDUCED_MOTION.store(reduced, Ordering::Relaxed);
+            if reduced {
+                let _ = cx.update(|cx| {
+                    for handle in cx.windows() {
+                        let _ = handle.update(cx, |_, window, _| window.refresh());
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
+}
+
+fn cached_os_reduced_motion(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if !OS_PROBE_STARTED.swap(true, Ordering::Relaxed) {
+            cx.background_executor()
+                .spawn(async {
+                    OS_REDUCED_MOTION.store(os_reduced_motion(), Ordering::Relaxed);
+                })
+                .detach();
+        }
+        OS_REDUCED_MOTION.load(Ordering::Relaxed)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        static CACHED: OnceLock<bool> = OnceLock::new();
+        *CACHED.get_or_init(os_reduced_motion)
+    }
 }
 
 fn is_test_scheduler(cx: &App) -> bool {
@@ -499,7 +550,7 @@ pub fn reduced_motion(cx: &App) -> bool {
     if is_test_scheduler(cx) {
         cx.reduce_motion()
     } else {
-        cx.reduce_motion() || cached_os_reduced_motion()
+        cx.reduce_motion() || cached_os_reduced_motion(cx)
     }
 }
 

@@ -255,10 +255,12 @@ impl PopupMenuItem {
     }
 }
 
+struct CloseSubmenuEvent;
+
 struct OpenSubmenu {
     index: usize,
     menu: Entity<PopupMenu>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 /// Keyboard-navigable menu entity emitting [`DismissEvent`] when closed or an item activates.
@@ -279,6 +281,7 @@ pub struct PopupMenu {
 }
 
 impl EventEmitter<DismissEvent> for PopupMenu {}
+impl EventEmitter<CloseSubmenuEvent> for PopupMenu {}
 
 impl Focusable for PopupMenu {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -473,15 +476,22 @@ impl PopupMenu {
         let sub_focus = child.focus_handle(cx);
         window.focus(&sub_focus, cx);
 
-        let subscription = cx.subscribe_in(&child, window, |this, _, _: &DismissEvent, _, cx| {
+        let dismiss_sub = cx.subscribe_in(&child, window, |this, _, _: &DismissEvent, _, cx| {
             this.open_submenu = None;
             cx.emit(DismissEvent);
             cx.notify();
         });
+        let back_sub = cx.subscribe_in(
+            &child,
+            window,
+            |this, _, _: &CloseSubmenuEvent, window, cx| {
+                this.close_submenu(window, cx);
+            },
+        );
         self.open_submenu = Some(OpenSubmenu {
             index,
             menu: child,
-            _subscription: subscription,
+            _subscriptions: [dismiss_sub, back_sub],
         });
         cx.notify();
     }
@@ -576,13 +586,15 @@ impl PopupMenu {
                     self.close_submenu(window, cx);
                     cx.stop_propagation();
                 } else if self.is_submenu {
-                    cx.emit(DismissEvent);
+                    cx.emit(CloseSubmenuEvent);
                     cx.stop_propagation();
                 }
             }
             "escape" => {
                 if self.open_submenu.is_some() {
                     self.close_submenu(window, cx);
+                } else if self.is_submenu {
+                    cx.emit(CloseSubmenuEvent);
                 } else {
                     cx.emit(DismissEvent);
                 }
@@ -1026,6 +1038,17 @@ struct NativeMenuRegistry {
 
 impl Global for NativeMenuRegistry {}
 
+/// Returns the focus handle that was active before any currently open menu took focus.
+fn prior_focus_for_menu(window: &Window, cx: &App) -> Option<FocusHandle> {
+    if let Some(active) = cx
+        .try_global::<NativeMenuRegistry>()
+        .and_then(|reg| reg.native.get(&window.window_handle()))
+    {
+        return active.previous_focus.clone();
+    }
+    window.focused(cx)
+}
+
 fn dismiss_other_context_menus(
     window: &Window,
     except: Option<&Entity<ContextMenuState>>,
@@ -1121,9 +1144,11 @@ impl NativeMenu {
         self
     }
 
-    /// Converts this builder into a [`PopupMenu`] entity bound to the currently focused element.
+    /// Converts this builder into a [`PopupMenu`] entity bound to the pre-menu focused element.
     pub fn into_popup_menu(self, window: &mut Window, cx: &mut App) -> Entity<PopupMenu> {
-        let context = self.action_context.or_else(|| window.focused(cx));
+        let context = self
+            .action_context
+            .or_else(|| prior_focus_for_menu(window, cx));
         let items = self.items;
         let beyond_window = self.beyond_window;
         PopupMenu::build(window, cx, move |mut menu, _, _| {
@@ -1153,7 +1178,7 @@ impl NativeMenu {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let previous_focus = window.focused(cx);
+        let previous_focus = prior_focus_for_menu(window, cx);
         let menu_focus = menu.focus_handle(cx);
         window.focus(&menu_focus, cx);
 
@@ -1499,5 +1524,61 @@ mod tests {
         });
         let probe = Probe::capture(&mut visual);
         probe.assert_role_label("MenuItem", "Action 0");
+    }
+
+    #[gpui::test]
+    fn submenu_left_and_escape_close_only_submenu_and_refocus_parent(cx: &mut TestAppContext) {
+        cx.update(Theme::init);
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .children(NativeMenu::render_active(window, cx))
+            }
+        }
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        let menu = visual.update(|window, cx| {
+            let menu = PopupMenu::build(window, cx, |m, _, _| {
+                m.submenu("More", |sub, _, _| sub.item(PopupMenuItem::new("Nested")))
+            });
+            NativeMenu::show_popup(menu.clone(), point(px(20.), px(20.)), true, window, cx);
+            window.render_frame(cx);
+            menu
+        });
+
+        visual.update(|window, cx| {
+            window.press("down", cx);
+            window.press("right", cx);
+        });
+        assert!(
+            menu.read_with(visual, |m, _| m.open_submenu.is_some()),
+            "right arrow should open submenu"
+        );
+
+        // Left closes only the submenu, keeping parent open and refocused.
+        visual.update(|window, cx| window.press("left", cx));
+        assert!(visual.update(|window, cx| NativeMenu::is_open(window, cx)));
+        assert!(
+            menu.read_with(visual, |m, _| m.open_submenu.is_none()),
+            "left arrow should close submenu"
+        );
+
+        // Re-open submenu and press Escape: still keeps parent open.
+        visual.update(|window, cx| window.press("right", cx));
+        assert!(menu.read_with(visual, |m, _| m.open_submenu.is_some()));
+        visual.update(|window, cx| window.press("escape", cx));
+        assert!(visual.update(|window, cx| NativeMenu::is_open(window, cx)));
+        assert!(
+            menu.read_with(visual, |m, _| m.open_submenu.is_none()),
+            "first escape should close only the submenu"
+        );
+
+        // Second Escape closes the parent menu.
+        visual.update(|window, cx| window.press("escape", cx));
+        assert!(
+            !visual.update(|window, cx| NativeMenu::is_open(window, cx)),
+            "second escape should close the parent menu"
+        );
     }
 }

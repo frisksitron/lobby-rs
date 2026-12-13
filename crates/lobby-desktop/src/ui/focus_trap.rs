@@ -1,14 +1,13 @@
 //! Keyboard focus trap built directly on `gpui`: keeps `Tab` and `Shift+Tab` cycling within a
 //! container's focusable descendants without adding an extra layout wrapper box.
 
-use std::any::TypeId;
 use std::panic::Location;
 
 use gpui::{
-    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, FocusHandle, Global,
-    GlobalElementId, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
-    KeyBinding, KeyContext, KeyDownEvent, LayoutId, ParentElement, Pixels,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, actions,
+    AnyElement, App, Bounds, Element, ElementId, FocusHandle, Global, GlobalElementId,
+    InspectorElementId, InteractiveElement, Interactivity, IntoElement, KeyBinding, KeyDownEvent,
+    LayoutId, ParentElement, Pixels, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    actions,
 };
 
 /// Key context active inside any [`FocusTrap`], ensuring trap bindings win over global `Tab`.
@@ -35,24 +34,54 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// Extension method to wrap any element in a [`FocusTrap`].
-pub trait FocusTrapElement: Sized + IntoElement {
+/// Extension method to wrap any interactive element in a [`FocusTrap`].
+pub trait FocusTrapElement: Sized + InteractiveElement + IntoElement {
     fn focus_trap(self, id: impl Into<ElementId>, focus_handle: &FocusHandle) -> FocusTrap<Self> {
+        // Attach the key context and handlers to `self`'s own dispatch node so siblings outside
+        // the trap never inherit `"FocusTrap"` or have `Tab` hijacked into the trap.
+        let next_focus = focus_handle.clone();
+        let prev_focus = focus_handle.clone();
+        let fallback_focus = focus_handle.clone();
+        let inner = self
+            .key_context(FOCUS_TRAP)
+            .on_action(move |_: &TrapTab, window, cx| {
+                if next_focus.contains_focused(window, cx) {
+                    step_within_trap(&next_focus, false, window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .on_action(move |_: &TrapTabPrev, window, cx| {
+                if prev_focus.contains_focused(window, cx) {
+                    step_within_trap(&prev_focus, true, window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                let mods = ev.keystroke.modifiers;
+                if ev.keystroke.key == "tab"
+                    && !mods.control
+                    && !mods.alt
+                    && !mods.platform
+                    && fallback_focus.contains_focused(window, cx)
+                {
+                    step_within_trap(&fallback_focus, mods.shift, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
         FocusTrap {
             id: id.into(),
-            focus_handle: focus_handle.clone(),
-            inner: self,
+            inner,
         }
     }
 }
 
-impl<E: IntoElement> FocusTrapElement for E {}
+impl<E: InteractiveElement + IntoElement> FocusTrapElement for E {}
 
 /// Wrapper preserving the wrapped element's layout and styling traits while trapping `Tab` /
 /// `Shift+Tab` inside `focus_handle`'s focus subtree.
 pub struct FocusTrap<E> {
     id: ElementId,
-    focus_handle: FocusHandle,
     inner: E,
 }
 
@@ -82,17 +111,14 @@ impl<E: IntoElement> IntoElement for FocusTrap<E> {
     fn into_element(self) -> Self::Element {
         FocusTrapNode {
             id: self.id,
-            focus_handle: self.focus_handle,
             inner: self.inner.into_any_element(),
         }
     }
 }
 
-/// Zero-layout-overhead element node that establishes the tab group and intercepts `Tab` /
-/// `Shift+Tab` for its subtree.
+/// Zero-layout-overhead element node that establishes the tab group for its subtree.
 pub struct FocusTrapNode {
     id: ElementId,
-    focus_handle: FocusHandle,
     inner: AnyElement,
 }
 
@@ -184,39 +210,6 @@ impl Element for FocusTrapNode {
         cx: &mut App,
     ) {
         init(cx);
-        if let Ok(context) = KeyContext::parse(FOCUS_TRAP) {
-            window.set_key_context(context);
-        }
-
-        let next_focus = self.focus_handle.clone();
-        window.on_action(TypeId::of::<TrapTab>(), move |_, phase, window, cx| {
-            if phase == DispatchPhase::Bubble {
-                step_within_trap(&next_focus, false, window, cx);
-                cx.stop_propagation();
-            }
-        });
-
-        let prev_focus = self.focus_handle.clone();
-        window.on_action(TypeId::of::<TrapTabPrev>(), move |_, phase, window, cx| {
-            if phase == DispatchPhase::Bubble {
-                step_within_trap(&prev_focus, true, window, cx);
-                cx.stop_propagation();
-            }
-        });
-
-        let fallback_focus = self.focus_handle.clone();
-        window.on_key_event(move |ev: &KeyDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble {
-                return;
-            }
-            let mods = ev.keystroke.modifiers;
-            if ev.keystroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
-                step_within_trap(&fallback_focus, mods.shift, window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        });
-
         self.inner.paint(window, cx);
     }
 }
@@ -340,6 +333,34 @@ mod tests {
             window.press("shift-tab", cx);
             assert!(trap_root.is_focused(window));
             assert!(!outside.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn sibling_outside_trap_does_not_get_yanked_into_trap_on_tab(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, cx| TrapFixture {
+            outside: cx.focus_handle().tab_stop(true),
+            trap_root: cx.focus_handle(),
+            first: cx.focus_handle().tab_stop(true),
+            second: cx.focus_handle().tab_stop(true),
+        });
+        let view = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+
+        let (outside, first, second) = view.read_with(&visual, |v, _| {
+            (v.outside.clone(), v.first.clone(), v.second.clone())
+        });
+
+        visual.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus(&outside, cx);
+            window.render_frame(cx);
+
+            window.press("tab", cx);
+            assert!(
+                !first.is_focused(window) && !second.is_focused(window),
+                "tabbing from a sibling outside the trap must not be hijacked into the trap"
+            );
         });
     }
 }

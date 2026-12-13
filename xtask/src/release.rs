@@ -208,7 +208,7 @@ fn sign_release(
 }
 
 /// Builds the release app for `repo` (`owner/name`) and writes `dist/` at the workspace root.
-pub fn dist(workspace: &Path, repo: &str) -> Result<PathBuf, String> {
+pub fn dist(workspace: &Path, repo: &str, allow_unsigned: bool) -> Result<PathBuf, String> {
     let target = host_target()?;
     if repo.split('/').filter(|part| !part.is_empty()).count() != 2 {
         return Err(format!("--repo wants owner/name, got {repo:?}"));
@@ -224,8 +224,19 @@ pub fn dist(workspace: &Path, repo: &str) -> Result<PathBuf, String> {
     };
     let build_pubkey = match (&signing, configured_pubkey.as_deref()) {
         (Some((pk, _)), _) => Some(pk.to_base64()),
-        (None, Some(raw)) => Some(parse_public_key(raw)?.to_base64()),
-        (None, None) => None,
+        (None, Some(_)) => {
+            return Err(format!(
+                "{UPDATE_PUBKEY_ENV} is set without {SIGNING_KEY_ENV}: refusing to build a \
+                 pubkey-enforcing binary with an unsigned manifest"
+            ));
+        }
+        (None, None) if allow_unsigned => None,
+        (None, None) => {
+            return Err(format!(
+                "{SIGNING_KEY_ENV} is required for release builds (pass --allow-unsigned for \
+                 local unsigned testing)"
+            ));
+        }
     };
     let entries = changelog::parse(&changelog::read(workspace)?)?;
     let newest = match entries.first() {

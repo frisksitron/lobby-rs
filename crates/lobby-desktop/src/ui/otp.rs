@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton, ParentElement,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement,
     Refineable as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Subscription, Task, Window, div, hsla, prelude::FluentBuilder as _,
 };
@@ -24,6 +24,7 @@ const DEFAULT_CELL_SIZE: f32 = 40.;
 const DEFAULT_CELL_GAP: f32 = 6.;
 const CARET_HEIGHT: f32 = 18.;
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
+const BLINK_IDLE_PAUSE: Duration = Duration::from_secs(10);
 
 /// Events emitted by [`OtpState`] in response to interactive input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,16 +68,6 @@ fn normalize_digit(ch: char) -> Option<char> {
     char::from_digit(offset, 10)
 }
 
-fn secondary_modifier(mods: Modifiers, cx: &App) -> bool {
-    if cfg!(target_os = "macos") {
-        let _ = cx;
-        mods.platform
-    } else {
-        let _ = cx;
-        mods.control
-    }
-}
-
 /// Entity owning an OTP field's characters, active cell cursor, focus handle, and caret blink.
 pub struct OtpState {
     len: usize,
@@ -85,6 +76,8 @@ pub struct OtpState {
     value: SharedString,
     cursor: usize,
     focus_handle: FocusHandle,
+    focused: bool,
+    window_active: bool,
     blink_visible: bool,
     blink_task: Option<Task<()>>,
     _focus_subs: Vec<Subscription>,
@@ -103,16 +96,29 @@ impl OtpState {
         let len = len.max(1);
         let focus_handle = cx.focus_handle().tab_stop(true);
         let on_in = cx.on_focus_in(&focus_handle, window, |this, _, cx| {
+            this.focused = true;
             this.reset_blink(cx);
             cx.emit(OtpEvent::Focus);
             cx.notify();
         });
         let on_out = cx.on_focus_out(&focus_handle, window, |this, _, _, cx| {
+            this.focused = false;
             this.blink_task = None;
             this.blink_visible = false;
             cx.emit(OtpEvent::Blur);
             cx.notify();
         });
+        let on_win = cx.observe_window_activation(window, |this, window, cx| {
+            this.window_active = window.is_window_active();
+            if this.window_active && this.focused {
+                this.reset_blink(cx);
+            } else {
+                this.blink_task = None;
+                this.blink_visible = this.focused;
+            }
+            cx.notify();
+        });
+        let window_active = window.is_window_active();
         Self {
             len,
             filter: OtpFilter::Digits,
@@ -120,9 +126,11 @@ impl OtpState {
             value: SharedString::default(),
             cursor: 0,
             focus_handle,
+            focused: false,
+            window_active,
             blink_visible: true,
             blink_task: None,
-            _focus_subs: vec![on_in, on_out],
+            _focus_subs: vec![on_in, on_out, on_win],
         }
     }
 
@@ -176,7 +184,9 @@ impl OtpState {
         self.chars = filtered;
         self.sync_value();
         self.cursor = self.chars.len().min(self.len.saturating_sub(1));
-        self.reset_blink(cx);
+        if self.focused {
+            self.reset_blink(cx);
+        }
         cx.notify();
     }
 
@@ -302,19 +312,33 @@ impl OtpState {
 
     fn reset_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_visible = true;
-        if cx.reduce_motion() {
+        if !self.focused || !self.window_active || cx.reduce_motion() {
             self.blink_task = None;
             return;
         }
+        let started = cx.background_executor().now();
         self.blink_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(BLINK_INTERVAL).await;
+                let now = cx.background_executor().now();
+                let idle = now.saturating_duration_since(started) >= BLINK_IDLE_PAUSE;
                 let keep_going = this
                     .update(cx, |state, cx| {
+                        if !state.focused || !state.window_active {
+                            state.blink_task = None;
+                            return false;
+                        }
+                        if idle {
+                            state.blink_visible = true;
+                            state.blink_task = None;
+                            cx.notify();
+                            return false;
+                        }
                         state.blink_visible = !state.blink_visible;
                         cx.notify();
+                        true
                     })
-                    .is_ok();
+                    .unwrap_or(false);
                 if !keep_going {
                     break;
                 }
@@ -482,7 +506,7 @@ impl RenderOnce for OtpInput {
                 d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                     let ks = &ev.keystroke;
                     let mods = ks.modifiers;
-                    if ks.key == "v" && secondary_modifier(mods, cx) {
+                    if ks.key == "v" && mods.secondary(cx) {
                         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                             let completed =
                                 state_keys.update(cx, |st, cx| st.paste(&text, window, cx));

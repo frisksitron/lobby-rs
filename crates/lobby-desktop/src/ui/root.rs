@@ -334,7 +334,11 @@ impl Root {
             self.leaving_dialogs.push(ghost);
         }
         let callbacks = active.take_close_callback().into_iter().collect();
-        let restore_focus = self.dialogs.is_empty().then(|| self.prior_focus.take());
+        let restore_focus = if let Some(top) = self.dialogs.last() {
+            Some(Some(top.focus_handle.clone()))
+        } else {
+            Some(self.prior_focus.take())
+        };
         cx.notify();
         ClosedDialogs {
             callbacks,

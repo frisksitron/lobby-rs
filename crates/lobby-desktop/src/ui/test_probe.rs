@@ -74,8 +74,10 @@ impl ElementSnapshot {
     }
 }
 
+/// Pairs the `WindowTextSystem` pointer with `WindowId`: two `TestAppContext`s on one thread
+/// both start at `WindowId(0)`, while two windows in one `App` can share a text system.
 #[cfg(any(feature = "automation", test))]
-type WindowKey = usize;
+type WindowKey = (usize, gpui::WindowId);
 
 #[cfg(any(feature = "automation", test))]
 struct SnapshotData {
@@ -126,7 +128,10 @@ thread_local! {
 
 #[cfg(any(feature = "automation", test))]
 fn window_key(window: &Window) -> WindowKey {
-    Rc::as_ptr(window.text_system()) as usize
+    (
+        Rc::as_ptr(window.text_system()) as usize,
+        window.window_handle().window_id(),
+    )
 }
 
 /// Kept for callers marking frame boundaries; element state now tracks mounted lifetimes directly.

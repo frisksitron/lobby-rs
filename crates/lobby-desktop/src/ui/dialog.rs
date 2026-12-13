@@ -540,6 +540,8 @@ pub(crate) fn render_active_dialog(
     let id = active.id;
 
     let cancel_for_backdrop = built.on_cancel.clone();
+    let cancel_for_close = built.on_cancel.clone();
+    let cancel_for_action = built.on_cancel.clone();
     let overlay_closable = built.overlay_closable;
 
     let ok_for_key = built.on_ok.clone();
@@ -569,9 +571,14 @@ pub(crate) fn render_active_dialog(
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_click(move |_, window, cx| {
+            .on_click(move |ev, window, cx| {
                 cx.stop_propagation();
-                window.close_dialog_by_id(id, cx);
+                if cancel_for_close
+                    .as_ref()
+                    .is_none_or(|cb| cb(ev, window, cx))
+                {
+                    window.close_dialog_by_id(id, cx);
+                }
             })
             .child(
                 svg()
@@ -687,7 +694,12 @@ pub(crate) fn render_active_dialog(
             cx.stop_propagation();
         })
         .on_action(move |_: &crate::ui::input::Cancel, window, cx| {
-            window.close_dialog_by_id(id, cx);
+            if cancel_for_action
+                .as_ref()
+                .is_none_or(|cb| cb(&ClickEvent::default(), window, cx))
+            {
+                window.close_dialog_by_id(id, cx);
+            }
         })
         .when(keyboard, |d| {
             d.on_key_down(move |ev: &KeyDownEvent, window, cx| {

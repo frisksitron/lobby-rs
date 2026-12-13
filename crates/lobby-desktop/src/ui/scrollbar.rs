@@ -209,6 +209,7 @@ struct InteractionState {
     drag: Option<DragSession>,
     last_offset: Option<Point<Pixels>>,
     last_activity: Option<Instant>,
+    hide_scheduled_for: Option<Instant>,
 }
 
 /// Overlay scrollbar painted over a scrollable container via `gpui::canvas`.
@@ -364,17 +365,34 @@ impl RenderOnce for Scrollbar {
                 };
 
                 let now = cx.background_executor().now();
-                let (dragging_axis, recently_scrolled) = {
+                let (dragging_axis, recently_scrolled, hide_delay) = {
                     let mut st = state.borrow_mut();
                     if st.last_offset.is_some_and(|prev| prev != offset) {
                         st.last_activity = Some(now);
                     }
                     st.last_offset = Some(offset);
-                    let recent = st
-                        .last_activity
-                        .is_some_and(|at| now.saturating_duration_since(at) < REVEAL_FOR);
-                    (st.drag.as_ref().map(|d| d.axis), recent)
+                    let elapsed = st.last_activity.map(|at| now.saturating_duration_since(at));
+                    let recent = elapsed.is_some_and(|d| d < REVEAL_FOR);
+                    let delay = if mode != ScrollbarMode::Always
+                        && recent
+                        && st.drag.is_none()
+                        && st.hide_scheduled_for != st.last_activity
+                    {
+                        st.hide_scheduled_for = st.last_activity;
+                        elapsed.map(|d| REVEAL_FOR.saturating_sub(d))
+                    } else {
+                        None
+                    };
+                    (st.drag.as_ref().map(|d| d.axis), recent, delay)
                 };
+                if let Some(delay) = hide_delay {
+                    let handle = window.window_handle();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = handle.update(cx, |_, window, _| window.refresh());
+                    })
+                    .detach();
+                }
 
                 let v_thumb = tracks.vertical.as_ref().and_then(|(track, hitbox)| {
                     let geom = thumb_geometry(

@@ -159,11 +159,22 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Some("dist") => {
-            let repo = match (args.next().as_deref(), args.next()) {
-                (Some("--repo"), Some(repo)) => repo,
-                _ => return usage("dist needs --repo <owner/name>"),
+            let mut repo = None;
+            let mut allow_unsigned = false;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--repo" => match args.next() {
+                        Some(value) => repo = Some(value),
+                        None => return usage("--repo needs <owner/name>"),
+                    },
+                    "--allow-unsigned" => allow_unsigned = true,
+                    other => return usage(&format!("unknown option {other:?}")),
+                }
+            }
+            let Some(repo) = repo else {
+                return usage("dist needs --repo <owner/name>");
             };
-            match release::dist(&workspace_root(), &repo) {
+            match release::dist(&workspace_root(), &repo, allow_unsigned) {
                 Ok(out) => {
                     println!("dist: {}", out.display());
                     ExitCode::SUCCESS

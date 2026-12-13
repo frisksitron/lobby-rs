@@ -128,6 +128,11 @@ impl InlineElement {
 pub trait MarkdownPlugin: 'static {
     fn name(&self) -> &str;
 
+    /// Extra hash mixed into the document parse cache key when `parse()` depends on plugin state.
+    fn cache_key(&self) -> u64 {
+        0
+    }
+
     fn parse(&self, node: &Node, ctx: &MarkdownParseContext<'_>) -> Option<MarkdownNode>;
 
     fn render_inline(
