@@ -9,9 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,32 +18,25 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,9 +46,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.frisksitron.lobby.mobile.AudioRouteKind
@@ -69,11 +63,10 @@ import io.github.frisksitron.lobby.mobile.model.LocalLobbyImageLoader
 import io.github.frisksitron.lobby.mobile.rememberHaptics
 import io.github.frisksitron.lobby.mobile.theme.LobbyColors
 import io.github.frisksitron.lobby.mobile.theme.LobbyRadius
+import kotlinx.coroutines.delay
 import uniffi.lobby_ffi.MobileAttachment
-import uniffi.lobby_ffi.MobileEmote
 import uniffi.lobby_ffi.MobileMessage
-import uniffi.lobby_ffi.MobileNotificationLevel
-import uniffi.lobby_ffi.MobilePresence
+import uniffi.lobby_ffi.MobileReaction
 import uniffi.lobby_ffi.MobileSessionSnapshot
 
 internal val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "🔥", "🎉", "👀")
@@ -94,7 +87,6 @@ internal fun SheetDragHandle() {
 internal fun MessageActionsSheet(
     message: MobileMessage,
     isMe: Boolean,
-    emotes: List<MobileEmote>,
     onDismiss: () -> Unit,
     onReact: (emoji: String, alreadyReacted: Boolean) -> Unit,
     onOpenEmoteReactionPicker: () -> Unit,
@@ -155,28 +147,27 @@ internal fun MessageActionsSheet(
                         }
                     }
                 }
-                if (emotes.isNotEmpty()) {
-                    Surface(
-                        color = LobbyColors.Elevated,
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, LobbyColors.Border),
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                haptics(HapticKind.TICK)
-                                onDismiss()
-                                onOpenEmoteReactionPicker()
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = LobbyIcons.Smile,
-                                contentDescription = "More emotes",
-                                tint = LobbyColors.Accent,
-                                modifier = Modifier.size(21.dp),
-                            )
-                        }
+                // Always show the unified emoji & 7TV picker button even when a Lobby has 0 7TV emotes.
+                Surface(
+                    color = LobbyColors.Elevated,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, LobbyColors.Border),
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics(HapticKind.TICK)
+                            onDismiss()
+                            onOpenEmoteReactionPicker()
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = LobbyIcons.Smile,
+                            contentDescription = "More emoji and emotes",
+                            tint = LobbyColors.Accent,
+                            modifier = Modifier.size(21.dp),
+                        )
                     }
                 }
             }
@@ -196,7 +187,7 @@ internal fun MessageActionsSheet(
                 if (message.content.isNotBlank()) {
                     SheetActionRow(
                         icon = LobbyIcons.Copy,
-                        label = "Copy text",
+                        label = "Copy Message",
                         onClick = {
                             haptics(HapticKind.CONFIRM)
                             onDismiss()
@@ -207,7 +198,7 @@ internal fun MessageActionsSheet(
                 if (isMe) {
                     SheetActionRow(
                         icon = LobbyIcons.Pencil,
-                        label = "Edit message",
+                        label = "Edit",
                         onClick = {
                             haptics(HapticKind.TICK)
                             onDismiss()
@@ -216,7 +207,7 @@ internal fun MessageActionsSheet(
                     )
                     SheetActionRow(
                         icon = LobbyIcons.Trash,
-                        label = "Delete message",
+                        label = "Delete",
                         danger = true,
                         onClick = {
                             haptics(HapticKind.TICK)
@@ -270,399 +261,12 @@ private fun SheetActionRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MembersAndSettingsSheet(
-    snapshot: MobileSessionSnapshot,
-    notificationLevel: MobileNotificationLevel,
-    onDismiss: () -> Unit,
-    onSetNotificationLevel: (MobileNotificationLevel) -> Unit,
-    onSetDnd: (Boolean) -> Unit,
-    onRename: (String) -> Unit,
-    onSignOut: () -> Unit,
-    onLeaveLobby: () -> Unit,
-) {
-    val haptics = rememberHaptics()
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var showLeaveDialog by remember { mutableStateOf(false) }
-
-    val onlineMembers = remember(snapshot.members) {
-        snapshot.members.filter { it.presence != MobilePresence.OFFLINE }
-    }
-    val offlineMembers = remember(snapshot.members) {
-        snapshot.members.filter { it.presence == MobilePresence.OFFLINE }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = LobbyColors.Sheet,
-        dragHandle = { SheetDragHandle() },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = snapshot.lobbyName ?: "Lobby",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = LobbyColors.Foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (snapshot.meUsername != null) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(LobbyRadius.Control))
-                            .clickable {
-                                haptics(HapticKind.TICK)
-                                showRenameDialog = true
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = LobbyIcons.Pencil,
-                            contentDescription = "Rename",
-                            tint = LobbyColors.MutedForeground,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = snapshot.meUsername!!,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LobbyColors.ChromeSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            // Do Not Disturb (flat row, no card box or filler prose)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = LobbyIcons.BellOff,
-                        contentDescription = null,
-                        tint = if (snapshot.meDnd) LobbyColors.Danger else LobbyColors.MutedForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Do Not Disturb",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LobbyColors.Foreground,
-                    )
-                }
-                Switch(
-                    checked = snapshot.meDnd,
-                    onCheckedChange = {
-                        haptics(HapticKind.TOGGLE)
-                        onSetDnd(it)
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = LobbyColors.Foreground,
-                        checkedTrackColor = LobbyColors.Danger,
-                        uncheckedThumbColor = LobbyColors.Foreground,
-                        uncheckedTrackColor = LobbyColors.ElevatedActive,
-                        uncheckedBorderColor = Color.Transparent,
-                    ),
-                )
-            }
-
-            // Notifications (flat label + single borderless segmented well)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = if (notificationLevel == MobileNotificationLevel.MUTED) {
-                            LobbyIcons.BellOff
-                        } else {
-                            LobbyIcons.Bell
-                        },
-                        contentDescription = null,
-                        tint = if (notificationLevel == MobileNotificationLevel.MUTED) {
-                            LobbyColors.MutedForeground
-                        } else {
-                            LobbyColors.Accent
-                        },
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Notifications",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LobbyColors.Foreground,
-                    )
-                }
-                val trackShape = RoundedCornerShape(LobbyRadius.Control)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(trackShape)
-                        .background(LobbyColors.Background)
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    val options = listOf(
-                        MobileNotificationLevel.MENTIONS to "Mentions",
-                        MobileNotificationLevel.ALL to "All",
-                        MobileNotificationLevel.MUTED to "Muted",
-                    )
-                    val segShape = RoundedCornerShape(LobbyRadius.nested(LobbyRadius.Control, 3.dp))
-                    options.forEach { (level, label) ->
-                        val selected = notificationLevel == level
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .clip(segShape)
-                                .background(if (selected) LobbyColors.ElevatedActive else Color.Transparent)
-                                .clickable {
-                                    if (!selected) {
-                                        haptics(HapticKind.TICK)
-                                        onSetNotificationLevel(level)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) LobbyColors.Foreground else LobbyColors.MutedForeground,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (onlineMembers.isNotEmpty() || offlineMembers.isNotEmpty()) {
-                HorizontalDivider(color = LobbyColors.Border)
-
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (onlineMembers.isNotEmpty()) {
-                        item(key = "__hdr_online__") {
-                            SectionEyebrow("ONLINE — ${onlineMembers.size}")
-                        }
-                        items(onlineMembers, key = { it.id }) { member ->
-                            MemberBannerRow(
-                                origin = snapshot.origin,
-                                member = member,
-                                isMe = false,
-                                inVoiceGroup = false,
-                            )
-                        }
-                    }
-                    if (offlineMembers.isNotEmpty()) {
-                        item(key = "__hdr_offline__") {
-                            if (onlineMembers.isNotEmpty()) {
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            SectionEyebrow("OFFLINE — ${offlineMembers.size}")
-                        }
-                        items(offlineMembers, key = { it.id }) { member ->
-                            MemberBannerRow(
-                                origin = snapshot.origin,
-                                member = member,
-                                isMe = false,
-                                inVoiceGroup = false,
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = LobbyColors.Border)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val actionShape = RoundedCornerShape(LobbyRadius.Control)
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                        .clip(actionShape)
-                        .clickable {
-                            haptics(HapticKind.TICK)
-                            onDismiss()
-                            onSignOut()
-                        },
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = LobbyIcons.LogOut,
-                        contentDescription = null,
-                        tint = LobbyColors.ChromeSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = "Sign Out",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = LobbyColors.ChromeSecondary,
-                    )
-                }
-                if (!snapshot.meIsOwner) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                            .clip(actionShape)
-                            .clickable {
-                                haptics(HapticKind.TICK)
-                                showLeaveDialog = true
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Leave Lobby",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = LobbyColors.DangerText,
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (showRenameDialog) {
-        var newName by remember { mutableStateOf(snapshot.meUsername.orEmpty()) }
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            containerColor = LobbyColors.Popover,
-            titleContentColor = LobbyColors.Foreground,
-            textContentColor = LobbyColors.ChromeSecondary,
-            shape = RoundedCornerShape(LobbyRadius.Surface),
-            title = { Text("Change display name", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                LobbyTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    placeholder = "Your name",
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (newName.isNotBlank()) {
-                                showRenameDialog = false
-                                onRename(newName)
-                            }
-                        },
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = newName.isNotBlank() && newName.trim() != snapshot.meUsername,
-                    onClick = {
-                        showRenameDialog = false
-                        haptics(HapticKind.CONFIRM)
-                        onRename(newName)
-                    },
-                ) {
-                    Text("Save", color = LobbyColors.Accent)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
-                    Text("Cancel", color = LobbyColors.ChromeSecondary)
-                }
-            },
-        )
-    }
-
-    if (showLeaveDialog) {
-        AlertDialog(
-            onDismissRequest = { showLeaveDialog = false },
-            containerColor = LobbyColors.Popover,
-            titleContentColor = LobbyColors.Foreground,
-            textContentColor = LobbyColors.ChromeSecondary,
-            shape = RoundedCornerShape(LobbyRadius.Surface),
-            title = { Text("Leave ${snapshot.lobbyName ?: "Lobby"}?", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Text(
-                    "You will need another Member to Vouch for you if you want to rejoin later.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showLeaveDialog = false
-                        onDismiss()
-                        haptics(HapticKind.CONFIRM)
-                        onLeaveLobby()
-                    },
-                ) {
-                    Text("Leave", color = LobbyColors.Danger)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLeaveDialog = false }) {
-                    Text("Cancel", color = LobbyColors.ChromeSecondary)
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun SectionEyebrow(label: String) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        color = LobbyColors.MutedForeground,
-        letterSpacing = 0.7.sp,
-        modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun EmotePickerSheet(
-    title: String,
-    emotes: List<MobileEmote>,
-    onPick: (MobileEmote) -> Unit,
+internal fun ReactionReactorsSheet(
+    reaction: MobileReaction,
+    onToggle: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val haptics = rememberHaptics()
-    var filter by remember { mutableStateOf("") }
-    val filtered = remember(emotes, filter) {
-        val q = filter.trim().lowercase()
-        if (q.isEmpty()) emotes else emotes.filter { it.name.lowercase().contains(q) }
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = LobbyColors.Sheet,
@@ -674,86 +278,114 @@ internal fun EmotePickerSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = LobbyColors.Foreground,
-            )
-            if (emotes.isNotEmpty()) {
-                LobbyTextField(
-                    value = filter,
-                    onValueChange = { filter = it },
-                    placeholder = "Search emotes…",
-                    leading = {
-                        Icon(
-                            imageVector = LobbyIcons.Search,
-                            contentDescription = null,
-                            tint = LobbyColors.MutedForeground,
-                            modifier = Modifier.padding(end = 8.dp).size(18.dp),
-                        )
-                    },
-                )
-            }
-            if (filtered.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val sevenTvId = reaction.sevenTvId
+                    if (sevenTvId != null) {
+                        EmoteImage(
+                            sevenTvId = sevenTvId,
+                            name = reaction.emoteName ?: "emote",
+                            width = reaction.emoteWidth?.toInt() ?: 64,
+                            height = reaction.emoteHeight?.toInt() ?: 64,
+                            targetHeight = 26.dp,
+                        )
+                    } else {
+                        Text(text = reaction.emoji, fontSize = 22.sp)
+                    }
                     Text(
-                        text = if (emotes.isEmpty()) "No 7TV emotes in this Lobby yet" else "No matching emotes",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = reaction.emoteName?.let { ":$it:" } ?: reaction.emoji,
+                        style = MaterialTheme.typography.titleMedium,
                         color = LobbyColors.Foreground,
                     )
-                    if (emotes.isEmpty()) {
-                        Text(
-                            text = "Add emotes from the desktop app to use them here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LobbyColors.MutedForeground,
-                        )
-                    }
                 }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 72.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                TextButton(
+                    onClick = {
+                        haptics(HapticKind.TICK)
+                        onToggle()
+                        onDismiss()
+                    },
                 ) {
-                    items(filtered, key = { it.sevenTvId }) { emote ->
-                        val shape = RoundedCornerShape(LobbyRadius.Control)
-                        Column(
-                            modifier = Modifier
-                                .clip(shape)
-                                .background(LobbyColors.Muted)
-                                .border(1.dp, LobbyColors.Border, shape)
-                                .clickable {
-                                    haptics(HapticKind.TICK)
-                                    onPick(emote)
-                                    onDismiss()
-                                }
-                                .padding(horizontal = 6.dp, vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            EmoteImage(emote = emote, height = 34.dp)
-                            Text(
-                                text = emote.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LobbyColors.MutedForeground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+                    Text(
+                        text = if (reaction.reacted) "Remove mine" else "Add mine",
+                        color = LobbyColors.Accent,
+                    )
                 }
             }
+            HorizontalDivider(color = LobbyColors.Border)
+            reaction.reactors.forEach { name ->
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = LobbyColors.Foreground,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AttachmentActionSheet(
+    attachment: MobileAttachment,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val haptics = rememberHaptics()
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = LobbyColors.Sheet,
+        dragHandle = { SheetDragHandle() },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = attachment.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = LobbyColors.Foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = formatByteSize(attachment.size.toLong()),
+                style = MaterialTheme.typography.labelSmall,
+                color = LobbyColors.MutedForeground,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            SheetActionRow(
+                icon = LobbyIcons.Download,
+                label = "Save to device",
+                onClick = {
+                    haptics(HapticKind.CONFIRM)
+                    onDismiss()
+                    onSave()
+                },
+            )
+            SheetActionRow(
+                icon = LobbyIcons.Share,
+                label = "Share file",
+                onClick = {
+                    haptics(HapticKind.TICK)
+                    onDismiss()
+                    onShare()
+                },
+            )
         }
     }
 }
@@ -895,6 +527,13 @@ internal fun SearchMessagesSheet(
     val haptics = rememberHaptics()
     var query by remember { mutableStateOf(snapshot.search.query) }
 
+    LaunchedEffect(query) {
+        if (query != snapshot.search.query) {
+            if (query.isNotBlank()) delay(200L)
+            onSearch(query)
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = LobbyColors.Sheet,
@@ -915,11 +554,8 @@ internal fun SearchMessagesSheet(
             )
             LobbyTextField(
                 value = query,
-                onValueChange = {
-                    query = it
-                    onSearch(it)
-                },
-                placeholder = "Search messages…",
+                onValueChange = { query = it },
+                placeholder = "Search Messages…",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch(query) }),
                 leading = {
@@ -984,6 +620,13 @@ internal fun SearchMessagesSheet(
                 }
 
                 snapshot.search.results.isNotEmpty() -> {
+                    val count = snapshot.search.results.size
+                    val suffix = if (snapshot.search.hasMore) "+" else ""
+                    Text(
+                        text = "$count$suffix ${if (count == 1 && !snapshot.search.hasMore) "match" else "matches"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LobbyColors.MutedForeground,
+                    )
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -992,6 +635,10 @@ internal fun SearchMessagesSheet(
                     ) {
                         items(snapshot.search.results, key = { it.id }) { msg ->
                             val shape = RoundedCornerShape(LobbyRadius.Control)
+                            val body = msg.content.ifBlank { "${msg.attachmentCount} attachment(s)" }
+                            val highlighted = remember(body, query) {
+                                buildHighlightedSnippet(body, query)
+                            }
                             Surface(
                                 color = LobbyColors.Muted,
                                 shape = shape,
@@ -1027,7 +674,7 @@ internal fun SearchMessagesSheet(
                                         )
                                     }
                                     Text(
-                                        text = msg.content.ifBlank { "${msg.attachmentCount} attachment(s)" },
+                                        text = highlighted,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = LobbyColors.ChromeSecondary,
                                         maxLines = 2,
@@ -1056,6 +703,55 @@ internal fun SearchMessagesSheet(
             }
         }
     }
+}
+
+private fun buildHighlightedSnippet(text: String, rawQuery: String) = buildAnnotatedString {
+    val terms = rawQuery.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (terms.isEmpty()) {
+        append(text)
+        return@buildAnnotatedString
+    }
+    val lower = text.lowercase()
+    val ranges = mutableListOf<IntRange>()
+    for (term in terms) {
+        val t = term.lowercase()
+        var start = 0
+        while (start < lower.length) {
+            val found = lower.indexOf(t, start)
+            if (found < 0) break
+            ranges.add(found until (found + t.length))
+            start = found + t.length
+        }
+    }
+    if (ranges.isEmpty()) {
+        append(text)
+        return@buildAnnotatedString
+    }
+    ranges.sortBy { it.first }
+    val merged = mutableListOf<IntRange>()
+    for (r in ranges) {
+        val last = merged.lastOrNull()
+        if (last != null && r.first <= last.last + 1) {
+            merged[merged.lastIndex] = last.first..maxOf(last.last, r.last)
+        } else {
+            merged.add(r)
+        }
+    }
+    var idx = 0
+    for (r in merged) {
+        if (r.first > idx) append(text.substring(idx, r.first))
+        withStyle(
+            SpanStyle(
+                color = LobbyColors.Foreground,
+                background = LobbyColors.Primary.copy(alpha = 0.55f),
+                fontWeight = FontWeight.SemiBold,
+            ),
+        ) {
+            append(text.substring(r.first, r.last + 1))
+        }
+        idx = r.last + 1
+    }
+    if (idx < text.length) append(text.substring(idx))
 }
 
 @Composable

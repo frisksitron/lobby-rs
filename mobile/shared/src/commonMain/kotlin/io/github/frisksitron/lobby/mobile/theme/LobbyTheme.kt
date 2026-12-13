@@ -16,18 +16,20 @@ import androidx.compose.ui.unit.sp
 import io.github.frisksitron.lobby.mobile.lobbyFontFamily
 
 /**
- * Lobby's visual tokens, matching `crates/lobby-desktop/themes/look.json`,
- * `ui/surface.rs`, and `components/tokens.rs`.
+ * Lobby's visual tokens, matching `crates/lobby-desktop/src/ui/theme/mod.rs`,
+ * `ui/surface.rs`, and `components/banner/mod.rs`.
  */
 object LobbyColors {
     val Background = Color(0xFF0B0E17)
     val Sheet = Color(0xFF1A1C2C)
     val Popover = Color(0xFF1A1D2A)
     val Muted = Color(0xFF1D202D)
+    val InputBg = Color(0xFF151823)
     val Elevated = Color(0xFF272A39)
     val ElevatedHover = Color(0xFF323646)
     val ElevatedActive = Color(0xFF3C4052)
     val EditorBg = Color(0xFF05070E)
+    val BannerDefault = Color(0xFF2D3047)
 
     val OwnMessage = Color(0xFF58359D)
     val OtherMessage = Color(0xFF272A39)
@@ -70,26 +72,14 @@ object LobbyColors {
     val Danger = Color(0xFFFF7485)
     val DangerSurface = Color(0xFF4D1B21)
     val DangerText = Color(0xFFFF99A3)
-
-    // Desktop's 8 calibrated Lobby mark fills (`components/tokens.rs` `MARK_COLORS`), lifted
-    // slightly for dark surfaces while preserving >= 4.5:1 contrast with white initials.
-    val MarkPalette = listOf(
-        Color(0xFFC9342B),
-        Color(0xFFC25210),
-        Color(0xFF9E6408),
-        Color(0xFF1F8248),
-        Color(0xFF10857D),
-        Color(0xFF1776B5),
-        Color(0xFF4D4DD1),
-        Color(0xFFC92878),
-    )
 }
 
 object LobbyRadius {
-    val Control = 10.dp
+    val Control = 8.dp
     val Chat = 12.dp
     val Joined = 4.dp
     val Page = 12.dp
+    val Overlay = 12.dp
     val Surface = 18.dp
     val Pill = 999.dp
 

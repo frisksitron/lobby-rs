@@ -13,6 +13,7 @@ import com.composables.icons.lucide.CircleAlert
 import com.composables.icons.lucide.CircleCheck
 import com.composables.icons.lucide.ClipboardPaste
 import com.composables.icons.lucide.Copy
+import com.composables.icons.lucide.Crown
 import com.composables.icons.lucide.Download
 import com.composables.icons.lucide.EllipsisVertical
 import com.composables.icons.lucide.File
@@ -38,11 +39,14 @@ import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Send
 import com.composables.icons.lucide.Settings
 import com.composables.icons.lucide.Share2
+import com.composables.icons.lucide.SlidersHorizontal
 import com.composables.icons.lucide.Smile
 import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.UserMinus
 import com.composables.icons.lucide.Users
 import com.composables.icons.lucide.Volume1
 import com.composables.icons.lucide.Volume2
+import com.composables.icons.lucide.VolumeX
 import com.composables.icons.lucide.X
 
 /** Official Lucide Compose icons matching Lobby desktop's `gpui-kit-assets` icon set. */
@@ -57,6 +61,10 @@ object LobbyIcons {
     val HeadphoneOff: ImageVector get() = Lucide.HeadphoneOff
     val Volume2: ImageVector get() = Lucide.Volume2
     val VolumeLow: ImageVector get() = Lucide.Volume1
+    val VolumeOff: ImageVector get() = Lucide.VolumeX
+    val Crown: ImageVector get() = Lucide.Crown
+    val UserMinus: ImageVector get() = Lucide.UserMinus
+    val Sliders: ImageVector get() = Lucide.SlidersHorizontal
     val Bluetooth: ImageVector get() = Lucide.Bluetooth
     val Phone: ImageVector get() = Lucide.Phone
     val PhoneOff: ImageVector get() = Lucide.PhoneOff

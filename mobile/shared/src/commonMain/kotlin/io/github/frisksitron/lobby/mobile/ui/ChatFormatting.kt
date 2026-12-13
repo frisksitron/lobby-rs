@@ -8,10 +8,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,12 +40,14 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -69,6 +74,7 @@ internal sealed interface FeedItem {
     val key: String
 
     data class DayDivider(override val key: String, val label: String) : FeedItem
+    data class NewDivider(override val key: String = "new_divider") : FeedItem
     data class MessageItem(
         override val key: String,
         val msg: MobileMessage,
@@ -79,9 +85,23 @@ internal sealed interface FeedItem {
     ) : FeedItem
 }
 
-internal fun buildFeedItems(messages: List<MobileMessage>, meId: String?): ImmutableList<FeedItem> {
+internal fun buildFeedItems(
+    messages: List<MobileMessage>,
+    meId: String?,
+    seenBeforeId: String? = null,
+): ImmutableList<FeedItem> {
     if (messages.isEmpty()) return persistentListOf()
-    val out = ArrayList<FeedItem>(messages.size + 4)
+    val seenNum = seenBeforeId?.toLongOrNull()
+    val firstNewIndex = if (seenNum != null) {
+        messages.indexOfFirst { m ->
+            val idNum = m.id.toLongOrNull()
+            idNum != null && idNum > seenNum && m.authorId != meId
+        }
+    } else {
+        -1
+    }
+
+    val out = ArrayList<FeedItem>(messages.size + 5)
     var lastDay: String? = null
     var groupAuthor: String? = null
     var groupStartMs = 0L
@@ -95,8 +115,13 @@ internal fun buildFeedItems(messages: List<MobileMessage>, meId: String?): Immut
             out.add(FeedItem.DayDivider("day_${day}_$i", day))
             lastDay = day
         }
+        val newBreak = i == firstNewIndex
+        if (newBreak) {
+            out.add(FeedItem.NewDivider())
+        }
+        val dividerBreak = dayChanged || newBreak
 
-        val sameGroup = !dayChanged &&
+        val sameGroup = !dividerBreak &&
             groupAuthor == m.authorId &&
             (m.createdAtMs - prevMs) in 0..GROUP_WITHIN_MS &&
             (m.createdAtMs - groupStartMs) in 0..GROUP_SPAN_MS
@@ -110,6 +135,7 @@ internal fun buildFeedItems(messages: List<MobileMessage>, meId: String?): Immut
 
         val next = messages.getOrNull(i + 1)
         val nextContinues = next != null &&
+            (i + 1) != firstNewIndex &&
             (next.dayLabel == null || next.dayLabel == lastDay) &&
             next.authorId == m.authorId &&
             (next.createdAtMs - m.createdAtMs) in 0..GROUP_WITHIN_MS &&
@@ -122,7 +148,7 @@ internal fun buildFeedItems(messages: List<MobileMessage>, meId: String?): Immut
                 isMe = m.authorId == meId,
                 firstInGroup = firstInGroup,
                 lastInGroup = !nextContinues,
-                afterDivider = dayChanged,
+                afterDivider = dividerBreak,
             ),
         )
     }
@@ -131,14 +157,19 @@ internal fun buildFeedItems(messages: List<MobileMessage>, meId: String?): Immut
 
 internal sealed interface BodyBlock {
     data class TextBlock(val text: String) : BodyBlock
+    data class HeadingBlock(val level: Int, val text: String) : BodyBlock
+    data class ListBlock(val items: List<Pair<String, String>>) : BodyBlock
     data class QuoteBlock(val text: String) : BodyBlock
     data class CodeBlock(val lang: String?, val code: String) : BodyBlock
 }
 
 private val FENCE_REGEX = Regex("```([a-zA-Z0-9_+-]*)\\r?\\n([\\s\\S]*?)```")
+private val HEADING_REGEX = Regex("^(#{1,3})\\s+(.+)$")
+private val BULLET_REGEX = Regex("^[-*]\\s+(.+)$")
+private val ORDERED_REGEX = Regex("^(\\d+\\.)\\s+(.+)$")
 internal val EMOTE_TOKEN_REGEX = Regex(":([A-Za-z0-9_+-]+):")
 private val INLINE_TOKEN_REGEX = Regex(
-    "(https?://[^\\s<>()]+|`[^`\\n]+`|\\*\\*[^*\\n]+\\*\\*|~~[^~\\n]+~~|(?<!\\*)\\*[^*\\n]+\\*(?!\\*)|:([A-Za-z0-9_+-]+):|@[A-Za-z0-9_-]+)",
+    "(\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)|https?://[^\\s<>()]+|`[^`\\n]+`|\\*\\*[^*\\n]+\\*\\*|__[^_\\n]+__|~~[^~\\n]+~~|(?<!\\*)\\*[^*\\n]+\\*(?!\\*)|(?<![A-Za-z0-9_])_[^_\\n]+_(?![A-Za-z0-9_])|:([A-Za-z0-9_+-]+):|@[A-Za-z0-9_-]+)",
 )
 
 internal fun emoteBoxWidth(width: Int, height: Int, targetH: Float): Float {
@@ -197,30 +228,70 @@ private fun appendTextAndQuotes(segment: String, out: MutableList<BodyBlock>) {
     val trimmed = segment.trim('\n', '\r')
     if (trimmed.isEmpty()) return
     val lines = trimmed.lines()
-    val buf = StringBuilder()
-    var inQuote = false
+    val textBuf = StringBuilder()
+    val quoteBuf = StringBuilder()
+    val listBuf = mutableListOf<Pair<String, String>>()
 
-    fun flush() {
-        if (buf.isEmpty()) return
-        val text = buf.toString()
-        buf.clear()
-        if (inQuote) out.add(BodyBlock.QuoteBlock(text)) else out.add(BodyBlock.TextBlock(text))
+    fun flushText() {
+        if (textBuf.isNotEmpty()) {
+            out.add(BodyBlock.TextBlock(textBuf.toString()))
+            textBuf.clear()
+        }
+    }
+
+    fun flushQuote() {
+        if (quoteBuf.isNotEmpty()) {
+            out.add(BodyBlock.QuoteBlock(quoteBuf.toString()))
+            quoteBuf.clear()
+        }
+    }
+
+    fun flushList() {
+        if (listBuf.isNotEmpty()) {
+            out.add(BodyBlock.ListBlock(listBuf.toList()))
+            listBuf.clear()
+        }
     }
 
     for (line in lines) {
         val quoteMatch = line.startsWith("> ") || line == ">"
-        if (quoteMatch != inQuote && buf.isNotEmpty()) {
-            flush()
-        }
-        inQuote = quoteMatch
-        if (buf.isNotEmpty()) buf.append('\n')
         if (quoteMatch) {
-            buf.append(line.removePrefix("> ").removePrefix(">"))
-        } else {
-            buf.append(line)
+            flushText()
+            flushList()
+            if (quoteBuf.isNotEmpty()) quoteBuf.append('\n')
+            quoteBuf.append(line.removePrefix("> ").removePrefix(">"))
+            continue
         }
+        val heading = HEADING_REGEX.matchEntire(line)
+        if (heading != null) {
+            flushText()
+            flushQuote()
+            flushList()
+            out.add(BodyBlock.HeadingBlock(heading.groupValues[1].length, heading.groupValues[2]))
+            continue
+        }
+        val bullet = BULLET_REGEX.matchEntire(line)
+        if (bullet != null) {
+            flushText()
+            flushQuote()
+            listBuf.add("•" to bullet.groupValues[1])
+            continue
+        }
+        val ordered = ORDERED_REGEX.matchEntire(line)
+        if (ordered != null) {
+            flushText()
+            flushQuote()
+            listBuf.add(ordered.groupValues[1] to ordered.groupValues[2])
+            continue
+        }
+        flushQuote()
+        flushList()
+        if (textBuf.isNotEmpty()) textBuf.append('\n')
+        textBuf.append(line)
     }
-    flush()
+    flushText()
+    flushQuote()
+    flushList()
 }
 
 @Composable
@@ -281,11 +352,10 @@ internal fun rememberMetaReserveWidth(
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val metaStyle = MaterialTheme.typography.labelSmall
-    val editedStyle = remember(metaStyle) { metaStyle.copy(fontStyle = FontStyle.Italic) }
-    return remember(edited, timeLabel, leadingGap, density, metaStyle, editedStyle) {
+    return remember(edited, timeLabel, leadingGap, density, metaStyle) {
         val timePx = textMeasurer.measure(text = timeLabel, style = metaStyle).size.width
         val editedPx = if (edited) {
-            textMeasurer.measure(text = "edited", style = editedStyle).size.width +
+            textMeasurer.measure(text = "edited", style = metaStyle).size.width +
                 with(density) { 5.dp.roundToPx() }
         } else {
             0
@@ -320,8 +390,8 @@ internal fun FormattedMessageBody(
 
     val blocks = remember(content) { splitBodyBlocks(content) }
     val linkColor = if (isMe) Color(0xFFE3D8FF) else LobbyColors.Accent
-    val inlineCodeBg = if (isMe) Color(0x2E000000) else LobbyColors.EditorBg
-    val mentionBg = if (isMe) LobbyColors.OwnMentionChipBg else LobbyColors.MentionChipBg
+    val inlineCodeBg = if (isMe) Color(0x2E000000) else LobbyColors.Elevated
+    val mentionBg = if (isMe) LobbyColors.OwnMentionChipBg else Color.Transparent
     val mentionFg = if (isMe) LobbyColors.Foreground else LobbyColors.Accent
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -330,7 +400,7 @@ internal fun FormattedMessageBody(
             when (block) {
                 is BodyBlock.CodeBlock -> {
                     Surface(
-                        color = LobbyColors.EditorBg,
+                        color = LobbyColors.Muted,
                         shape = RoundedCornerShape(LobbyRadius.Control),
                         border = BorderStroke(1.dp, LobbyColors.Border),
                         modifier = Modifier.fillMaxWidth(),
@@ -358,6 +428,65 @@ internal fun FormattedMessageBody(
                     }
                 }
 
+                is BodyBlock.HeadingBlock -> {
+                    val headingStyle = when (block.level) {
+                        1 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        2 -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        else -> MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+                    }
+                    val (annotated, inlineContent) = rememberInlineContent(
+                        text = block.text,
+                        isMe = isMe,
+                        emoteMap = emoteMap,
+                        memberNamesLower = memberNamesLower,
+                        hasImageLoader = imageLoader != null,
+                        linkColor = linkColor,
+                        inlineCodeBg = inlineCodeBg,
+                        mentionBg = mentionBg,
+                        mentionFg = mentionFg,
+                    )
+                    Text(
+                        text = annotated,
+                        inlineContent = inlineContent,
+                        style = headingStyle,
+                        color = LobbyColors.Foreground.copy(alpha = textAlpha),
+                    )
+                }
+
+                is BodyBlock.ListBlock -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        block.items.forEach { (marker, itemText) ->
+                            val (annotated, inlineContent) = rememberInlineContent(
+                                text = itemText,
+                                isMe = isMe,
+                                emoteMap = emoteMap,
+                                memberNamesLower = memberNamesLower,
+                                hasImageLoader = imageLoader != null,
+                                linkColor = linkColor,
+                                inlineCodeBg = inlineCodeBg,
+                                mentionBg = mentionBg,
+                                mentionFg = mentionFg,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    text = marker,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = LobbyColors.ChromeSecondary.copy(alpha = textAlpha),
+                                )
+                                Text(
+                                    text = annotated,
+                                    inlineContent = inlineContent,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = LobbyColors.Foreground.copy(alpha = textAlpha),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 is BodyBlock.QuoteBlock -> {
                     val (annotated, inlineContent) = rememberInlineContent(
                         text = block.text,
@@ -371,13 +500,16 @@ internal fun FormattedMessageBody(
                         mentionFg = mentionFg,
                     )
                     Row(
-                        modifier = Modifier.padding(vertical = 2.dp),
+                        modifier = Modifier
+                            .height(IntrinsicSize.Min)
+                            .padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(3.dp)
-                                .height(20.dp)
+                                .fillMaxHeight()
+                                .heightIn(min = 18.dp)
                                 .clip(CircleShape)
                                 .background(if (isMe) LobbyColors.ChromeSecondary else LobbyColors.Accent),
                         )
@@ -415,6 +547,57 @@ internal fun FormattedMessageBody(
     }
 }
 
+/** Single-line text with inline 7TV emotes (used by composer reply banner and reply quotes). */
+@Composable
+internal fun InlineEmoteSnippet(
+    text: String,
+    emoteMap: ImmutableMap<String, MobileEmote>,
+    style: TextStyle,
+    color: Color,
+    maxLines: Int = 1,
+    modifier: Modifier = Modifier,
+) {
+    val imageLoader = LocalLobbyImageLoader.current
+    val (annotated, inlineContent) = remember(text, emoteMap, imageLoader != null) {
+        val inlineMap = mutableMapOf<String, InlineTextContent>()
+        val flat = text.replace('\n', ' ')
+        val built = buildAnnotatedString {
+            var idx = 0
+            for (m in EMOTE_TOKEN_REGEX.findAll(flat)) {
+                val emote = emoteMap[m.groupValues[1].lowercase()]
+                if (emote == null || imageLoader == null) continue
+                if (m.range.first > idx) append(flat.substring(idx, m.range.first))
+                val id = "snip_${emote.sevenTvId}"
+                if (!inlineMap.containsKey(id)) {
+                    val w = emoteBoxWidth(emote, 16f)
+                    inlineMap[id] = InlineTextContent(
+                        Placeholder(
+                            width = w.sp,
+                            height = 16.sp,
+                            placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+                        ),
+                    ) {
+                        EmoteImage(emote = emote, height = 16.dp)
+                    }
+                }
+                appendInlineContent(id, m.value)
+                idx = m.range.last + 1
+            }
+            if (idx < flat.length) append(flat.substring(idx))
+        }
+        built to inlineMap
+    }
+    Text(
+        text = annotated,
+        inlineContent = inlineContent,
+        style = style,
+        color = color,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
 @Composable
 private fun rememberInlineContent(
     text: String,
@@ -449,7 +632,9 @@ private fun rememberInlineContent(
             var idx = 0
             for (m in INLINE_TOKEN_REGEX.findAll(text)) {
                 val tok = m.value
-                val emoteName = m.groupValues.getOrNull(2).orEmpty()
+                val mdLinkLabel = m.groupValues.getOrNull(2).orEmpty()
+                val mdLinkUrl = m.groupValues.getOrNull(3).orEmpty()
+                val emoteName = m.groupValues.getOrNull(4).orEmpty()
                 if (emoteName.isNotEmpty()) {
                     val emote = emoteMap[emoteName.lowercase()]
                     if (emote == null || !hasImageLoader) continue
@@ -480,43 +665,66 @@ private fun rememberInlineContent(
                     val knownMention = handle == "everyone" || handle in memberNamesLower
                     if (!knownMention) continue
                     if (m.range.first > idx) append(text.substring(idx, m.range.first))
-                    val id = "mention_${tok.lowercase()}"
-                    if (!inlineMap.containsKey(id)) {
-                        val measured = textMeasurer.measure(text = tok, style = chipTextStyle)
-                        val chipWidthSp = with(density) {
-                            (measured.size.width.toDp() + 12.dp).toSp()
-                        }
-                        inlineMap[id] = InlineTextContent(
-                            Placeholder(
-                                width = chipWidthSp,
-                                height = 22.sp,
-                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
-                            ),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(mentionBg),
-                                contentAlignment = Alignment.Center,
+                    if (isMe) {
+                        val id = "mention_${tok.lowercase()}"
+                        if (!inlineMap.containsKey(id)) {
+                            val measured = textMeasurer.measure(text = tok, style = chipTextStyle)
+                            val chipWidthSp = with(density) {
+                                (measured.size.width.toDp() + 12.dp).toSp()
+                            }
+                            inlineMap[id] = InlineTextContent(
+                                Placeholder(
+                                    width = chipWidthSp,
+                                    height = 22.sp,
+                                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                                ),
                             ) {
-                                Text(
-                                    text = tok,
-                                    style = chipTextStyle,
-                                    color = mentionFg,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(mentionBg),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tok,
+                                        style = chipTextStyle,
+                                        color = mentionFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
+                        appendInlineContent(id, tok)
+                    } else {
+                        withStyle(SpanStyle(color = mentionFg, fontWeight = FontWeight.SemiBold)) {
+                            append(tok)
+                        }
                     }
-                    appendInlineContent(id, tok)
                     idx = m.range.last + 1
                     continue
                 }
 
                 if (m.range.first > idx) append(text.substring(idx, m.range.first))
                 when {
+                    mdLinkLabel.isNotEmpty() && mdLinkUrl.isNotEmpty() -> {
+                        withLink(
+                            LinkAnnotation.Url(
+                                url = mdLinkUrl,
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(
+                                        color = linkColor,
+                                        textDecoration = TextDecoration.Underline,
+                                    ),
+                                ),
+                                linkInteractionListener = { openExternalUrl(mdLinkUrl) },
+                            ),
+                        ) {
+                            append(mdLinkLabel)
+                        }
+                    }
+
                     tok.startsWith("`") && tok.endsWith("`") && tok.length >= 2 -> {
                         withStyle(
                             SpanStyle(
@@ -530,7 +738,7 @@ private fun rememberInlineContent(
                         }
                     }
 
-                    tok.startsWith("**") && tok.endsWith("**") && tok.length > 4 -> {
+                    (tok.startsWith("**") && tok.endsWith("**") || tok.startsWith("__") && tok.endsWith("__")) && tok.length > 4 -> {
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
                             append(tok.substring(2, tok.length - 2))
                         }
@@ -542,7 +750,7 @@ private fun rememberInlineContent(
                         }
                     }
 
-                    tok.startsWith("*") && tok.endsWith("*") && tok.length > 2 -> {
+                    (tok.startsWith("*") && tok.endsWith("*") || tok.startsWith("_") && tok.endsWith("_")) && tok.length > 2 -> {
                         withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                             append(tok.substring(1, tok.length - 1))
                         }

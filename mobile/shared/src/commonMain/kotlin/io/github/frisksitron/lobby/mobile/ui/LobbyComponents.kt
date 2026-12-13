@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,12 +33,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.frisksitron.lobby.mobile.theme.LobbyColors
@@ -97,7 +102,7 @@ fun LobbyTextField(
     }
 
     Surface(
-        color = LobbyColors.Composer,
+        color = LobbyColors.InputBg,
         shape = RoundedCornerShape(LobbyRadius.Control),
         border = BorderStroke(if (focused || isError) 1.5.dp else 1.dp, borderColor),
         modifier = modifier,
@@ -192,59 +197,142 @@ fun LobbyIconButton(
     }
 }
 
-private const val BANNER_OPACITY = 0.60f
-private const val BANNER_LEFT_ALPHA = 0.76f
-private const val BANNER_RIGHT_ALPHA = 0.13f
-private const val BANNER_OFFLINE_SCALE = 0.40f
+private const val BANNER_DIMMED_OPACITY = 0.36f
 
 /**
- * Desktop's `right_fade_banner` (`crates/lobby-desktop/src/components/banner.rs`):
- * fills the entire container with `ContentScale.Crop`, inset by `1.dp` with a nested corner
- * radius so no bright pixel leaks past the rim, drawn at `0.60` opacity (dimmed to `0.24`
- * offline) under a left-to-right scrim back into `surface`.
+ * Desktop's full-bleed banner (`crates/lobby-desktop/src/components/banner/mod.rs`):
+ * 100% opaque image (0.36 dimmed, no opaque backing when dimmed) or solid `#2D3047` default
+ * backdrop (`banner_default`), inset by `1.dp` with concentric inner corners so no pixel leaks
+ * past the rim.
  */
 @Composable
-fun RightFadeBannerBackdrop(
-    bitmap: ImageBitmap,
-    surface: Color,
+fun FullBleedBannerBackdrop(
+    bitmap: ImageBitmap?,
     cornerRadius: Dp,
     dimmed: Boolean = false,
+    fallbackColor: Color = LobbyColors.BannerDefault,
     modifier: Modifier = Modifier,
 ) {
     val innerRadius = LobbyRadius.nested(cornerRadius, 1.dp)
     val innerShape = RoundedCornerShape(innerRadius)
-    val opacity = if (dimmed) BANNER_OPACITY * BANNER_OFFLINE_SCALE else BANNER_OPACITY
-    val scrim = remember(surface) {
-        Brush.horizontalGradient(
-            0.10f to surface.copy(alpha = BANNER_LEFT_ALPHA),
-            0.96f to surface.copy(alpha = BANNER_RIGHT_ALPHA),
-        )
-    }
+    val opacity = if (dimmed) BANNER_DIMMED_OPACITY else 1f
 
     Box(
         modifier = modifier
             .padding(1.dp)
             .clip(innerShape)
-            .background(surface),
+            .background(if (bitmap == null) fallbackColor.copy(alpha = opacity) else Color.Transparent),
     ) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alpha = opacity,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scrim),
-        )
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = opacity,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 
 /**
- * Desktop's `presence_badge_on` (`crates/lobby-desktop/src/components/member_avatar.rs`):
- * green dot when online, amber crescent when idle, red dot with bar for DND, grey when offline.
+ * Text over a full-bleed banner, matching desktop's `banner_shadowed` drop shadow so labels stay
+ * legible over bright custom pictures without dimming the banner image.
+ */
+@Composable
+fun BannerShadowedText(
+    text: String,
+    style: TextStyle,
+    color: Color = LobbyColors.Foreground,
+    fontWeight: FontWeight? = null,
+    shadowed: Boolean = true,
+    maxLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+    modifier: Modifier = Modifier,
+) {
+    val effectiveStyle = if (shadowed) {
+        style.copy(
+            fontWeight = fontWeight ?: style.fontWeight,
+            shadow = Shadow(
+                color = Color.Black.copy(alpha = 0.90f),
+                offset = Offset(0f, 1.5f),
+                blurRadius = 3f,
+            ),
+        )
+    } else {
+        style.copy(fontWeight = fontWeight ?: style.fontWeight)
+    }
+    Text(
+        text = text,
+        style = effectiveStyle,
+        color = color,
+        maxLines = maxLines,
+        overflow = overflow,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Desktop's `RadioSwitch` (`crates/lobby-desktop/src/ui/radio_switch.rs`):
+ * `Muted` track with 1dp border and dividers, `Primary` (`#58359D`) active segment.
+ */
+@Composable
+fun <T> LobbyRadioSwitch(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(LobbyRadius.Control)
+    Surface(
+        color = LobbyColors.Muted,
+        shape = shape,
+        border = BorderStroke(1.dp, LobbyColors.Border),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEachIndexed { idx, (value, label) ->
+                if (idx > 0) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(LobbyColors.Border),
+                    )
+                }
+                val isSelected = value == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(if (isSelected) LobbyColors.Primary else Color.Transparent)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(color = LobbyColors.Accent),
+                            onClick = { onSelect(value) },
+                        )
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) LobbyColors.Foreground else LobbyColors.ChromeSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Desktop's `presence_badge_on` (`crates/lobby-desktop/src/components/members/avatar.rs`):
+ * green dot when online, amber crescent when idle, red dot with light bar for DND, grey offline.
  */
 @Composable
 fun PresenceDot(
@@ -278,7 +366,7 @@ fun PresenceDot(
             modifier = modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(LobbyColors.Danger),
+                .background(LobbyColors.LiveRed),
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -286,14 +374,14 @@ fun PresenceDot(
                     .width(size * 0.55f)
                     .height((size * 0.20f).coerceAtLeast(1.5.dp))
                     .clip(CircleShape)
-                    .background(LobbyColors.Background),
+                    .background(LobbyColors.Foreground),
             )
         }
         MobilePresence.OFFLINE -> Box(
             modifier = modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(LobbyColors.MutedForeground.copy(alpha = 0.55f)),
+                .background(LobbyColors.MutedForeground.copy(alpha = 0.70f)),
         )
     }
 }

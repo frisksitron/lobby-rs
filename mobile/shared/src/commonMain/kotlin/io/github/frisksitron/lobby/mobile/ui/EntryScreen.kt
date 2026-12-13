@@ -81,10 +81,12 @@ import io.github.frisksitron.lobby.mobile.rememberHaptics
 import io.github.frisksitron.lobby.mobile.theme.LobbyColors
 import io.github.frisksitron.lobby.mobile.theme.LobbyRadius
 import kotlinx.coroutines.delay
+import uniffi.lobby_ffi.MobileChipState
 import uniffi.lobby_ffi.MobileEntryStep
 import uniffi.lobby_ffi.MobileEntryView
 import uniffi.lobby_ffi.MobileResend
 import uniffi.lobby_ffi.MobileSaidKind
+import uniffi.lobby_ffi.MobileStage
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -134,6 +136,7 @@ fun EntryScreen(
     onSubmitCode: (String) -> Unit,
     onPickName: (String) -> Unit,
     onCheckNow: () -> Unit,
+    onGoTo: (MobileStage) -> Unit,
     onBack: () -> Unit,
 ) {
     val haptics = rememberHaptics()
@@ -210,46 +213,29 @@ fun EntryScreen(
             val origin = view.origin
             if (lobbyName != null && origin != null) {
                 val banner = rememberBannerBitmap(origin, view.lobbyIconBlobId)
-                if (banner != null) {
-                    val shape = RoundedCornerShape(LobbyRadius.Control)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .clip(shape)
-                            .background(LobbyColors.Sheet),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        RightFadeBannerBackdrop(
-                            bitmap = banner,
-                            surface = LobbyColors.Sheet,
-                            cornerRadius = LobbyRadius.Control,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Text(
-                            text = lobbyName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = LobbyColors.Foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 14.dp),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .border(1.dp, Color.White.copy(alpha = 0.12f), shape),
-                        )
-                    }
-                } else {
-                    Text(
+                val shape = RoundedCornerShape(LobbyRadius.Control)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .clip(shape),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    FullBleedBannerBackdrop(
+                        bitmap = banner,
+                        cornerRadius = LobbyRadius.Control,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    BannerShadowedText(
                         text = lobbyName,
                         style = MaterialTheme.typography.titleMedium,
                         color = LobbyColors.Foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                    )
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp),
+                            .fillMaxSize()
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), shape),
                     )
                 }
             } else {
@@ -280,9 +266,9 @@ fun EntryScreen(
             ) {
                 StepRail(
                     view = view,
-                    onStepBack = {
+                    onGoTo = { stage ->
                         haptics(HapticKind.TICK)
-                        onBack()
+                        onGoTo(stage)
                     },
                 )
                 Spacer(Modifier.height(6.dp))
@@ -299,7 +285,7 @@ fun EntryScreen(
                         when (val step = view.step) {
                             is MobileEntryStep.Address -> {
                                 QuestionHeader(
-                                    title = "Which Lobby?",
+                                    title = "Connect to a Lobby",
                                     subtitle = "Enter the address of your friend group's Lobby.",
                                 )
                                 LobbyTextField(
@@ -325,7 +311,7 @@ fun EntryScreen(
                                     ),
                                 )
                                 LobbyPrimaryButton(
-                                    label = if (view.busy) "Connecting…" else "Continue",
+                                    label = if (view.busy) "Connecting…" else "Connect",
                                     busy = view.busy,
                                     enabled = address.isNotBlank() && !view.held,
                                     onClick = {
@@ -777,32 +763,27 @@ private fun PulsingWaitingMark() {
 @Composable
 private fun StepRail(
     view: MobileEntryView,
-    onStepBack: () -> Unit,
+    onGoTo: (MobileStage) -> Unit,
 ) {
-    val activeIdx = when (view.step) {
-        is MobileEntryStep.Address -> 0
-        is MobileEntryStep.Email -> 1
-        is MobileEntryStep.Code -> 2
-        is MobileEntryStep.Name, is MobileEntryStep.AwaitingVouch,
-        is MobileEntryStep.Closed, is MobileEntryStep.SignedIn,
-        -> 3
-    }
-    val labels = if (activeIdx >= 3) {
-        listOf("Lobby", "Email", "Code", "Name")
-    } else {
-        listOf("Lobby", "Email", "Code")
-    }
+    if (view.rail.isEmpty()) return
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        labels.forEachIndexed { idx, label ->
-            val current = idx == activeIdx
-            val done = idx < activeIdx
-            val canStepBack = done && idx == activeIdx - 1 && !view.busy
+        view.rail.forEach { chip ->
+            val current = chip.state == MobileChipState.CURRENT
+            val done = chip.state == MobileChipState.DONE
+            val clickable = chip.canGoBack && !view.busy
+            val stageName = when (chip.stage) {
+                MobileStage.LOBBY -> "Lobby"
+                MobileStage.EMAIL -> "Email"
+                MobileStage.CODE -> "Code"
+                MobileStage.NAME -> "Name"
+            }
             val chipLabel = when {
-                idx == 0 && done && !view.lobbyName.isNullOrBlank() -> view.lobbyName!!
-                else -> label
+                chip.stage == MobileStage.LOBBY && done && !view.lobbyName.isNullOrBlank() -> view.lobbyName!!
+                done && !chip.value.isNullOrBlank() -> chip.value!!
+                else -> stageName
             }
             val shape = RoundedCornerShape(LobbyRadius.Control)
             Surface(
@@ -819,11 +800,11 @@ private fun StepRail(
                 modifier = Modifier
                     .clip(shape)
                     .then(
-                        if (canStepBack) {
+                        if (clickable) {
                             Modifier.clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = ripple(color = LobbyColors.Accent),
-                                onClick = onStepBack,
+                                onClick = { onGoTo(chip.stage) },
                             )
                         } else {
                             Modifier

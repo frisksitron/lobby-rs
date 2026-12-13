@@ -30,10 +30,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -81,6 +83,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -88,6 +91,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -95,13 +99,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import io.github.frisksitron.lobby.mobile.AudioRouteOption
 import io.github.frisksitron.lobby.mobile.HapticKind
-import io.github.frisksitron.lobby.mobile.PickedAttachment
+import io.github.frisksitron.lobby.mobile.PickResult
 import io.github.frisksitron.lobby.mobile.PlatformBackHandler
 import io.github.frisksitron.lobby.mobile.copyTextToClipboard
 import io.github.frisksitron.lobby.mobile.model.LobbyMediaRequest
@@ -121,12 +126,15 @@ import uniffi.lobby_ffi.MobileAttachment
 import uniffi.lobby_ffi.MobileDraftAttachment
 import uniffi.lobby_ffi.MobileDraftStatus
 import uniffi.lobby_ffi.MobileEmote
+import uniffi.lobby_ffi.MobileHistoryStatus
 import uniffi.lobby_ffi.MobileMember
 import uniffi.lobby_ffi.MobileMessage
 import uniffi.lobby_ffi.MobileNotificationLevel
 import uniffi.lobby_ffi.MobilePhase
 import uniffi.lobby_ffi.MobileReaction
 import uniffi.lobby_ffi.MobileSessionSnapshot
+import uniffi.lobby_ffi.MobileSevenTvEmote
+import uniffi.lobby_ffi.MobileVoiceSettings
 import kotlin.math.roundToInt
 
 private sealed interface ComposerMode {
@@ -140,16 +148,28 @@ fun ChatScreen(
     snapshot: MobileSessionSnapshot,
     draft: String,
     onDraftChange: (String) -> Unit,
+    seenBeforeId: String?,
+    onMarkSeen: (String) -> Unit,
+    onClearSeenDivider: () -> Unit,
     voiceNotice: String?,
+    voiceSettings: MobileVoiceSettings,
+    onUpdateVoiceSettings: (MobileVoiceSettings) -> Unit,
     speakerphoneOn: Boolean,
     audioRouteLabel: String,
     availableAudioRoutes: List<AudioRouteOption>,
+    sevenTvResults: List<MobileSevenTvEmote>,
+    sevenTvLoading: Boolean,
+    sevenTvError: String?,
+    sevenTvSetName: String?,
+    onSearchSevenTv: (String) -> Unit,
+    onAddSevenTvEmote: (MobileSevenTvEmote) -> Unit,
+    onRemoveEmote: (String) -> Unit,
     onBackToLobbies: () -> Unit,
     onSendMessage: (String, replyToMessageId: String?) -> Unit,
     onEditMessage: (messageId: String, content: String) -> Unit,
     onDeleteMessage: (messageId: String) -> Unit,
     onToggleReaction: (messageId: String, emoji: String, currentlyReacted: Boolean) -> Unit,
-    onAttachFile: (PickedAttachment) -> Unit,
+    onAttachResult: (PickResult) -> Unit,
     onRetryAttachment: (String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onSearch: (String) -> Unit,
@@ -159,7 +179,15 @@ fun ChatScreen(
     onSetNotificationLevel: (MobileNotificationLevel) -> Unit,
     onSetDnd: (Boolean) -> Unit,
     onRename: (String) -> Unit,
+    onSetMemberVolume: (userId: String, volumePercent: Int) -> Unit,
+    onUploadProfileBanner: (ByteArray, Float, Float, Float) -> Unit,
+    onRemoveProfileBanner: () -> Unit,
+    onUploadLobbyBanner: (ByteArray, Float, Float, Float) -> Unit,
+    onRemoveLobbyBanner: () -> Unit,
+    onMakeOwner: (String) -> Unit,
+    onRemoveMember: (String) -> Unit,
     onLeaveLobby: () -> Unit,
+    onHandOverAndLeave: (String) -> Unit,
     onShareAttachment: (MobileAttachment) -> Unit,
     onSaveAttachment: (MobileAttachment) -> Unit,
     onShowToast: (String) -> Unit,
@@ -191,15 +219,33 @@ fun ChatScreen(
     var actionSheetMessage by remember(snapshot.origin) { mutableStateOf<MobileMessage?>(null) }
     var confirmDeleteMessage by remember(snapshot.origin) { mutableStateOf<MobileMessage?>(null) }
     var lightboxAttachment by remember(snapshot.origin) { mutableStateOf<MobileAttachment?>(null) }
+    var selectedFileAttachment by remember(snapshot.origin) { mutableStateOf<MobileAttachment?>(null) }
+    var selectedMemberId by remember(snapshot.origin) { mutableStateOf<String?>(null) }
+    var selectedReactionTarget by remember(snapshot.origin) { mutableStateOf<Pair<String, String>?>(null) }
+    var confirmLeaveWhileInVoice by remember(snapshot.origin) { mutableStateOf(false) }
     var composerMode by remember(snapshot.origin) { mutableStateOf<ComposerMode>(ComposerMode.Normal) }
     var highlightedMessageId by remember(snapshot.origin) { mutableStateOf<String?>(null) }
+    var newDividerFaded by remember(snapshot.origin, seenBeforeId) { mutableStateOf(false) }
 
-    val launchPhotoPicker = rememberPhotoPicker(onAttachFile)
-    val launchDocPicker = rememberDocumentPicker(onAttachFile)
+    val maxUploadBytes = snapshot.uploadMaxBytes.toLong().coerceAtLeast(1L)
+    val launchPhotoPicker = rememberPhotoPicker(maxBytes = maxUploadBytes, onResult = onAttachResult)
+    val launchDocPicker = rememberDocumentPicker(maxBytes = maxUploadBytes, onResult = onAttachResult)
+
+    fun requestBackToLobbies() {
+        if (snapshot.inVoice) {
+            confirmLeaveWhileInVoice = true
+        } else {
+            onBackToLobbies()
+        }
+    }
 
     PlatformBackHandler {
         when {
+            confirmLeaveWhileInVoice -> confirmLeaveWhileInVoice = false
             lightboxAttachment != null -> lightboxAttachment = null
+            selectedFileAttachment != null -> selectedFileAttachment = null
+            selectedReactionTarget != null -> selectedReactionTarget = null
+            selectedMemberId != null -> selectedMemberId = null
             actionSheetMessage != null -> actionSheetMessage = null
             emoteReactionTarget != null -> emoteReactionTarget = null
             showEmotePicker -> showEmotePicker = false
@@ -215,12 +261,12 @@ fun ChatScreen(
                 if (editing != null) onDraftChange(editing.stashedDraft)
                 composerMode = ComposerMode.Normal
             }
-            else -> onBackToLobbies()
+            else -> requestBackToLobbies()
         }
     }
 
-    val feedItems = remember(snapshot.messages, snapshot.meId) {
-        buildFeedItems(snapshot.messages, snapshot.meId)
+    val feedItems = remember(snapshot.messages, snapshot.meId, seenBeforeId) {
+        buildFeedItems(snapshot.messages, snapshot.meId, seenBeforeId)
     }
     val feedItemsReversed = remember(feedItems) { feedItems.asReversed() }
     val pendingReversed = remember(snapshot.pendingMessages) { snapshot.pendingMessages.asReversed() }
@@ -234,6 +280,7 @@ fun ChatScreen(
     val hasHistoryRow = snapshot.hasOlder || snapshot.loadingOlder ||
         (snapshot.historyBeginning && feedItems.isNotEmpty())
     val hasMessages = feedItems.isNotEmpty() || snapshot.pendingMessages.isNotEmpty()
+    val hasNewDivider = remember(feedItems) { feedItems.any { it is FeedItem.NewDivider } }
 
     val isNearBottom by remember {
         derivedStateOf {
@@ -250,10 +297,22 @@ fun ChatScreen(
         listState.scrollToItem(0)
     }
 
-    LaunchedEffect(isNearBottom) {
+    LaunchedEffect(isNearBottom, latestMessageId) {
         if (isNearBottom) {
             unseenCount = 0
             lastSeenMessageId = latestMessageId
+            if (latestMessageId != null) {
+                onMarkSeen(latestMessageId)
+            }
+        }
+    }
+
+    LaunchedEffect(hasNewDivider, isNearBottom) {
+        if (hasNewDivider && isNearBottom) {
+            delay(4000L)
+            newDividerFaded = true
+            delay(600L)
+            onClearSeenDivider()
         }
     }
 
@@ -336,7 +395,7 @@ fun ChatScreen(
                     contentDescription = "Lobbies",
                     onClick = {
                         haptics(HapticKind.TICK)
-                        onBackToLobbies()
+                        requestBackToLobbies()
                     },
                     size = 44.dp,
                     iconSize = 23.dp,
@@ -349,7 +408,6 @@ fun ChatScreen(
                         .weight(1f)
                         .height(44.dp)
                         .clip(headerShape)
-                        .background(LobbyColors.Sheet)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = ripple(color = LobbyColors.Accent),
@@ -358,30 +416,26 @@ fun ChatScreen(
                             showMembersSheet = true
                         },
                 ) {
-                    if (lobbyBanner != null) {
-                        RightFadeBannerBackdrop(
-                            bitmap = lobbyBanner,
-                            surface = LobbyColors.Sheet,
-                            cornerRadius = LobbyRadius.Control,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    FullBleedBannerBackdrop(
+                        bitmap = lobbyBanner,
+                        cornerRadius = LobbyRadius.Control,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = if (lobbyBanner != null) 12.dp else 6.dp),
+                            .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
-                            Text(
+                            BannerShadowedText(
                                 text = lobbyTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 color = LobbyColors.Foreground,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                             if (showHeaderStatus) {
                                 Row(
@@ -394,28 +448,25 @@ fun ChatScreen(
                                             .clip(CircleShape)
                                             .background(phaseColor(snapshot.phase)),
                                     )
-                                    Text(
+                                    BannerShadowedText(
                                         text = if (snapshot.phase == MobilePhase.CONNECTING && snapshot.members.isNotEmpty()) {
                                             "Syncing…"
                                         } else {
                                             snapshot.phaseDetail
                                         },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (lobbyBanner != null) LobbyColors.ChromeSecondary else LobbyColors.MutedForeground,
+                                        color = LobbyColors.ChromeSecondary,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                         }
                     }
-                    if (lobbyBanner != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .border(1.dp, Color.White.copy(alpha = 0.12f), headerShape),
-                        )
-                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), headerShape),
+                    )
                 }
 
                 LobbyIconButton(
@@ -483,6 +534,7 @@ fun ChatScreen(
                 onToggleDeafen = onToggleDeafen,
                 onToggleSpeakerphone = onToggleSpeakerphone,
                 onOpenAudioRoutes = { showAudioRouteSheet = true },
+                onMemberClick = { member -> selectedMemberId = member.id },
             )
 
             // All-4-corners rounded `#0B0E17` Page Surface matching desktop `Surface::Page`
@@ -509,9 +561,23 @@ fun ChatScreen(
                         if (snapshot.needsAuthReason != null || snapshot.phase == MobilePhase.NEEDS_AUTH) {
                             NoticeBanner(
                                 text = snapshot.needsAuthReason ?: "Session expired. Sign in again.",
-                                actionLabel = "Sign In",
+                                actionLabel = "Sign in again",
                                 danger = true,
                                 onAction = onSignInAgain,
+                            )
+                        } else if (snapshot.phase == MobilePhase.PROTOCOL_MISMATCH) {
+                            NoticeBanner(
+                                text = snapshot.phaseDetail.ifBlank { "App update required for this Lobby." },
+                                actionLabel = null,
+                                danger = true,
+                                onAction = {},
+                            )
+                        } else if (snapshot.phase == MobilePhase.SESSION_REPLACED) {
+                            NoticeBanner(
+                                text = snapshot.phaseDetail.ifBlank { "Signed in on another device." },
+                                actionLabel = "Reconnect",
+                                danger = false,
+                                onAction = onRetry,
                             )
                         } else if (
                             snapshot.phase == MobilePhase.OFFLINE ||
@@ -579,23 +645,58 @@ fun ChatScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Text(
-                                        text = if (snapshot.phase == MobilePhase.CONNECTED) {
-                                            "Welcome to $lobbyTitle"
-                                        } else {
-                                            snapshot.phaseDetail
-                                        },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = LobbyColors.Foreground,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                    if (snapshot.phase == MobilePhase.CONNECTED) {
-                                        Text(
-                                            text = "Quiet in here. Send a message, drop a photo, or hop into Voice.",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = LobbyColors.MutedForeground,
-                                            textAlign = TextAlign.Center,
-                                        )
+                                    when (val history = snapshot.historyStatus) {
+                                        MobileHistoryStatus.Loading -> {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(22.dp),
+                                                strokeWidth = 2.dp,
+                                                color = LobbyColors.Accent,
+                                            )
+                                            Text(
+                                                text = "Loading Messages…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = LobbyColors.MutedForeground,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                        is MobileHistoryStatus.Failed -> {
+                                            Text(
+                                                text = "Could not load Messages",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = LobbyColors.Foreground,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            Text(
+                                                text = history.reason,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = LobbyColors.DangerText,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            TextButton(onClick = onRetry) {
+                                                Text("Retry", color = LobbyColors.Accent)
+                                            }
+                                        }
+                                        MobileHistoryStatus.NotLoaded,
+                                        MobileHistoryStatus.Loaded -> {
+                                            Text(
+                                                text = if (snapshot.phase == MobilePhase.CONNECTED) {
+                                                    "Welcome to $lobbyTitle"
+                                                } else {
+                                                    snapshot.phaseDetail
+                                                },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = LobbyColors.Foreground,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            if (snapshot.phase == MobilePhase.CONNECTED) {
+                                                Text(
+                                                    text = "Quiet in here. Send a message, drop a photo, or hop into Voice.",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = LobbyColors.MutedForeground,
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -620,12 +721,18 @@ fun ChatScreen(
                                 items(pendingReversed, key = { "pending_${it.nonce}" }) { pending ->
                                     val pendingLabel = if (pending.queued) "queued" else "sending…"
                                     val hasImageLoader = LocalLobbyImageLoader.current != null
-                                    val inlinePendingMeta = remember(pending.content, emoteMap, hasImageLoader) {
+                                    val hasPendingAttachments = pending.attachments.isNotEmpty()
+                                    val inlinePendingMeta = remember(
+                                        pending.content,
+                                        emoteMap,
+                                        hasImageLoader,
+                                        hasPendingAttachments,
+                                    ) {
                                         canInlineMessageMeta(
                                             content = pending.content,
                                             emoteMap = emoteMap,
                                             hasImageLoader = hasImageLoader,
-                                            hasAttachments = false,
+                                            hasAttachments = hasPendingAttachments,
                                         )
                                     }
                                     val pendingReserveWidth = if (inlinePendingMeta) {
@@ -648,15 +755,64 @@ fun ChatScreen(
                                             Box(
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                             ) {
-                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                    FormattedMessageBody(
-                                                        content = pending.content,
-                                                        isMe = true,
-                                                        emoteMap = emoteMap,
-                                                        memberNamesLower = memberNamesLower,
-                                                        textAlpha = 0.78f,
-                                                        inlineMetaReserveWidth = pendingReserveWidth,
-                                                    )
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    val pendingReplyAuthor = pending.replyAuthor
+                                                    val pendingReplyPreview = pending.replyPreview
+                                                    if (pendingReplyAuthor != null && pendingReplyPreview != null) {
+                                                        ReplyQuotePill(
+                                                            author = pendingReplyAuthor,
+                                                            preview = pendingReplyPreview,
+                                                            deleted = false,
+                                                            isMe = true,
+                                                            emoteMap = emoteMap,
+                                                            onClick = null,
+                                                        )
+                                                    }
+                                                    if (pending.content.isNotEmpty()) {
+                                                        FormattedMessageBody(
+                                                            content = pending.content,
+                                                            isMe = true,
+                                                            emoteMap = emoteMap,
+                                                            memberNamesLower = memberNamesLower,
+                                                            textAlpha = 0.78f,
+                                                            inlineMetaReserveWidth = pendingReserveWidth,
+                                                        )
+                                                    }
+                                                    if (pending.attachments.isNotEmpty()) {
+                                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                            pending.attachments.forEach { att ->
+                                                                Row(
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .clip(RoundedCornerShape(LobbyRadius.Control))
+                                                                        .background(Color(0x26000000))
+                                                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = LobbyIcons.File,
+                                                                        contentDescription = null,
+                                                                        tint = LobbyColors.ChromeSecondary,
+                                                                        modifier = Modifier.size(16.dp),
+                                                                    )
+                                                                    Text(
+                                                                        text = att.name,
+                                                                        style = MaterialTheme.typography.labelMedium,
+                                                                        color = LobbyColors.Foreground.copy(alpha = 0.85f),
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.weight(1f),
+                                                                    )
+                                                                    Text(
+                                                                        text = formatByteSize(att.size.toLong()),
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = LobbyColors.OwnMeta,
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     if (!inlinePendingMeta) {
                                                         Text(
                                                             text = pendingLabel,
@@ -684,6 +840,7 @@ fun ChatScreen(
                                 items(feedItemsReversed, key = { it.key }) { item ->
                                     when (item) {
                                         is FeedItem.DayDivider -> DayDividerRow(label = item.label)
+                                        is FeedItem.NewDivider -> NewDividerRow(faded = newDividerFaded)
                                         is FeedItem.MessageItem -> MessageBubbleRow(
                                             origin = snapshot.origin,
                                             item = item,
@@ -691,7 +848,7 @@ fun ChatScreen(
                                             memberNamesLower = memberNamesLower,
                                             highlighted = highlightedMessageId == item.msg.id,
                                             onOpenImage = { lightboxAttachment = it },
-                                            onShareFile = { onShareAttachment(it) },
+                                            onOpenFile = { selectedFileAttachment = it },
                                             onSwipeReply = {
                                                 composerMode = ComposerMode.Replying(item.msg)
                                             },
@@ -702,6 +859,10 @@ fun ChatScreen(
                                             onToggleReaction = { emoji, reacted ->
                                                 haptics(HapticKind.TICK)
                                                 onToggleReaction(item.msg.id, emoji, reacted)
+                                            },
+                                            onLongPressReaction = { reaction ->
+                                                haptics(HapticKind.LONG_PRESS)
+                                                selectedReactionTarget = item.msg.id to reaction.emoji
                                             },
                                             onJumpToReply = { targetId -> jumpToMessage(targetId) },
                                         )
@@ -776,7 +937,8 @@ fun ChatScreen(
                                 )
                                 Text(
                                     text = if (unseenCount > 0) {
-                                        "$unseenCount new ${if (unseenCount == 1) "message" else "messages"}"
+                                        val countLabel = if (unseenCount > 99) "99+" else "$unseenCount"
+                                        "$countLabel New ${if (unseenCount == 1) "Message" else "Messages"}"
                                     } else {
                                         "Jump to latest"
                                     },
@@ -797,10 +959,11 @@ fun ChatScreen(
                 draftAttachments = snapshot.draftAttachments,
                 members = snapshot.members,
                 emotes = snapshot.emotes,
+                emoteMap = emoteMap,
                 placeholder = when {
-                    composerMode is ComposerMode.Editing -> "Edit message…"
+                    composerMode is ComposerMode.Editing -> "Edit Message…"
                     snapshot.phase == MobilePhase.OFFLINE || snapshot.phase == MobilePhase.RECONNECTING ->
-                        "Offline — messages will queue"
+                        "Offline — Messages will queue"
                     else -> "Message $lobbyTitle"
                 },
                 onDraftChange = onDraftChange,
@@ -863,14 +1026,13 @@ fun ChatScreen(
         MessageActionsSheet(
             message = msg,
             isMe = msg.authorId == snapshot.meId,
-            emotes = snapshot.emotes,
             onDismiss = { actionSheetMessage = null },
             onReact = { emoji, reacted -> onToggleReaction(msg.id, emoji, reacted) },
             onOpenEmoteReactionPicker = { emoteReactionTarget = msg },
             onReply = { composerMode = ComposerMode.Replying(msg) },
             onCopy = {
-                copyTextToClipboard("Lobby message", msg.content)
-                onShowToast("Copied message")
+                copyTextToClipboard("Lobby Message", msg.content)
+                onShowToast("Copied Message")
             },
             onEdit = {
                 composerMode = ComposerMode.Editing(msg, stashedDraft = draft)
@@ -886,11 +1048,11 @@ fun ChatScreen(
             containerColor = LobbyColors.Popover,
             titleContentColor = LobbyColors.Foreground,
             textContentColor = LobbyColors.ChromeSecondary,
-            shape = RoundedCornerShape(LobbyRadius.Surface),
-            title = { Text("Delete message?", style = MaterialTheme.typography.titleMedium) },
+            shape = RoundedCornerShape(LobbyRadius.Overlay),
+            title = { Text("Delete Message?", style = MaterialTheme.typography.titleMedium) },
             text = {
                 Text(
-                    text = "This removes the message for everyone in this Lobby.",
+                    text = "This removes the Message for everyone in this Lobby.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -913,27 +1075,85 @@ fun ChatScreen(
         )
     }
 
+    if (confirmLeaveWhileInVoice) {
+        AlertDialog(
+            onDismissRequest = { confirmLeaveWhileInVoice = false },
+            containerColor = LobbyColors.Popover,
+            titleContentColor = LobbyColors.Foreground,
+            textContentColor = LobbyColors.ChromeSecondary,
+            shape = RoundedCornerShape(LobbyRadius.Overlay),
+            title = { Text("Leave Voice?", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                Text(
+                    text = "Going back to Lobbies will disconnect you from Voice.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmLeaveWhileInVoice = false
+                        haptics(HapticKind.CONFIRM)
+                        onBackToLobbies()
+                    },
+                ) {
+                    Text("Leave Voice", color = LobbyColors.Danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLeaveWhileInVoice = false }) {
+                    Text("Stay", color = LobbyColors.ChromeSecondary)
+                }
+            },
+        )
+    }
+
     emoteReactionTarget?.let { msg ->
-        EmotePickerSheet(
-            title = "React with emote",
+        val activeEmojis = remember(msg.reactions) {
+            msg.reactions.filter { it.reacted }.map { it.emoji }.toSet()
+        }
+        UnifiedEmotePickerSheet(
+            title = "React",
             emotes = snapshot.emotes,
-            onPick = { emote ->
+            activeEmojis = activeEmojis,
+            sevenTvResults = sevenTvResults,
+            sevenTvLoading = sevenTvLoading,
+            sevenTvError = sevenTvError,
+            sevenTvSetName = sevenTvSetName,
+            onPickUnicode = { emoji ->
+                val reacted = msg.reactions.any { it.emoji == emoji && it.reacted }
+                onToggleReaction(msg.id, emoji, reacted)
+            },
+            onPickEmote = { emote ->
                 val key = "7tv:${emote.sevenTvId}"
                 val reacted = msg.reactions.any { it.emoji == key && it.reacted }
                 onToggleReaction(msg.id, key, reacted)
             },
+            onSearchSevenTv = onSearchSevenTv,
+            onAddSevenTvEmote = onAddSevenTvEmote,
+            onRemoveEmote = onRemoveEmote,
             onDismiss = { emoteReactionTarget = null },
         )
     }
 
     if (showEmotePicker) {
-        EmotePickerSheet(
-            title = "Emotes",
+        UnifiedEmotePickerSheet(
+            title = "Emoji & emotes",
             emotes = snapshot.emotes,
-            onPick = { emote ->
+            sevenTvResults = sevenTvResults,
+            sevenTvLoading = sevenTvLoading,
+            sevenTvError = sevenTvError,
+            sevenTvSetName = sevenTvSetName,
+            onPickUnicode = { emoji ->
+                onDraftChange("$draft$emoji")
+            },
+            onPickEmote = { emote ->
                 val sep = if (draft.isNotEmpty() && !draft.last().isWhitespace()) " " else ""
                 onDraftChange("$draft$sep:${emote.name}: ")
             },
+            onSearchSevenTv = onSearchSevenTv,
+            onAddSevenTvEmote = onAddSevenTvEmote,
+            onRemoveEmote = onRemoveEmote,
             onDismiss = { showEmotePicker = false },
         )
     }
@@ -958,12 +1178,68 @@ fun ChatScreen(
         MembersAndSettingsSheet(
             snapshot = snapshot,
             notificationLevel = notificationLevel,
+            voiceSettings = voiceSettings,
             onDismiss = { showMembersSheet = false },
+            onMemberClick = { member -> selectedMemberId = member.id },
             onSetNotificationLevel = onSetNotificationLevel,
+            onUpdateVoiceSettings = onUpdateVoiceSettings,
             onSetDnd = onSetDnd,
             onRename = onRename,
+            onUploadProfileBanner = onUploadProfileBanner,
+            onRemoveProfileBanner = onRemoveProfileBanner,
+            onUploadLobbyBanner = onUploadLobbyBanner,
+            onRemoveLobbyBanner = onRemoveLobbyBanner,
             onSignOut = onSignOut,
             onLeaveLobby = onLeaveLobby,
+            onHandOverAndLeave = onHandOverAndLeave,
+            onShowToast = onShowToast,
+        )
+    }
+
+    selectedMemberId?.let { id ->
+        val member = snapshot.members.find { it.id == id }
+        if (member != null) {
+            MemberCardSheet(
+                origin = snapshot.origin,
+                member = member,
+                isMe = member.id == snapshot.meId,
+                meIsOwner = snapshot.meIsOwner,
+                ownerActing = snapshot.ownerActing,
+                onSetVolume = { vol -> onSetMemberVolume(member.id, vol) },
+                onMakeOwner = { onMakeOwner(member.id) },
+                onRemoveMember = {
+                    onRemoveMember(member.id)
+                    selectedMemberId = null
+                },
+                onDismiss = { selectedMemberId = null },
+            )
+        } else {
+            selectedMemberId = null
+        }
+    }
+
+    selectedReactionTarget?.let { (messageId, emoji) ->
+        val reaction = snapshot.messages
+            .find { it.id == messageId }
+            ?.reactions
+            ?.find { it.emoji == emoji }
+        if (reaction != null) {
+            ReactionReactorsSheet(
+                reaction = reaction,
+                onToggle = { onToggleReaction(messageId, reaction.emoji, reaction.reacted) },
+                onDismiss = { selectedReactionTarget = null },
+            )
+        } else {
+            selectedReactionTarget = null
+        }
+    }
+
+    selectedFileAttachment?.let { att ->
+        AttachmentActionSheet(
+            attachment = att,
+            onSave = { onSaveAttachment(att) },
+            onShare = { onShareAttachment(att) },
+            onDismiss = { selectedFileAttachment = null },
         )
     }
 
@@ -1006,7 +1282,7 @@ private fun HistoryRow(
                         color = LobbyColors.MutedForeground,
                     )
                     Text(
-                        text = "Loading older messages…",
+                        text = "Loading older Messages…",
                         style = MaterialTheme.typography.labelSmall,
                         color = LobbyColors.MutedForeground,
                     )
@@ -1035,7 +1311,7 @@ private fun HistoryRow(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = "Load older messages",
+                            text = "Load older Messages",
                             style = MaterialTheme.typography.labelMedium,
                             color = LobbyColors.ChromeSecondary,
                         )
@@ -1055,7 +1331,7 @@ private fun HistoryRow(
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = "Beginning of history",
+                        text = "Beginning of Message history",
                         style = MaterialTheme.typography.labelSmall,
                         color = LobbyColors.MutedForeground,
                     )
@@ -1127,6 +1403,47 @@ private fun DayDividerRow(label: String) {
     }
 }
 
+@Composable
+private fun NewDividerRow(faded: Boolean) {
+    val lineColor by animateColorAsState(
+        targetValue = if (faded) LobbyColors.Border else LobbyColors.Danger.copy(alpha = 0.70f),
+        animationSpec = tween(420),
+        label = "newDividerLine",
+    )
+    val pillBg by animateColorAsState(
+        targetValue = if (faded) LobbyColors.Elevated else LobbyColors.Danger,
+        animationSpec = tween(420),
+        label = "newDividerBg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (faded) LobbyColors.MutedForeground else LobbyColors.Foreground,
+        animationSpec = tween(420),
+        label = "newDividerText",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        HorizontalDivider(modifier = Modifier.weight(1f), color = lineColor)
+        Surface(
+            color = pillBg,
+            shape = RoundedCornerShape(LobbyRadius.Pill),
+        ) {
+            Text(
+                text = "New",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = textColor,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+            )
+        }
+        HorizontalDivider(modifier = Modifier.weight(1f), color = lineColor)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubbleRow(
@@ -1136,10 +1453,11 @@ private fun MessageBubbleRow(
     memberNamesLower: Set<String>,
     highlighted: Boolean,
     onOpenImage: (MobileAttachment) -> Unit,
-    onShareFile: (MobileAttachment) -> Unit,
+    onOpenFile: (MobileAttachment) -> Unit,
     onSwipeReply: () -> Unit,
     onLongPress: () -> Unit,
     onToggleReaction: (emoji: String, reacted: Boolean) -> Unit,
+    onLongPressReaction: (MobileReaction) -> Unit,
     onJumpToReply: (String) -> Unit,
 ) {
     val msg = item.msg
@@ -1179,16 +1497,8 @@ private fun MessageBubbleRow(
         )
     }
 
-    val bubbleBg = when {
-        item.isMe -> LobbyColors.OwnMessage
-        msg.mentionsMe -> LobbyColors.MentionBubbleBg
-        else -> LobbyColors.OtherMessage
-    }
-    val bubbleBorder = when {
-        item.isMe -> LobbyColors.OwnBubbleBorder
-        msg.mentionsMe -> LobbyColors.MentionBubbleBorder
-        else -> LobbyColors.BubbleBorder
-    }
+    val bubbleBg = if (item.isMe) LobbyColors.OwnMessage else LobbyColors.OtherMessage
+    val bubbleBorder = if (item.isMe) LobbyColors.OwnBubbleBorder else LobbyColors.BubbleBorder
     val metaColor = if (item.isMe) LobbyColors.OwnMeta else LobbyColors.MutedForeground
     val rowBg by animateColorAsState(
         targetValue = if (highlighted) LobbyColors.JumpHighlight else Color.Transparent,
@@ -1266,49 +1576,32 @@ private fun MessageBubbleRow(
         ) {
             if (!item.isMe && item.firstInGroup) {
                 val pillShape = RoundedCornerShape(LobbyRadius.Control)
-                val hasBanner = authorBanner != null
                 Box(
                     modifier = Modifier
-                        .height(28.dp)
-                        .widthIn(
-                            min = if (hasBanner) 136.dp else 0.dp,
-                            max = 260.dp,
-                        )
-                        .then(
-                            if (hasBanner) {
-                                Modifier
-                                    .clip(pillShape)
-                                    .background(LobbyColors.OtherMessage)
-                            } else {
-                                Modifier
-                            },
-                        ),
+                        .height(24.dp)
+                        .widthIn(min = 134.dp, max = 260.dp)
+                        .clip(pillShape),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (authorBanner != null) {
-                        RightFadeBannerBackdrop(
-                            bitmap = authorBanner,
-                            surface = LobbyColors.Background,
-                            cornerRadius = LobbyRadius.Control,
-                            dimmed = msg.authorDeactivated,
-                            modifier = Modifier.matchParentSize(),
-                        )
-                    }
-                    Text(
-                        text = msg.authorName,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (msg.authorDeactivated) LobbyColors.MutedForeground else LobbyColors.Foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 10.dp),
+                    FullBleedBannerBackdrop(
+                        bitmap = authorBanner,
+                        cornerRadius = LobbyRadius.Control,
+                        dimmed = msg.authorDeactivated,
+                        modifier = Modifier.matchParentSize(),
                     )
-                    if (hasBanner) {
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .border(1.dp, Color.White.copy(alpha = 0.10f), pillShape),
-                        )
-                    }
+                    BannerShadowedText(
+                        text = msg.authorName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (msg.authorDeactivated) LobbyColors.MutedForeground else LobbyColors.Foreground,
+                        fontWeight = FontWeight.SemiBold,
+                        shadowed = !msg.authorDeactivated,
+                        modifier = Modifier.padding(horizontal = 9.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), pillShape),
+                    )
                 }
             }
 
@@ -1379,7 +1672,7 @@ private fun MessageBubbleRow(
                                         attachment = att,
                                         isMe = item.isMe,
                                         onOpenImage = { onOpenImage(att) },
-                                        onShareFile = { onShareFile(att) },
+                                        onOpenFile = { onOpenFile(att) },
                                     )
                                 }
                             }
@@ -1424,6 +1717,7 @@ private fun MessageBubbleRow(
                         ReactionChip(
                             reaction = reaction,
                             onClick = { onToggleReaction(reaction.emoji, reaction.reacted) },
+                            onLongClick = { onLongPressReaction(reaction) },
                         )
                     }
                 }
@@ -1447,7 +1741,7 @@ private fun MessageMetaRow(
         if (edited) {
             Text(
                 text = "edited",
-                style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                style = MaterialTheme.typography.labelSmall,
                 color = color,
             )
         }
@@ -1459,10 +1753,12 @@ private fun MessageMetaRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReactionChip(
     reaction: MobileReaction,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(LobbyRadius.Pill)
     val bg = if (reaction.reacted) {
@@ -1483,7 +1779,10 @@ private fun ReactionChip(
         modifier = Modifier
             .height(28.dp)
             .clip(shape)
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp),
@@ -1518,7 +1817,7 @@ private fun AttachmentCard(
     attachment: MobileAttachment,
     isMe: Boolean,
     onOpenImage: () -> Unit,
-    onShareFile: () -> Unit,
+    onOpenFile: () -> Unit,
 ) {
     val imageLoader = LocalLobbyImageLoader.current
     val pw = attachment.previewWidth
@@ -1527,7 +1826,7 @@ private fun AttachmentCard(
 
     if (isPreviewImage && imageLoader != null) {
         val aspect = (pw.toFloat() / ph.toFloat()).coerceIn(0.45f, 2.4f)
-        val shape = RoundedCornerShape(LobbyRadius.Control)
+        val shape = RoundedCornerShape(LobbyRadius.nested(LobbyRadius.Chat, 7.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1552,7 +1851,7 @@ private fun AttachmentCard(
             )
         }
     } else {
-        val shape = RoundedCornerShape(LobbyRadius.Control)
+        val shape = RoundedCornerShape(LobbyRadius.nested(LobbyRadius.Chat, 7.dp))
         Surface(
             color = if (isMe) Color(0x26000000) else LobbyColors.EditorBg,
             shape = shape,
@@ -1560,7 +1859,7 @@ private fun AttachmentCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .clickable(onClick = onShareFile),
+                .clickable(onClick = onOpenFile),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1628,7 +1927,15 @@ private fun ReplyQuotePill(
             if (deleted) {
                 append(cleanPreview)
             } else {
-                append("$author: ")
+                withStyle(
+                    SpanStyle(
+                        fontWeight = FontWeight.SemiBold,
+                        color = LobbyColors.Foreground,
+                    ),
+                ) {
+                    append(author)
+                }
+                append(": ")
                 var idx = 0
                 for (m in EMOTE_TOKEN_REGEX.findAll(cleanPreview)) {
                     val emote = emoteMap[m.groupValues[1].lowercase()]
@@ -1659,6 +1966,7 @@ private fun ReplyQuotePill(
     val shape = RoundedCornerShape(7.dp)
     Row(
         modifier = Modifier
+            .height(IntrinsicSize.Min)
             .clip(shape)
             .background(if (isMe) Color(0x1AFFFFFF) else Color(0x0DFFFFFF))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
@@ -1669,7 +1977,7 @@ private fun ReplyQuotePill(
         Box(
             modifier = Modifier
                 .width(3.dp)
-                .height(17.dp)
+                .fillMaxHeight()
                 .clip(CircleShape)
                 .background(if (isMe) LobbyColors.ChromeSecondary else LobbyColors.Accent),
         )
@@ -1695,6 +2003,7 @@ private fun ComposerDock(
     draftAttachments: List<MobileDraftAttachment>,
     members: List<MobileMember>,
     emotes: List<MobileEmote>,
+    emoteMap: ImmutableMap<String, MobileEmote>,
     placeholder: String,
     onDraftChange: (String) -> Unit,
     onCancelMode: () -> Unit,
@@ -1704,6 +2013,7 @@ private fun ComposerDock(
     onRemoveAttachment: (String) -> Unit,
     onSend: () -> Unit,
 ) {
+    var composerFocused by remember { mutableStateOf(false) }
     val uploadingOrFailed = draftAttachments.any {
         it.status == MobileDraftStatus.QUEUED ||
             it.status == MobileDraftStatus.UPLOADING ||
@@ -1715,6 +2025,12 @@ private fun ComposerDock(
     val trailingToken = remember(draft) {
         val lastSpace = draft.lastIndexOfAny(charArrayOf(' ', '\n', '\t'))
         draft.substring(lastSpace + 1)
+    }
+    val showEveryoneSuggestion = remember(trailingToken) {
+        trailingToken.startsWith("@") && run {
+            val q = trailingToken.substring(1).lowercase()
+            q.isEmpty() || "everyone".startsWith(q)
+        }
     }
     val mentionSuggestions = remember(trailingToken, members) {
         if (!trailingToken.startsWith("@")) {
@@ -1731,9 +2047,9 @@ private fun ComposerDock(
             emptyList()
         } else {
             val q = trailingToken.substring(1).lowercase()
-            emotes
-                .filter { it.name.lowercase().contains(q) }
-                .take(8)
+            val prefix = emotes.filter { it.name.lowercase().startsWith(q) }
+            val contains = emotes.filter { !it.name.lowercase().startsWith(q) && it.name.lowercase().contains(q) }
+            (prefix + contains).take(8)
         }
     }
 
@@ -1750,9 +2066,9 @@ private fun ComposerDock(
             .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Inline @mention suggestions
+        // Inline @mention suggestions (including @everyone)
         AnimatedVisibility(
-            visible = mentionSuggestions.isNotEmpty(),
+            visible = showEveryoneSuggestion || mentionSuggestions.isNotEmpty(),
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -1763,6 +2079,34 @@ private fun ComposerDock(
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (showEveryoneSuggestion) {
+                    Surface(
+                        color = LobbyColors.Elevated,
+                        shape = RoundedCornerShape(LobbyRadius.Control),
+                        border = BorderStroke(1.dp, LobbyColors.Border),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(LobbyRadius.Control))
+                            .clickable { replaceTrailingToken("@everyone") },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = LobbyIcons.Users,
+                                contentDescription = null,
+                                tint = LobbyColors.Accent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "@everyone",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LobbyColors.Accent,
+                            )
+                        }
+                    }
+                }
                 mentionSuggestions.forEach { member ->
                     Surface(
                         color = LobbyColors.Elevated,
@@ -1789,7 +2133,7 @@ private fun ComposerDock(
             }
         }
 
-        // Inline :emote suggestions
+        // Inline :emote suggestions (prefix-ranked, with GIF pill for animated emotes)
         AnimatedVisibility(
             visible = emoteSuggestions.isNotEmpty(),
             enter = expandVertically() + fadeIn(),
@@ -1822,70 +2166,21 @@ private fun ComposerDock(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = LobbyColors.ChromeSecondary,
                             )
+                            if (emote.animated) {
+                                Surface(
+                                    color = LobbyColors.Muted,
+                                    shape = RoundedCornerShape(4.dp),
+                                ) {
+                                    Text(
+                                        text = "GIF",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = LobbyColors.MutedForeground,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-            }
-        }
-
-        // Reply or Edit mode banner
-        AnimatedVisibility(
-            visible = mode !is ComposerMode.Normal,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            Surface(
-                color = LobbyColors.Muted,
-                shape = RoundedCornerShape(LobbyRadius.Control),
-                border = BorderStroke(1.dp, LobbyColors.Border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = if (mode is ComposerMode.Editing) LobbyIcons.Pencil else LobbyIcons.Reply,
-                        contentDescription = null,
-                        tint = LobbyColors.Accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        when (mode) {
-                            is ComposerMode.Replying -> {
-                                Text(
-                                    text = "Replying to ${mode.message.authorName}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = LobbyColors.Accent,
-                                )
-                                Text(
-                                    text = mode.message.content.ifBlank { "Attachment" },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = LobbyColors.MutedForeground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            is ComposerMode.Editing -> {
-                                Text(
-                                    text = "Editing message",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = LobbyColors.Accent,
-                                )
-                            }
-                            ComposerMode.Normal -> Unit
-                        }
-                    }
-                    LobbyIconButton(
-                        icon = LobbyIcons.Close,
-                        contentDescription = "Cancel",
-                        onClick = onCancelMode,
-                        size = 34.dp,
-                        iconSize = 16.dp,
-                    )
                 }
             }
         }
@@ -1911,79 +2206,158 @@ private fun ComposerDock(
             }
         }
 
-        // Main composer bar
+        // Unified composer card with desktop's inner Reply/Edit `ComposerBanner` strip
+        val composerBorder by animateColorAsState(
+            targetValue = if (composerFocused) LobbyColors.MutedForeground else LobbyColors.ComposerBorder,
+            animationSpec = tween(150),
+            label = "composerBorder",
+        )
         Surface(
             color = LobbyColors.Composer,
             shape = RoundedCornerShape(LobbyRadius.Chat),
-            border = BorderStroke(1.dp, LobbyColors.ComposerBorder),
+            border = BorderStroke(1.dp, composerBorder),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (mode !is ComposerMode.Editing) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                AnimatedVisibility(
+                    visible = mode !is ComposerMode.Normal,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    val bannerTopRadius = LobbyRadius.nested(LobbyRadius.Chat, 1.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(
+                                RoundedCornerShape(
+                                    topStart = bannerTopRadius,
+                                    topEnd = bannerTopRadius,
+                                ),
+                            )
+                            .background(Color.White.copy(alpha = 0.05f))
+                            .padding(start = 12.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (mode is ComposerMode.Editing) LobbyIcons.Pencil else LobbyIcons.Reply,
+                            contentDescription = null,
+                            tint = LobbyColors.Accent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            when (mode) {
+                                is ComposerMode.Replying -> {
+                                    Text(
+                                        text = mode.message.authorName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = LobbyColors.Foreground,
+                                        maxLines = 1,
+                                    )
+                                    InlineEmoteSnippet(
+                                        text = mode.message.content.ifBlank { "Attachment" },
+                                        emoteMap = emoteMap,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LobbyColors.MutedForeground,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                is ComposerMode.Editing -> {
+                                    Text(
+                                        text = "Editing Message",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = LobbyColors.Foreground,
+                                        maxLines = 1,
+                                    )
+                                }
+                                ComposerMode.Normal -> Unit
+                            }
+                        }
+                        LobbyIconButton(
+                            icon = LobbyIcons.Close,
+                            contentDescription = "Cancel",
+                            onClick = onCancelMode,
+                            size = 32.dp,
+                            iconSize = 15.dp,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (mode !is ComposerMode.Editing) {
+                        LobbyIconButton(
+                            icon = LobbyIcons.Paperclip,
+                            contentDescription = "Attach photo or file",
+                            onClick = onAttachClick,
+                            contentColor = LobbyColors.ChromeSecondary,
+                            size = 40.dp,
+                            iconSize = 20.dp,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (draft.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = LobbyColors.MutedForeground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = draft,
+                            onValueChange = onDraftChange,
+                            maxLines = 5,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = LobbyColors.Foreground),
+                            cursorBrush = SolidColor(LobbyColors.Accent),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Send,
+                            ),
+                            keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { composerFocused = it.isFocused },
+                        )
+                    }
                     LobbyIconButton(
-                        icon = LobbyIcons.Paperclip,
-                        contentDescription = "Attach photo or file",
-                        onClick = onAttachClick,
+                        icon = LobbyIcons.Smile,
+                        contentDescription = "Emoji & emotes",
+                        onClick = onEmoteClick,
                         contentColor = LobbyColors.ChromeSecondary,
                         size = 40.dp,
                         iconSize = 20.dp,
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (draft.isEmpty()) {
-                        Text(
-                            text = placeholder,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = LobbyColors.MutedForeground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    BasicTextField(
-                        value = draft,
-                        onValueChange = onDraftChange,
-                        maxLines = 5,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = LobbyColors.Foreground),
-                        cursorBrush = SolidColor(LobbyColors.Accent),
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Sentences,
-                            imeAction = ImeAction.Send,
-                        ),
-                        keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
-                        modifier = Modifier.fillMaxWidth(),
+                    LobbyIconButton(
+                        icon = if (mode is ComposerMode.Editing) LobbyIcons.Check else LobbyIcons.Send,
+                        contentDescription = if (mode is ComposerMode.Editing) "Save edit" else "Send",
+                        onClick = onSend,
+                        enabled = canSend,
+                        containerColor = if (canSend) LobbyColors.Primary else LobbyColors.ElevatedHover,
+                        contentColor = if (canSend) LobbyColors.Foreground else LobbyColors.MutedForeground,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        cornerRadius = LobbyRadius.Control,
                     )
                 }
-                LobbyIconButton(
-                    icon = LobbyIcons.Smile,
-                    contentDescription = "7TV Emotes",
-                    onClick = onEmoteClick,
-                    contentColor = LobbyColors.ChromeSecondary,
-                    size = 40.dp,
-                    iconSize = 20.dp,
-                )
-                LobbyIconButton(
-                    icon = if (mode is ComposerMode.Editing) LobbyIcons.Check else LobbyIcons.Send,
-                    contentDescription = if (mode is ComposerMode.Editing) "Save edit" else "Send",
-                    onClick = onSend,
-                    enabled = canSend,
-                    containerColor = if (canSend) LobbyColors.Primary else LobbyColors.ElevatedHover,
-                    contentColor = if (canSend) LobbyColors.Foreground else LobbyColors.MutedForeground,
-                    size = 40.dp,
-                    iconSize = 20.dp,
-                    cornerRadius = LobbyRadius.Control,
-                )
             }
         }
     }

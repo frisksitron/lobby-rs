@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.ImageLoader
 import io.github.frisksitron.lobby.mobile.AudioRouteOption
+import io.github.frisksitron.lobby.mobile.PickResult
 import io.github.frisksitron.lobby.mobile.PickedAttachment
 import io.github.frisksitron.lobby.mobile.consumePendingOpenLobbyOrigin
 import io.github.frisksitron.lobby.mobile.consumePendingShareText
@@ -40,8 +41,9 @@ import uniffi.lobby_ffi.MobileAttachment
 import uniffi.lobby_ffi.MobileEntry
 import uniffi.lobby_ffi.MobileEntryStep
 import uniffi.lobby_ffi.MobileEntryView
+import uniffi.lobby_ffi.MobileHistoryStatus
 import uniffi.lobby_ffi.MobileLobby
-import uniffi.lobby_ffi.MobileLobbyProbe
+import uniffi.lobby_ffi.MobileNoiseEngine
 import uniffi.lobby_ffi.MobileNotificationLevel
 import uniffi.lobby_ffi.MobilePendingMessage
 import uniffi.lobby_ffi.MobilePhase
@@ -49,7 +51,11 @@ import uniffi.lobby_ffi.MobileSearchState
 import uniffi.lobby_ffi.MobileSession
 import uniffi.lobby_ffi.MobileSessionEvent
 import uniffi.lobby_ffi.MobileSessionSnapshot
+import uniffi.lobby_ffi.MobileSevenTvEmote
+import uniffi.lobby_ffi.MobileSevenTvLookup
+import uniffi.lobby_ffi.MobileStage
 import uniffi.lobby_ffi.MobileVoicePhase
+import uniffi.lobby_ffi.MobileVoiceSettings
 import uniffi.lobby_ffi.MobileVoiceState
 import uniffi.lobby_ffi.SessionListener
 
@@ -66,9 +72,18 @@ data class AppUiState(
     val savedLobbies: ImmutableList<MobileLobby> = persistentListOf(),
     val drafts: Map<String, String> = emptyMap(),
     val notificationLevels: Map<String, MobileNotificationLevel> = emptyMap(),
-    val probeInFlight: Boolean = false,
-    val probeResult: MobileLobbyProbe? = null,
-    val probeError: String? = null,
+    val seenBeforeByOrigin: Map<String, String?> = emptyMap(),
+    val voiceSettings: MobileVoiceSettings = MobileVoiceSettings(
+        noiseSuppression = true,
+        noiseEngine = MobileNoiseEngine.STANDARD,
+        echoCancellation = false,
+        compressor = true,
+        compressorAmount = 50u,
+    ),
+    val sevenTvResults: List<MobileSevenTvEmote> = emptyList(),
+    val sevenTvLoading: Boolean = false,
+    val sevenTvError: String? = null,
+    val sevenTvSetName: String? = null,
     val bannerError: String? = null,
     val voiceNotice: String? = null,
 )
@@ -132,6 +147,17 @@ class LobbyAppModel : ViewModel() {
         }
         .toMap()
 
+    private val initialVoiceSettings: MobileVoiceSettings = runCatching { core.voiceSettings() }
+        .getOrDefault(
+            MobileVoiceSettings(
+                noiseSuppression = true,
+                noiseEngine = MobileNoiseEngine.STANDARD,
+                echoCancellation = false,
+                compressor = true,
+                compressorAmount = 50u,
+            ),
+        )
+
     private val _state = MutableStateFlow(
         AppUiState(
             screen = initialScreen,
@@ -139,6 +165,7 @@ class LobbyAppModel : ViewModel() {
             savedLobbies = initialSavedLobbies,
             drafts = initialDrafts,
             notificationLevels = initialNotificationLevels,
+            voiceSettings = initialVoiceSettings,
         ),
     )
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -226,27 +253,9 @@ class LobbyAppModel : ViewModel() {
         }
     }
 
-    fun probeLobby(address: String) {
-        val trimmed = address.trim()
-        if (trimmed.isEmpty()) return
-        _state.update { it.copy(probeInFlight = true, probeResult = null, probeError = null) }
-        viewModelScope.launch(Dispatchers.Default) {
-            runCatching { core.probeLobby(trimmed) }
-                .onSuccess { info ->
-                    _state.update {
-                        it.copy(probeInFlight = false, probeResult = info, probeError = null)
-                    }
-                }
-                .onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            probeInFlight = false,
-                            probeResult = null,
-                            probeError = err.message ?: "Failed to reach Lobby",
-                        )
-                    }
-                }
-        }
+    fun onAppForegrounded() {
+        activeEntry?.windowActive()
+        activeSession?.probeNow()
     }
 
     fun startEntry(prefillAddress: String? = null) {
@@ -338,6 +347,7 @@ class LobbyAppModel : ViewModel() {
     fun entrySubmitCode(code: String) = activeEntry?.submitCode(code)
     fun entryPickName(name: String) = activeEntry?.pickName(name)
     fun entryCheckNow() = activeEntry?.checkNow()
+    fun entryGoTo(stage: MobileStage) = activeEntry?.goTo(stage)
     fun entryBack() = activeEntry?.back()
 
     fun updateDraft(origin: String, text: String) {
@@ -376,6 +386,14 @@ class LobbyAppModel : ViewModel() {
                         nonce = nonce,
                         content = trimmed,
                         queued = queued,
+                        replyToId = replyToMessageId,
+                        replyAuthor = replyToMessageId?.let { id ->
+                            current.messages.firstOrNull { it.id == id }?.authorName
+                        },
+                        replyPreview = replyToMessageId?.let { id ->
+                            current.messages.firstOrNull { it.id == id }?.content
+                        },
+                        attachments = emptyList(),
                     ),
                 )
             }
@@ -405,6 +423,21 @@ class LobbyAppModel : ViewModel() {
 
     fun toggleReaction(messageId: String, emoji: String, currentlyReacted: Boolean) {
         activeSession?.setReaction(messageId, emoji, !currentlyReacted)
+    }
+
+    fun handlePickedAttachment(result: PickResult) {
+        when (result) {
+            is PickResult.Ok -> attachFile(result.attachment)
+            is PickResult.TooLarge -> {
+                activeSession?.reportAttachTooLarge()
+                val mb = (result.limitBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                emitToast("File is larger than the ${mb} MB Lobby limit")
+            }
+            PickResult.Unreadable -> {
+                activeSession?.reportAttachUnreadable()
+                emitToast("Could not read that file")
+            }
+        }
     }
 
     fun attachFile(picked: PickedAttachment) {
@@ -444,6 +477,178 @@ class LobbyAppModel : ViewModel() {
         viewModelScope.launch(Dispatchers.Default) {
             runCatching { core.setNotificationLevel(origin, level) }
             syncPushForLobby(origin)
+        }
+    }
+
+    fun updateVoiceSettings(next: MobileVoiceSettings) {
+        _state.update { it.copy(voiceSettings = next) }
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { core.setVoiceSettings(next) }
+        }
+    }
+
+    fun setMemberVolume(userId: String, percent: Int) {
+        val clamped = percent.coerceIn(0, 200).toUShort()
+        mutateCurrentChatSnapshot { snap ->
+            snap.copy(
+                members = snap.members.map { m ->
+                    if (m.id == userId) m.copy(volumePercent = clamped) else m
+                },
+            )
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { activeSession?.setMemberVolume(userId, clamped) }
+        }
+    }
+
+    fun markSeen(origin: String, messageId: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { core.markSeen(origin, messageId) }
+        }
+    }
+
+    fun clearSeenDivider(origin: String) {
+        _state.update { it.copy(seenBeforeByOrigin = it.seenBeforeByOrigin - origin) }
+    }
+
+    fun uploadProfileBanner(bytes: ByteArray, zoom: Float = 1f, panX: Float = 0f, panY: Float = 0f) {
+        val session = activeSession ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { session.setAvatarBytes(bytes, zoom, panX, panY) }
+                .onSuccess { emitToast("Profile banner updated") }
+                .onFailure { err -> emitToast(err.message ?: "Could not update profile banner") }
+        }
+    }
+
+    fun removeProfileBanner() {
+        activeSession?.removeAvatar()
+        emitToast("Profile banner removed")
+    }
+
+    fun uploadLobbyBanner(bytes: ByteArray, zoom: Float = 1f, panX: Float = 0f, panY: Float = 0f) {
+        val session = activeSession ?: return
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { session.setIconBytes(bytes, zoom, panX, panY) }
+                .onSuccess { emitToast("Lobby banner updated") }
+                .onFailure { err -> emitToast(err.message ?: "Could not update Lobby banner") }
+        }
+    }
+
+    fun removeLobbyBanner() {
+        activeSession?.removeIcon()
+        emitToast("Lobby banner removed")
+    }
+
+    fun makeOwner(userId: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { activeSession?.makeOwner(userId) }
+                .onFailure { err -> emitToast(err.message ?: "Could not transfer ownership") }
+        }
+    }
+
+    fun removeMember(userId: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { activeSession?.removeMember(userId) }
+                .onFailure { err -> emitToast(err.message ?: "Could not remove Member") }
+        }
+    }
+
+    fun handOverAndLeave(userId: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { activeSession?.handOverAndLeave(userId) }
+                .onFailure { err -> emitToast(err.message ?: "Could not hand over ownership") }
+        }
+    }
+
+    fun searchSevenTv(query: String) {
+        val trimmed = query.trim()
+        _state.update {
+            it.copy(
+                sevenTvLoading = true,
+                sevenTvError = null,
+                sevenTvSetName = null,
+            )
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            val isLink = trimmed.startsWith("http://") ||
+                trimmed.startsWith("https://") ||
+                trimmed.equals("global", ignoreCase = true)
+            if (isLink) {
+                runCatching { core.lookupSevenTv(trimmed) }
+                    .onSuccess { found ->
+                        when (found) {
+                            is MobileSevenTvLookup.Emote -> _state.update {
+                                it.copy(
+                                    sevenTvResults = listOf(found.emote),
+                                    sevenTvLoading = false,
+                                    sevenTvError = null,
+                                    sevenTvSetName = null,
+                                )
+                            }
+                            is MobileSevenTvLookup.Set -> _state.update {
+                                it.copy(
+                                    sevenTvResults = found.emotes,
+                                    sevenTvLoading = false,
+                                    sevenTvError = null,
+                                    sevenTvSetName = found.name,
+                                )
+                            }
+                        }
+                    }
+                    .onFailure { err ->
+                        _state.update {
+                            it.copy(
+                                sevenTvLoading = false,
+                                sevenTvError = err.message ?: "Could not reach 7TV",
+                            )
+                        }
+                    }
+            } else {
+                runCatching { core.searchSevenTv(trimmed, 30u) }
+                    .onSuccess { items ->
+                        _state.update {
+                            it.copy(
+                                sevenTvResults = items,
+                                sevenTvLoading = false,
+                                sevenTvError = null,
+                                sevenTvSetName = null,
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _state.update {
+                            it.copy(
+                                sevenTvLoading = false,
+                                sevenTvError = err.message ?: "Could not reach 7TV",
+                            )
+                        }
+                    }
+            }
+        }
+    }
+
+    fun addSevenTvEmote(emote: MobileSevenTvEmote, customName: String? = null) {
+        val name = (customName?.trim()?.takeIf { it.isNotEmpty() } ?: emote.sanitizedName ?: emote.name).trim()
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching {
+                activeSession?.addEmote(
+                    name = name,
+                    sevenTvId = emote.sevenTvId,
+                    width = emote.width,
+                    height = emote.height,
+                    animated = emote.animated,
+                )
+            }
+                .onSuccess { emitToast("Added :$name:") }
+                .onFailure { err -> emitToast(err.message ?: "Could not add emote") }
+        }
+    }
+
+    fun removeEmote(name: String) {
+        viewModelScope.launch(Dispatchers.Default) {
+            runCatching { activeSession?.removeEmote(name) }
+                .onSuccess { emitToast("Removed :$name:") }
+                .onFailure { err -> emitToast(err.message ?: "Could not remove emote") }
         }
     }
 
@@ -714,7 +919,13 @@ class LobbyAppModel : ViewModel() {
         activeSession = null
         val savedLevel = runCatching { core.notificationLevel(origin) }
             .getOrDefault(MobileNotificationLevel.MENTIONS)
-        _state.update { it.copy(notificationLevels = it.notificationLevels + (origin to savedLevel)) }
+        val seenBefore = runCatching { core.seenMessageId(origin) }.getOrNull()
+        _state.update {
+            it.copy(
+                notificationLevels = it.notificationLevels + (origin to savedLevel),
+                seenBeforeByOrigin = it.seenBeforeByOrigin + (origin to seenBefore),
+            )
+        }
         syncPushForLobby(origin)
         runCatching {
             core.connectLobby(
@@ -839,6 +1050,21 @@ class LobbyAppModel : ViewModel() {
                 emitToast(event.reason)
             }
 
+            is MobileSessionEvent.SendRecovered -> {
+                val existing = _state.value.drafts[origin].orEmpty()
+                if (event.draft.isNotBlank() && existing.trim() == event.draft.trim()) {
+                    updateDraft(origin, "")
+                }
+            }
+
+            is MobileSessionEvent.AccessRequestGone -> {
+                // Already reflected in the next snapshot.
+            }
+
+            is MobileSessionEvent.OwnerActed -> {
+                emitToast("Updated Member")
+            }
+
             is MobileSessionEvent.Renamed -> {
                 emitToast("Display name updated to ${event.username}")
             }
@@ -938,6 +1164,8 @@ class LobbyAppModel : ViewModel() {
             hasOlder = false,
             loadingOlder = false,
             historyBeginning = false,
+            historyStatus = MobileHistoryStatus.NotLoaded,
+            ownerActing = false,
             needsAuthReason = null,
             lastIssue = null,
         )

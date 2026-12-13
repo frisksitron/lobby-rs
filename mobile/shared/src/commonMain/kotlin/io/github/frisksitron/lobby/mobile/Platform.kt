@@ -52,11 +52,28 @@ data class PickedAttachment(
     val bytes: ByteArray,
 )
 
-@Composable
-expect fun rememberPhotoPicker(onPicked: (PickedAttachment) -> Unit): () -> Unit
+sealed interface PickResult {
+    data class Ok(val attachment: PickedAttachment) : PickResult
+    data class TooLarge(val limitBytes: Long) : PickResult
+    data object Unreadable : PickResult
+}
 
 @Composable
-expect fun rememberDocumentPicker(onPicked: (PickedAttachment) -> Unit): () -> Unit
+expect fun rememberPhotoPicker(
+    maxBytes: Long = 0L,
+    onResult: (PickResult) -> Unit,
+): () -> Unit
+
+@Composable
+expect fun rememberImageOnlyPicker(
+    onResult: (PickResult) -> Unit,
+): () -> Unit
+
+@Composable
+expect fun rememberDocumentPicker(
+    maxBytes: Long = 0L,
+    onResult: (PickResult) -> Unit,
+): () -> Unit
 
 expect fun shareAttachmentFile(path: String, mimeType: String, name: String): Boolean
 

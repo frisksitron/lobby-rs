@@ -24,6 +24,7 @@ import io.github.frisksitron.lobby.mobile.model.LobbyAppModel
 import io.github.frisksitron.lobby.mobile.ui.LobbyApp
 
 class MainActivity : ComponentActivity() {
+    private var appModel: LobbyAppModel? = null
     private var pendingPermissionCallback: ((Map<String, Boolean>) -> Unit)? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -52,13 +53,14 @@ class MainActivity : ComponentActivity() {
             permissionLauncher.launch(permissions)
         }
         captureIntent(intent)
-        val appModel = ViewModelProvider(this)[LobbyAppModel::class.java]
-        splashScreen.setKeepOnScreenCondition { !appModel.startupReady.value }
+        val model = ViewModelProvider(this)[LobbyAppModel::class.java]
+        appModel = model
+        splashScreen.setKeepOnScreenCondition { !model.startupReady.value }
         splashScreen.setOnExitAnimationListener { splashViewProvider ->
             animateSplashExit(splashViewProvider)
         }
         setContent {
-            LobbyApp(model = appModel)
+            LobbyApp(model = model)
         }
     }
 
@@ -109,6 +111,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         LobbyAndroid.setForeground(true)
+        appModel?.onAppForegrounded()
     }
 
     override fun onStop() {
@@ -132,6 +135,16 @@ class MainActivity : ComponentActivity() {
         val openOrigin = intent.getStringExtra(LobbyAndroid.EXTRA_LOBBY_ORIGIN)
         if (!openOrigin.isNullOrBlank()) {
             LobbyAndroid.setPendingOpenLobbyOrigin(openOrigin)
+        }
+        if (intent.action == Intent.ACTION_VIEW) {
+            val data = intent.data
+            if (data != null && data.scheme.equals("lobby", ignoreCase = true)) {
+                val host = data.host?.trim().orEmpty()
+                if (host.isNotEmpty()) {
+                    val port = if (data.port > 0) ":${data.port}" else ""
+                    LobbyAndroid.setPendingOpenLobbyOrigin("https://$host$port")
+                }
+            }
         }
     }
 

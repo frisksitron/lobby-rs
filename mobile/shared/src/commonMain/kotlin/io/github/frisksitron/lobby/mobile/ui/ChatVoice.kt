@@ -88,6 +88,7 @@ internal fun VoiceSection(
     onToggleDeafen: () -> Unit,
     onToggleSpeakerphone: () -> Unit,
     onOpenAudioRoutes: () -> Unit,
+    onMemberClick: (MobileMember) -> Unit = {},
 ) {
     val haptics = rememberHaptics()
     val voice = snapshot.voice
@@ -346,6 +347,7 @@ internal fun VoiceSection(
                                 inVoiceGroup = true,
                                 localInVoice = active,
                                 connecting = member.id == snapshot.meId && voice.phase == MobileVoicePhase.JOINING,
+                                onClick = { onMemberClick(member) },
                             )
                         }
                     }
@@ -388,9 +390,9 @@ private fun VoiceControlIconButton(
 }
 
 /**
- * Desktop-faithful `MemberRow` (`crates/lobby-desktop/src/components/member_row.rs`):
- * rounded card backed by the Member's full-bleed `right_fade_banner`, with presence dot
- * on the left, live Screen Share badge, crisp speaking or banner rim, and Voice status icons.
+ * Desktop-faithful `MemberRow` (`crates/lobby-desktop/src/components/members/row.rs`):
+ * uniform full-bleed 6:1 banner card (100% opaque image or `#2D3047` default backdrop),
+ * drop-shadowed label, presence dot, owner crown, LIVE badge, speaking rim, and Voice icons.
  */
 @Composable
 internal fun MemberBannerRow(
@@ -400,33 +402,22 @@ internal fun MemberBannerRow(
     inVoiceGroup: Boolean,
     localInVoice: Boolean = false,
     connecting: Boolean = false,
+    onClick: (() -> Unit)? = null,
 ) {
     val banner = rememberBannerBitmap(origin, member.avatarBlobId)
-    val bannerInitiallyPresent = remember(origin, member.avatarBlobId) { banner != null }
-    val bannerAlpha by animateFloatAsState(
-        targetValue = if (banner != null) 1f else 0f,
-        animationSpec = tween(if (bannerInitiallyPresent) 0 else 180),
-        label = "memberBannerAlpha",
-    )
     val offline = member.presence == MobilePresence.OFFLINE
+    val dimmed = offline && !inVoiceGroup
     val speaking = member.inVoice && member.speaking && !member.muted && !connecting
     val radius = if (inVoiceGroup) LobbyRadius.Control else LobbyRadius.Page
     val shape = RoundedCornerShape(radius)
-    val rowHeight = when {
-        banner != null && !inVoiceGroup -> 70.dp
-        banner != null -> 60.dp
-        inVoiceGroup -> 44.dp
-        else -> 42.dp
-    }
-    val surfaceColor = if (inVoiceGroup) LobbyColors.VoiceCard else LobbyColors.Sheet
-    val baseFill = if (inVoiceGroup) LobbyColors.VoiceControlWell else Color.Transparent
+    val rowHeight = if (inVoiceGroup) 44.dp else 46.dp
 
     val rimColor by animateColorAsState(
         targetValue = when {
             speaking -> LobbyColors.Success.copy(alpha = 0.90f)
             connecting -> LobbyColors.Accent.copy(alpha = 0.45f)
-            banner != null -> Color.White.copy(alpha = 0.10f)
-            else -> Color.Transparent
+            dimmed -> Color.White.copy(alpha = 0.08f)
+            else -> Color.White.copy(alpha = 0.12f)
         },
         animationSpec = tween(160),
         label = "memberRimColor",
@@ -437,19 +428,24 @@ internal fun MemberBannerRow(
             .fillMaxWidth()
             .height(rowHeight)
             .clip(shape)
-            .background(if (banner != null) surfaceColor else baseFill),
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(color = LobbyColors.Accent),
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
     ) {
-        if (banner != null) {
-            RightFadeBannerBackdrop(
-                bitmap = banner,
-                surface = LobbyColors.Sheet,
-                cornerRadius = radius,
-                dimmed = offline && !inVoiceGroup,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(bannerAlpha),
-            )
-        }
+        FullBleedBannerBackdrop(
+            bitmap = banner,
+            cornerRadius = radius,
+            dimmed = dimmed,
+            modifier = Modifier.fillMaxSize(),
+        )
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -457,32 +453,46 @@ internal fun MemberBannerRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val dotCutout = when {
-                banner != null -> LobbyColors.Sheet
-                inVoiceGroup -> LobbyColors.VoiceControlWell.compositeOver(LobbyColors.VoiceCard)
-                else -> LobbyColors.Sheet
-            }
             PresenceDot(
                 presence = member.presence,
                 size = 9.dp,
-                cutout = dotCutout,
+                cutout = if (banner == null) LobbyColors.BannerDefault else LobbyColors.Sheet,
             )
 
-            Text(
+            BannerShadowedText(
                 text = member.username,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (banner != null || speaking) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (offline && !inVoiceGroup) LobbyColors.MutedForeground else LobbyColors.Foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fontWeight = if (!dimmed) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (dimmed) LobbyColors.ChromeSecondary else LobbyColors.Foreground,
+                shadowed = !dimmed,
                 modifier = Modifier.weight(1f),
             )
 
+            if (member.isOwner) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.42f),
+                    shape = RoundedCornerShape(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = LobbyIcons.Crown,
+                            contentDescription = "Owner",
+                            tint = LobbyColors.IdleYellow,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                }
+            }
+
             if (member.sharingScreen) {
                 Surface(
-                    color = LobbyColors.LiveRed.copy(alpha = 0.20f),
+                    color = LobbyColors.LiveRed.copy(alpha = 0.25f),
                     shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(1.dp, LobbyColors.LiveRed.copy(alpha = 0.50f)),
+                    border = BorderStroke(1.dp, LobbyColors.LiveRed.copy(alpha = 0.55f)),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -508,16 +518,11 @@ internal fun MemberBannerRow(
                 if (inVoiceGroup) {
                     val showVoiceMarks = !(isMe && localInVoice) && (member.deafened || member.muted)
                     if (showVoiceMarks) {
-                        val marksModifier = if (banner != null) {
-                            Modifier
-                                .clip(CircleShape)
-                                .background(LobbyColors.VoiceControlWell)
-                                .padding(horizontal = 7.dp, vertical = 5.dp)
-                        } else {
-                            Modifier
-                        }
                         Row(
-                            modifier = marksModifier,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.42f))
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
@@ -547,7 +552,7 @@ internal fun MemberBannerRow(
                         else -> "In Voice"
                     }
                     Surface(
-                        color = if (member.speaking) LobbyColors.Success else LobbyColors.VoiceCard,
+                        color = if (member.speaking) LobbyColors.Success else Color.Black.copy(alpha = 0.42f),
                         shape = RoundedCornerShape(7.dp),
                     ) {
                         Text(

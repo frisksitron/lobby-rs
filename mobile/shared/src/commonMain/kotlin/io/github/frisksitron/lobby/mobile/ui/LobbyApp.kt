@@ -148,6 +148,7 @@ fun LobbyApp(model: LobbyAppModel = viewModel { LobbyAppModel() }) {
                                     onSubmitCode = { model.entrySubmitCode(it) },
                                     onPickName = { model.entryPickName(it) },
                                     onCheckNow = { model.entryCheckNow() },
+                                    onGoTo = { model.entryGoTo(it) },
                                     onBack = { model.entryBack() },
                                 )
                             }
@@ -156,14 +157,27 @@ fun LobbyApp(model: LobbyAppModel = viewModel { LobbyAppModel() }) {
                         ScreenRoute.CHAT -> {
                             val chatScreen = (state.screen as? AppScreen.Chat) ?: lastChat
                             if (chatScreen != null) {
+                                val origin = chatScreen.snapshot.origin
                                 ChatScreen(
                                     snapshot = chatScreen.snapshot,
-                                    draft = state.drafts[chatScreen.snapshot.origin].orEmpty(),
-                                    onDraftChange = { model.updateDraft(chatScreen.snapshot.origin, it) },
+                                    draft = state.drafts[origin].orEmpty(),
+                                    onDraftChange = { model.updateDraft(origin, it) },
+                                    seenBeforeId = state.seenBeforeByOrigin[origin],
+                                    onMarkSeen = { messageId -> model.markSeen(origin, messageId) },
+                                    onClearSeenDivider = { model.clearSeenDivider(origin) },
                                     voiceNotice = state.voiceNotice,
+                                    voiceSettings = state.voiceSettings,
+                                    onUpdateVoiceSettings = { model.updateVoiceSettings(it) },
                                     speakerphoneOn = speakerphoneOn,
                                     audioRouteLabel = audioRouteLabel,
                                     availableAudioRoutes = availableRoutes,
+                                    sevenTvResults = state.sevenTvResults,
+                                    sevenTvLoading = state.sevenTvLoading,
+                                    sevenTvError = state.sevenTvError,
+                                    sevenTvSetName = state.sevenTvSetName,
+                                    onSearchSevenTv = { model.searchSevenTv(it) },
+                                    onAddSevenTvEmote = { model.addSevenTvEmote(it) },
+                                    onRemoveEmote = { model.removeEmote(it) },
                                     onBackToLobbies = { model.backToLobbies() },
                                     onSendMessage = { text, replyTo -> model.sendMessage(text, replyTo) },
                                     onEditMessage = { id, content -> model.editMessage(id, content) },
@@ -171,22 +185,34 @@ fun LobbyApp(model: LobbyAppModel = viewModel { LobbyAppModel() }) {
                                     onToggleReaction = { id, emoji, reacted ->
                                         model.toggleReaction(id, emoji, reacted)
                                     },
-                                    onAttachFile = { picked -> model.attachFile(picked) },
+                                    onAttachResult = { result -> model.handlePickedAttachment(result) },
                                     onRetryAttachment = { id -> model.retryAttachment(id) },
                                     onRemoveAttachment = { id -> model.removeAttachment(id) },
                                     onSearch = { q -> model.searchMessages(q) },
                                     onSearchMore = { model.searchMoreMessages() },
                                     onClearSearch = { model.clearSearch() },
-                                    notificationLevel = state.notificationLevels[chatScreen.snapshot.origin]
+                                    notificationLevel = state.notificationLevels[origin]
                                         ?: MobileNotificationLevel.MENTIONS,
                                     onSetNotificationLevel = { level ->
-                                        model.setNotificationLevel(chatScreen.snapshot.origin, level)
+                                        model.setNotificationLevel(origin, level)
                                     },
                                     onSetDnd = { dnd -> model.setDnd(dnd) },
                                     onRename = { name -> model.renameMe(name) },
+                                    onSetMemberVolume = { userId, vol -> model.setMemberVolume(userId, vol) },
+                                    onUploadProfileBanner = { bytes, zoom, panX, panY ->
+                                        model.uploadProfileBanner(bytes, zoom, panX, panY)
+                                    },
+                                    onRemoveProfileBanner = { model.removeProfileBanner() },
+                                    onUploadLobbyBanner = { bytes, zoom, panX, panY ->
+                                        model.uploadLobbyBanner(bytes, zoom, panX, panY)
+                                    },
+                                    onRemoveLobbyBanner = { model.removeLobbyBanner() },
+                                    onMakeOwner = { model.makeOwner(it) },
+                                    onRemoveMember = { model.removeMember(it) },
                                     onLeaveLobby = { model.leaveLobby() },
-                                    onShareAttachment = { att -> model.shareAttachment(chatScreen.snapshot.origin, att) },
-                                    onSaveAttachment = { att -> model.saveAttachment(chatScreen.snapshot.origin, att) },
+                                    onHandOverAndLeave = { model.handOverAndLeave(it) },
+                                    onShareAttachment = { att -> model.shareAttachment(origin, att) },
+                                    onSaveAttachment = { att -> model.saveAttachment(origin, att) },
                                     onShowToast = { msg -> model.emitToast(msg) },
                                     onLoadOlder = { model.loadOlderMessages() },
                                     onRetry = { model.retryConnection() },
@@ -200,7 +226,7 @@ fun LobbyApp(model: LobbyAppModel = viewModel { LobbyAppModel() }) {
                                     onVouch = { model.vouch(it) },
                                     onDecline = { model.decline(it) },
                                     onSignOut = { model.signOut() },
-                                    onSignInAgain = { model.startEntry(prefillAddress = chatScreen.snapshot.origin) },
+                                    onSignInAgain = { model.startEntry(prefillAddress = origin) },
                                 )
                             }
                         }
@@ -477,7 +503,7 @@ private fun HomeScreen(
             containerColor = LobbyColors.Popover,
             titleContentColor = LobbyColors.Foreground,
             textContentColor = LobbyColors.ChromeSecondary,
-            shape = RoundedCornerShape(LobbyRadius.Surface),
+            shape = RoundedCornerShape(LobbyRadius.Overlay),
             title = {
                 Text(
                     text = "Remove ${lobby.name}?",
@@ -519,29 +545,24 @@ private fun SavedLobbyCard(
 ) {
     val banner = rememberBannerBitmap(lobby.origin, lobby.iconBlobId)
     val shape = RoundedCornerShape(LobbyRadius.Page)
-    val rimColor = if (banner != null) Color.White.copy(alpha = 0.12f) else LobbyColors.Border
     var menuExpanded by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (banner != null) 76.dp else 64.dp)
+            .height(72.dp)
             .clip(shape)
-            .background(LobbyColors.Sheet)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(color = LobbyColors.Accent),
                 onClick = onClick,
             ),
     ) {
-        if (banner != null) {
-            RightFadeBannerBackdrop(
-                bitmap = banner,
-                surface = LobbyColors.Sheet,
-                cornerRadius = LobbyRadius.Page,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        FullBleedBannerBackdrop(
+            bitmap = banner,
+            cornerRadius = LobbyRadius.Page,
+            modifier = Modifier.fillMaxSize(),
+        )
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -553,28 +574,26 @@ private fun SavedLobbyCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
+                BannerShadowedText(
                     text = lobby.name,
                     style = MaterialTheme.typography.titleMedium,
                     color = LobbyColors.Foreground,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
+                    BannerShadowedText(
                         text = lobby.origin.removePrefix("https://").removePrefix("http://"),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (banner != null) LobbyColors.ChromeSecondary else LobbyColors.MutedForeground,
+                        color = LobbyColors.ChromeSecondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (hasDraft) {
                         Surface(
-                            color = LobbyColors.AccentSubtle,
+                            color = Color.Black.copy(alpha = 0.45f),
                             shape = RoundedCornerShape(6.dp),
                         ) {
                             Text(
@@ -593,10 +612,10 @@ private fun SavedLobbyCard(
                     icon = LobbyIcons.MoreVertical,
                     contentDescription = "Lobby options",
                     onClick = { menuExpanded = true },
-                    containerColor = if (banner != null) Color(0x550B0E17) else Color.Transparent,
-                    contentColor = LobbyColors.ChromeSecondary,
-                    size = 44.dp,
-                    iconSize = 20.dp,
+                    containerColor = Color.Black.copy(alpha = 0.42f),
+                    contentColor = LobbyColors.Foreground,
+                    size = 40.dp,
+                    iconSize = 19.dp,
                 )
                 DropdownMenu(
                     expanded = menuExpanded,
@@ -632,7 +651,7 @@ private fun SavedLobbyCard(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .border(1.dp, rimColor, shape),
+                .border(1.dp, Color.White.copy(alpha = 0.12f), shape),
         )
     }
 }

@@ -38,8 +38,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -393,68 +395,78 @@ actual fun openExternalUrl(url: String) {
     }
 }
 
-private const val MAX_PICKED_ATTACHMENT_BYTES = 25 * 1024 * 1024
+private const val DEFAULT_MAX_PICKED_BYTES = 10L * 1024L * 1024L
+private const val BANNER_MAX_SOURCE_BYTES = 25L * 1024L * 1024L
 
 private fun safeAttachmentName(name: String): String {
     val cleaned = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim()
     return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "attachment" else cleaned
 }
 
-private fun readPickedUri(context: Context, uri: Uri): PickedAttachment? = runCatching {
-    var displayName: String? = null
-    var reportedSize: Long? = null
-    context.contentResolver.query(
-        uri,
-        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-        null,
-        null,
-        null,
-    )?.use { cursor ->
-        if (cursor.moveToFirst()) {
-            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
-            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) reportedSize = cursor.getLong(sizeIdx)
+private fun readPickedUri(context: Context, uri: Uri, maxBytes: Long): PickResult {
+    val limit = if (maxBytes > 0L) maxBytes else DEFAULT_MAX_PICKED_BYTES
+    return runCatching {
+        var displayName: String? = null
+        var reportedSize: Long? = null
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) reportedSize = cursor.getLong(sizeIdx)
+            }
         }
-    }
-    if ((reportedSize ?: 0L) > MAX_PICKED_ATTACHMENT_BYTES) {
-        return null
-    }
-    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
-        var total = 0
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            total += n
-            if (total > MAX_PICKED_ATTACHMENT_BYTES) return null
-            out.write(buf, 0, n)
+        if ((reportedSize ?: 0L) > limit) {
+            return PickResult.TooLarge(limit)
         }
-        out.toByteArray()
-    } ?: return null
-    val fallbackExt = when (context.contentResolver.getType(uri)) {
-        "image/jpeg" -> ".jpg"
-        "image/png" -> ".png"
-        "image/webp" -> ".webp"
-        "image/gif" -> ".gif"
-        "video/mp4" -> ".mp4"
-        else -> ".bin"
-    }
-    val name = displayName?.takeIf { it.isNotBlank() } ?: "attachment$fallbackExt"
-    PickedAttachment(name = name, bytes = bytes)
-}.getOrNull()
+        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > limit) return PickResult.TooLarge(limit)
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: return PickResult.Unreadable
+        val fallbackExt = when (context.contentResolver.getType(uri)) {
+            "image/jpeg" -> ".jpg"
+            "image/png" -> ".png"
+            "image/webp" -> ".webp"
+            "image/gif" -> ".gif"
+            "video/mp4" -> ".mp4"
+            else -> ".bin"
+        }
+        val name = displayName?.takeIf { it.isNotBlank() } ?: "attachment$fallbackExt"
+        PickResult.Ok(PickedAttachment(name = name, bytes = bytes))
+    }.getOrElse { PickResult.Unreadable }
+}
 
 @Composable
-actual fun rememberPhotoPicker(onPicked: (PickedAttachment) -> Unit): () -> Unit {
+actual fun rememberPhotoPicker(
+    maxBytes: Long,
+    onResult: (PickResult) -> Unit,
+): () -> Unit {
     val scope = rememberCoroutineScope()
+    val currentMax by rememberUpdatedState(maxBytes)
+    val currentOnResult by rememberUpdatedState(onResult)
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             val ctx = LobbyAndroid.requireContext()
+            val limit = currentMax
             scope.launch(Dispatchers.IO) {
-                readPickedUri(ctx, uri)?.let(onPicked)
+                currentOnResult(readPickedUri(ctx, uri, limit))
             }
         }
     }
@@ -468,15 +480,46 @@ actual fun rememberPhotoPicker(onPicked: (PickedAttachment) -> Unit): () -> Unit
 }
 
 @Composable
-actual fun rememberDocumentPicker(onPicked: (PickedAttachment) -> Unit): () -> Unit {
+actual fun rememberImageOnlyPicker(
+    onResult: (PickResult) -> Unit,
+): () -> Unit {
     val scope = rememberCoroutineScope()
+    val currentOnResult by rememberUpdatedState(onResult)
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            val ctx = LobbyAndroid.requireContext()
+            scope.launch(Dispatchers.IO) {
+                currentOnResult(readPickedUri(ctx, uri, BANNER_MAX_SOURCE_BYTES))
+            }
+        }
+    }
+    return remember(launcher) {
+        {
+            launcher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            )
+        }
+    }
+}
+
+@Composable
+actual fun rememberDocumentPicker(
+    maxBytes: Long,
+    onResult: (PickResult) -> Unit,
+): () -> Unit {
+    val scope = rememberCoroutineScope()
+    val currentMax by rememberUpdatedState(maxBytes)
+    val currentOnResult by rememberUpdatedState(onResult)
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
             val ctx = LobbyAndroid.requireContext()
+            val limit = currentMax
             scope.launch(Dispatchers.IO) {
-                readPickedUri(ctx, uri)?.let(onPicked)
+                currentOnResult(readPickedUri(ctx, uri, limit))
             }
         }
     }
