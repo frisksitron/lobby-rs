@@ -579,6 +579,7 @@ fn render_active(
             )
     });
 
+    let has_click = on_click.is_some();
     let mut card = div()
         .id(("notification-item", seq))
         .test_support()
@@ -586,14 +587,16 @@ fn render_active(
         .role(role)
         .aria_label(aria_label)
         .when_some(on_click, |d, on_click| {
-            d.cursor_pointer().on_click(move |ev, window, cx| {
+            d.on_click(move |ev, window, cx| {
                 on_click(ev, window, cx);
             })
         })
         .child(body)
         .children(close_btn);
     *card.style() = n.style.clone();
-    under(card, defaults).into_any_element()
+    under(card, defaults)
+        .when(has_click, |d| d.cursor_pointer())
+        .into_any_element()
 }
 
 fn render_ghost(
@@ -618,12 +621,9 @@ fn render_ghost(
         .bg(theme.popover)
         .text_color(theme.popover_foreground)
         .shadow(shadow.to_vec());
-    let mut card = div()
-        .id(("notification-leaving", ghost.seq))
-        .opacity(opacity)
-        .child(body);
+    let mut card = div().id(("notification-leaving", ghost.seq)).child(body);
     *card.style() = ghost.style.clone();
-    under(card, defaults).into_any_element()
+    under(card, defaults).opacity(opacity).into_any_element()
 }
 
 fn default_toast_body(

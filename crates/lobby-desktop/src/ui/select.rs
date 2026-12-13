@@ -399,6 +399,12 @@ impl<T: SelectItem> RenderOnce for Select<T> {
         let focus_visible = !self.disabled && is_handle_focus_visible(&focus_handle, window, cx);
 
         let own = StyleRefinement::default()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .min_w_0()
             .w_full()
             .h(u(PAGE_CONTROL_H))
             .px(u(TRIGGER_PAD_X))
@@ -415,19 +421,13 @@ impl<T: SelectItem> RenderOnce for Select<T> {
             .text_color(if has_value { fg } else { muted });
 
         let bounds_sink = trigger_bounds.clone();
-        let mut trigger = h_flex()
+        let mut trigger = div()
             .id(trigger_id.clone())
-            .justify_between()
-            .gap_2()
-            .min_w_0()
             .track_focus(&focus_handle)
             .role(Role::ComboBox)
             .aria_label(aria_label.clone())
             .aria_expanded(is_open)
             .when_some(selected_label.clone(), |el, value| el.aria_value(value))
-            .when(!self.disabled, |el| {
-                el.cursor_pointer().hover(move |s| s.bg(hover_bg))
-            })
             .on_prepaint(move |bounds, _, _| {
                 bounds_sink.set(bounds);
             })
@@ -441,7 +441,9 @@ impl<T: SelectItem> RenderOnce for Select<T> {
             );
 
         *trigger.style() = self.style;
-        trigger = under(trigger, own);
+        trigger = under(trigger, own).when(!self.disabled, |el| {
+            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+        });
 
         if !self.disabled {
             let state_click = self.state.clone();

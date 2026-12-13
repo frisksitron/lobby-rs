@@ -305,7 +305,7 @@ pub struct ThemeNotificationMargins {
 impl Default for ThemeNotificationMargins {
     fn default() -> Self {
         Self {
-            top: px(16.),    // px: default toast margin
+            top: px(48.),    // px: clear the title bar by default
             right: px(16.),  // px: default toast margin
             bottom: px(16.), // px: default toast margin
             left: px(16.),   // px: default toast margin

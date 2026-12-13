@@ -92,6 +92,7 @@ impl RenderOnce for DialogFooter {
             .flex_row()
             .items_center()
             .justify_end()
+            .w_full()
             .gap(u(8.));
         let mut row = div().children(self.children);
         *row.style() = self.style;
@@ -555,8 +556,8 @@ pub(crate) fn render_active_dialog(
             .role(Role::Button)
             .aria_label("Close")
             .absolute()
-            .top(u(12.))
-            .right(u(12.))
+            .top(u(16.))
+            .right(u(16.))
             .size(u(CLOSE_SIZE))
             .rounded_full()
             .flex()
@@ -672,8 +673,7 @@ pub(crate) fn render_active_dialog(
             .gap(u(16.))
             .children(header)
             .children(body)
-            .children(built.footer)
-            .children(close_btn),
+            .children(built.footer),
     );
 
     let mut card = div()
@@ -683,8 +683,6 @@ pub(crate) fn render_active_dialog(
         .role(role)
         .aria_label(label)
         .track_focus(&active.focus_handle)
-        .opacity(progress)
-        .mt(slide_y)
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
@@ -721,10 +719,13 @@ pub(crate) fn render_active_dialog(
                 }
             })
         })
-        .child(inner_content);
+        .child(inner_content)
+        .children(close_btn);
     *card.style() = built.style;
-    let card =
-        under(card, card_defaults).focus_trap(("dialog-focus-trap", id.0), &active.focus_handle);
+    let card = under(card, card_defaults)
+        .opacity(progress)
+        .mt(slide_y)
+        .focus_trap(("dialog-focus-trap", id.0), &active.focus_handle);
 
     div()
         .id(("dialog-instance", id.0))
@@ -799,8 +800,6 @@ pub(crate) fn render_leaving_dialog(
         .shadow(dialog_shadow(&theme));
 
     let mut card = div()
-        .opacity(alpha)
-        .mt(slide_y)
         .when_some(snap.title.clone(), |d, title| {
             d.child(
                 div()
@@ -819,7 +818,7 @@ pub(crate) fn render_leaving_dialog(
             )
         });
     *card.style() = snap.style.clone();
-    let card = under(card, card_defaults);
+    let card = under(card, card_defaults).opacity(alpha).mt(slide_y);
 
     Some(
         div()

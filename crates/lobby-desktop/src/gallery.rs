@@ -11,14 +11,15 @@ use gpui::{
 };
 
 use crate::{
+    appearance,
     assets::LobbyAssets,
     fonts, host,
     scale::{CONTROL_RADIUS, u},
     ui::{
         self, ActiveTheme as _, Avatar, AvatarFallback, ContextMenuExt as _, DialogFooter,
         IconName, OtpInput, OtpState, Popover, PopupMenuItem, Radio, RadioGroup, RadioSwitch, Room,
-        Root, Scrollbar, Select, SelectOption, SelectState, Slider, SliderState, Surface,
-        TestSupportExt as _, WindowExt as _,
+        Root, Scrollbar, Select, SelectOption, SelectState, Skeleton, Slider, SliderState, Spinner,
+        Surface, TestSupportExt as _, WindowExt as _,
         input::{InputAccessibility, InputState, TextareaState},
         markdown::MarkdownView,
         message_scroller::{MessageScroller, MessageScrollerState},
@@ -262,6 +263,7 @@ impl Render for GalleryView {
             )
             .child(
                 ui::Button::new("gallery-btn-other")
+                    .variant(ui::Variant::Other)
                     .size(ui::Size::Page)
                     .label("Other")
                     .on_click(|_, _, _| {}),
@@ -283,6 +285,7 @@ impl Render for GalleryView {
             )
             .child(
                 ui::Button::new("gallery-btn-disabled")
+                    .variant(ui::Variant::Other)
                     .size(ui::Size::Page)
                     .label("Disabled")
                     .disabled(true),
@@ -318,17 +321,41 @@ impl Render for GalleryView {
                             .gap(u(10.))
                             .children((0..2).map(|ix| {
                                 let label = if ix == 0 { "First" } else { "Second" };
+                                let checked = self.radio_pick == ix;
                                 let weak_radio = cx.weak_entity();
+                                let ring_color = if checked { theme.primary } else { theme.input };
                                 Radio::new(("gallery-radio", ix))
-                                    .checked(self.radio_pick == ix)
+                                    .checked(checked)
                                     .accessibility_label(label)
                                     .set_position(ix + 1, 2)
+                                    .flex()
+                                    .items_center()
+                                    .gap(u(6.))
+                                    .cursor_pointer()
                                     .on_change(move |_, _, _, cx| {
                                         let _ = weak_radio.update(cx, |this, cx| {
                                             this.radio_pick = ix;
                                             cx.notify();
                                         });
                                     })
+                                    .child(
+                                        div()
+                                            .size(u(16.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(ring_color)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(checked, |d| {
+                                                d.child(
+                                                    div()
+                                                        .size(u(8.))
+                                                        .rounded_full()
+                                                        .bg(theme.primary),
+                                                )
+                                            }),
+                                    )
                                     .child(div().text_sm().child(label))
                             })),
                     ),
@@ -373,6 +400,7 @@ impl Render for GalleryView {
             .gap(u(8.))
             .child(
                 ui::Button::new("gallery-open-dialog")
+                    .variant(ui::Variant::Other)
                     .size(ui::Size::Page)
                     .label("Dialog")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -381,6 +409,7 @@ impl Render for GalleryView {
             )
             .child(
                 ui::Button::new("gallery-open-alert")
+                    .variant(ui::Variant::Other)
                     .size(ui::Size::Page)
                     .label("Alert")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -389,6 +418,7 @@ impl Render for GalleryView {
             )
             .child(
                 ui::Button::new("gallery-open-toast")
+                    .variant(ui::Variant::Other)
                     .size(ui::Size::Page)
                     .label("Toast")
                     .on_click(|_, window, cx| {
@@ -402,6 +432,7 @@ impl Render for GalleryView {
                 Popover::new("gallery-popover")
                     .trigger(
                         ui::Button::new("gallery-popover-trigger")
+                            .variant(ui::Variant::Other)
                             .size(ui::Size::Page)
                             .label("Popover"),
                     )
@@ -464,7 +495,9 @@ impl Render for GalleryView {
                             .bg(theme.accent)
                             .fallback(AvatarFallback::new().child("AL")),
                     )
-                    .child(div().text_sm().child("Avatar + Markdown + MessageScroller")),
+                    .child(div().text_sm().child("Avatar, Spinner, Skeleton & Markdown"))
+                    .child(Spinner::new().size(u(16.)))
+                    .child(Skeleton::new().w(u(80.)).h(u(14.)).rounded(u(CONTROL_RADIUS))),
             )
             .child(MarkdownView::new(
                 "gallery-md",
@@ -515,6 +548,7 @@ pub fn run() {
         .run(|cx: &mut App| {
             ui::init(cx);
             fonts::install(cx);
+            appearance::apply(&lobby_client::Settings::default(), cx);
             let base_rem = crate::scale::BASE_REM.into();
             let bounds = WindowBounds::centered(
                 None,
