@@ -89,6 +89,16 @@ private enum class NoiseChoice(val label: String) {
     STRONG("Strong"),
 }
 
+private enum class CompressorChoice(val label: String) {
+    OFF("Off"),
+    STANDARD("Standard"),
+    STRONG("Strong"),
+}
+
+private const val COMPRESSOR_STANDARD_AMOUNT: UByte = 50u
+private const val COMPRESSOR_STRONG_AMOUNT: UByte = 80u
+private const val COMPRESSOR_STRONG_FROM: UByte = 65u
+
 private enum class BannerTarget { PROFILE, LOBBY }
 
 private data class PendingBannerCrop(
@@ -349,8 +359,18 @@ internal fun MembersAndSettingsSheet(
 
                     HorizontalDivider(color = LobbyColors.Border)
 
-                    // Voice DSP settings (live mid-call via shared DspControl!) + Voice stats
+                    // Voice DSP settings (live mid-call via shared DspControl) + Voice stats
                     SettingsEyebrow("VOICE")
+                    SettingsSwitchRow(
+                        icon = LobbyIcons.Volume2,
+                        label = "Cancel echo from speakers",
+                        checked = voiceSettings.echoCancellation,
+                        onCheckedChange = {
+                            haptics(HapticKind.TOGGLE)
+                            onUpdateVoiceSettings(voiceSettings.copy(echoCancellation = it))
+                        },
+                    )
+
                     val currentNoise = if (!voiceSettings.noiseSuppression) {
                         NoiseChoice.OFF
                     } else {
@@ -362,7 +382,7 @@ internal fun MembersAndSettingsSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Noise suppression",
+                            text = "Reduce background noise",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LobbyColors.Foreground,
                         )
@@ -391,25 +411,37 @@ internal fun MembersAndSettingsSheet(
                         )
                     }
 
-                    SettingsSwitchRow(
-                        icon = LobbyIcons.Volume2,
-                        label = "Echo cancellation (speakerphone)",
-                        checked = voiceSettings.echoCancellation,
-                        onCheckedChange = {
-                            haptics(HapticKind.TOGGLE)
-                            onUpdateVoiceSettings(voiceSettings.copy(echoCancellation = it))
-                        },
-                    )
-
-                    SettingsSwitchRow(
-                        icon = LobbyIcons.Sliders,
-                        label = "Voice leveler (compressor)",
-                        checked = voiceSettings.compressor,
-                        onCheckedChange = {
-                            haptics(HapticKind.TOGGLE)
-                            onUpdateVoiceSettings(voiceSettings.copy(compressor = it))
-                        },
-                    )
+                    val currentCompressor = when {
+                        !voiceSettings.compressor -> CompressorChoice.OFF
+                        voiceSettings.compressorAmount < COMPRESSOR_STRONG_FROM -> CompressorChoice.STANDARD
+                        else -> CompressorChoice.STRONG
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Even out loud and quiet speech",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LobbyColors.Foreground,
+                        )
+                        LobbyRadioSwitch(
+                            options = CompressorChoice.entries.map { it to it.label },
+                            selected = currentCompressor,
+                            onSelect = { choice ->
+                                haptics(HapticKind.TICK)
+                                val next = when (choice) {
+                                    CompressorChoice.OFF -> voiceSettings.copy(compressor = false)
+                                    CompressorChoice.STANDARD -> voiceSettings.copy(
+                                        compressor = true,
+                                        compressorAmount = COMPRESSOR_STANDARD_AMOUNT,
+                                    )
+                                    CompressorChoice.STRONG -> voiceSettings.copy(
+                                        compressor = true,
+                                        compressorAmount = COMPRESSOR_STRONG_AMOUNT,
+                                    )
+                                }
+                                onUpdateVoiceSettings(next)
+                            },
+                        )
+                    }
 
                     if (snapshot.voice.phase != MobileVoicePhase.IDLE) {
                         val rtt = snapshot.voice.rttMs?.let { "${it} ms" } ?: "—"
@@ -424,7 +456,7 @@ internal fun MembersAndSettingsSheet(
                     // Owner Lobby banner controls
                     if (snapshot.meIsOwner) {
                         HorizontalDivider(color = LobbyColors.Border)
-                        SettingsEyebrow("LOBBY BANNER (OWNER)")
+                        SettingsEyebrow("LOBBY BANNER")
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

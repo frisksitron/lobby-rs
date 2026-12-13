@@ -1572,7 +1572,7 @@ private fun MessageBubbleRow(
                 .fillMaxWidth()
                 .offset { IntOffset(dragOffset.value.roundToInt(), 0) },
             horizontalAlignment = if (item.isMe) Alignment.End else Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (!item.isMe && item.firstInGroup) {
                 val pillShape = RoundedCornerShape(LobbyRadius.Control)
