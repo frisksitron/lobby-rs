@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
     Anchor, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
@@ -309,7 +309,8 @@ impl MemberList {
     /// Before READY the list shows skeleton rows of the real size, like the feed's.
     pub(super) fn member_list(
         &mut self,
-        groups: &MemberGroups,
+        groups: &Rc<MemberGroups>,
+        visible_slots: Range<usize>,
         voice_surface: Hsla,
         before_ready: bool,
         window: &mut Window,
@@ -318,12 +319,11 @@ impl MemberList {
         let now = cx.background_executor().now();
         let anyone = groups.rows().next().is_some();
         if !anyone && before_ready {
-            self.motion.reset(now);
+            self.reset_motion(now);
             return member_skeleton();
         }
         let has_header = self.list_voice.is_some();
-        self.motion
-            .sync(groups, has_header, now, cx.reduce_motion());
+        self.sync_motion_if_needed(groups, has_header, now, cx.reduce_motion());
 
         let rest_total = groups.online.len() + groups.offline.len();
         let total_slots = usize::from(has_header) + groups.in_voice.len() + rest_total;
@@ -376,6 +376,8 @@ impl MemberList {
         }
 
         let slot_offset = usize::from(has_header);
+        let vis_y_min = visible_slots.start as f32 * MEMBER_ROW_STRIDE - COMPACT_ROW_HEIGHT;
+        let vis_y_max = visible_slots.end as f32 * MEMBER_ROW_STRIDE + COMPACT_ROW_HEIGHT;
         let mut passive = Vec::new();
         let mut lifted = Vec::new();
 
@@ -384,6 +386,9 @@ impl MemberList {
             let pose = self
                 .motion
                 .pose(&r.id, slot as f32 * MEMBER_ROW_STRIDE, true, now);
+            if !visible_slots.contains(&slot) && (pose.y < vis_y_min || pose.y > vis_y_max) {
+                continue;
+            }
             let surface = ui::motion::mix(sidebar, in_box, pose.voice_t);
             let el = self.positioned_member_row(r, known, true, pose, surface, &actions, cx);
             if pose.lifted {
@@ -397,6 +402,9 @@ impl MemberList {
             let pose = self
                 .motion
                 .pose(&r.id, slot as f32 * MEMBER_ROW_STRIDE, false, now);
+            if !visible_slots.contains(&slot) && (pose.y < vis_y_min || pose.y > vis_y_max) {
+                continue;
+            }
             let surface = ui::motion::mix(sidebar, in_box, pose.voice_t);
             let el = self.positioned_member_row(r, known, false, pose, surface, &actions, cx);
             if pose.lifted {

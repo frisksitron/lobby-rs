@@ -1,3 +1,5 @@
+use std::{cell::Cell, ops::Range, rc::Rc};
+
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Corners, Div, Empty, Entity, EventEmitter,
     FocusHandle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
@@ -32,6 +34,53 @@ const SCROLL_THUMB_INSET: f32 = (SURFACE_PAD - SCROLL_THUMB_W) / 2.;
 /// Vertical room inside the scrolling member list so the 3 px focus ring is never clipped at the
 /// top (Join Voice / Voice controls) or bottom (last Member row).
 pub(super) const RING_PAD: f32 = 4.;
+/// Lists at or below this size render every row directly so small Lobbies pay zero windowing.
+const MEMBER_WINDOW_THRESHOLD: usize = 40;
+/// Extra rows kept above and below the scroll viewport for smooth wheel and drag scrolling.
+const MEMBER_WINDOW_OVERSCAN: usize = 6;
+/// Trigger a window refill once the scroll viewport approaches within this many rows of an edge.
+const MEMBER_WINDOW_REFILL_MARGIN: usize = 2;
+
+fn member_window(
+    scroll_y: f32,
+    viewport_h: f32,
+    top_pad_px: f32,
+    stride_px: f32,
+    total_slots: usize,
+) -> Range<usize> {
+    if total_slots <= MEMBER_WINDOW_THRESHOLD {
+        return 0..total_slots;
+    }
+    let vis_start = ((scroll_y - top_pad_px) / stride_px).floor().max(0.) as usize;
+    let vis_end = ((scroll_y + viewport_h - top_pad_px) / stride_px)
+        .ceil()
+        .max(0.) as usize;
+    let start = vis_start
+        .saturating_sub(MEMBER_WINDOW_OVERSCAN)
+        .min(total_slots);
+    let end = vis_end
+        .saturating_add(MEMBER_WINDOW_OVERSCAN)
+        .min(total_slots);
+    start..end
+}
+
+fn member_window_stale(
+    rendered: &Range<usize>,
+    scroll_y: f32,
+    viewport_h: f32,
+    top_pad_px: f32,
+    stride_px: f32,
+    total_slots: usize,
+) -> bool {
+    let vis_start =
+        (((scroll_y - top_pad_px) / stride_px).floor().max(0.) as usize).min(total_slots);
+    let vis_end = (((scroll_y + viewport_h - top_pad_px) / stride_px)
+        .ceil()
+        .max(0.) as usize)
+        .min(total_slots);
+    (rendered.start > 0 && vis_start < rendered.start + MEMBER_WINDOW_REFILL_MARGIN)
+        || (rendered.end < total_slots && vis_end + MEMBER_WINDOW_REFILL_MARGIN > rendered.end)
+}
 
 /// Where the Lobby view has the member list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +141,8 @@ pub struct MemberList {
     own_shown: bool,
     /// Guided-tour callout on Stop sharing, shown the first time the Member closes their preview.
     pub(super) share_hint: bool,
-    cached_groups: Option<MemberGroups>,
+    cached_groups: Option<Rc<MemberGroups>>,
+    motion_synced: Option<(Rc<MemberGroups>, bool, bool)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -184,6 +234,7 @@ impl MemberList {
             own_shown: false,
             share_hint: false,
             cached_groups: None,
+            motion_synced: None,
             _subscriptions: subscriptions,
         }
     }
@@ -218,19 +269,40 @@ impl MemberList {
         member_groups(state).own_shown(self.own_shown)
     }
 
-    fn ensure_groups(&mut self, cx: &App) -> Option<(MemberGroups, bool)> {
+    fn ensure_groups(&mut self, cx: &App) -> Option<(Rc<MemberGroups>, bool)> {
         let session = self.session.read(cx);
         let state = session.state()?;
         let before_ready = state.me.is_none();
         let groups = match &self.cached_groups {
-            Some(cached) => cached.clone(),
+            Some(cached) => Rc::clone(cached),
             None => {
-                let built = member_groups(state).own_shown(self.own_shown);
-                self.cached_groups = Some(built.clone());
+                let built = Rc::new(member_groups(state).own_shown(self.own_shown));
+                self.cached_groups = Some(Rc::clone(&built));
                 built
             }
         };
         Some((groups, before_ready))
+    }
+
+    pub(super) fn sync_motion_if_needed(
+        &mut self,
+        groups: &Rc<MemberGroups>,
+        has_header: bool,
+        now: std::time::Instant,
+        reduce_motion: bool,
+    ) {
+        let same = self.motion_synced.as_ref().is_some_and(|(g, h, r)| {
+            Rc::ptr_eq(g, groups) && *h == has_header && *r == reduce_motion
+        });
+        if !same {
+            self.motion.sync(groups, has_header, now, reduce_motion);
+            self.motion_synced = Some((Rc::clone(groups), has_header, reduce_motion));
+        }
+    }
+
+    pub(super) fn reset_motion(&mut self, now: std::time::Instant) {
+        self.motion.reset(now);
+        self.motion_synced = None;
     }
 
     /// Open, the sheet holds the focus so Escape folds it from anywhere; folded, focus returns to
@@ -295,11 +367,35 @@ impl MemberList {
             return Empty.into_any_element();
         };
         let top_pad = if chrome { RING_PAD } else { SURFACE_PAD };
-        let members = self.member_list(&groups, ui::voice_group(), before_ready, window, cx);
+        let total_slots = usize::from(self.list_voice.is_some())
+            + groups.in_voice.len()
+            + groups.online.len()
+            + groups.offline.len();
+        let stride_px =
+            f32::from(device_in(crate::components::members::MEMBER_ROW_STRIDE, cx)).max(1.);
+        let top_pad_px = f32::from(device_in(top_pad, cx));
+        let scroll_y = (-f32::from(self.scroll.offset().y)).max(0.);
+        let bounds_h = f32::from(self.scroll.bounds().size.height);
+        let viewport_h = if bounds_h > 1. {
+            bounds_h
+        } else {
+            f32::from(window.viewport_size().height)
+        };
+        let visible_slots = member_window(scroll_y, viewport_h, top_pad_px, stride_px, total_slots);
+        let members = self.member_list(
+            &groups,
+            visible_slots.clone(),
+            ui::voice_group(),
+            before_ready,
+            window,
+            cx,
+        );
         let edge = cx.theme().border;
         let chrome_bg = self.list_surface(cx);
         let cap_h = device_in(RING_PAD, cx);
         let edge_scroll = self.scroll.clone();
+        let this_weak = cx.weak_entity();
+        let notify_scheduled = Rc::new(Cell::new(false));
         let track = device_in(SURFACE_PAD, cx);
         let thumb = device_in(SCROLL_THUMB_W, cx);
         let inset = device_in(SCROLL_THUMB_INSET, cx);
@@ -356,8 +452,9 @@ impl MemberList {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |mut bounds: Bounds<Pixels>, (), window, _| {
-                        if edge_scroll.offset().y < Pixels::ZERO {
+                    move |mut bounds: Bounds<Pixels>, (), window, cx| {
+                        let offset_y = edge_scroll.offset().y;
+                        if offset_y < Pixels::ZERO {
                             if chrome {
                                 let mut cap = bounds;
                                 cap.origin.y -= cap_h;
@@ -366,6 +463,29 @@ impl MemberList {
                             }
                             bounds.size.height = px(ui::BORDER); // px: fixed hairline
                             window.paint_quad(fill(bounds, edge));
+                        }
+                        if total_slots > MEMBER_WINDOW_THRESHOLD && !notify_scheduled.get() {
+                            let cur_y = (-f32::from(offset_y)).max(0.);
+                            let vh = f32::from(edge_scroll.bounds().size.height);
+                            let vh = if vh > 1. {
+                                vh
+                            } else {
+                                f32::from(window.viewport_size().height)
+                            };
+                            if member_window_stale(
+                                &visible_slots,
+                                cur_y,
+                                vh,
+                                top_pad_px,
+                                stride_px,
+                                total_slots,
+                            ) {
+                                notify_scheduled.set(true);
+                                let weak = this_weak.clone();
+                                window.defer(cx, move |_, cx| {
+                                    let _ = weak.update(cx, |_, cx| cx.notify());
+                                });
+                            }
                         }
                     },
                 )
