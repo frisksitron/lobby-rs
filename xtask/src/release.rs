@@ -325,6 +325,7 @@ pub fn release(workspace: &Path, version: &str) -> Result<String, String> {
             problems.join("\n")
         )
     })?;
+    preflight(workspace)?;
     let changelog_path = workspace.join(changelog::FILE);
     let changelog_text = changelog::prepend(&changelog::read(workspace)?, &entry)?;
     let manifest = workspace.join("Cargo.toml");
@@ -358,6 +359,54 @@ pub fn release(workspace: &Path, version: &str) -> Result<String, String> {
     Ok(format!(
         "pushed {tag}: CI builds it and publishes the Release, and the apps update within the hour"
     ))
+}
+
+fn preflight(workspace: &Path) -> Result<(), String> {
+    if git(workspace, &["remote", "get-url", "origin"]).is_ok() {
+        check_signing_secret(workspace)?;
+    }
+    if !crate::gates::run(workspace) {
+        return Err("gates failed: refusing to tag or push an unverified release".into());
+    }
+    #[cfg(not(target_os = "linux"))]
+    crate::check_linux::check_clippy(workspace)?;
+    crate::check_linux::check_notices(workspace)?;
+    Ok(())
+}
+
+/// Verifies `LOBBY_SIGNING_KEY` exists in GitHub Actions secrets when `gh` is available so CI's
+/// `dist` job will not fail closed after the tag is pushed.
+fn check_signing_secret(workspace: &Path) -> Result<(), String> {
+    let Ok(out) = std::process::Command::new("gh")
+        .args(["secret", "list", "--json", "name"])
+        .current_dir(workspace)
+        .output()
+    else {
+        return Ok(());
+    };
+    if !out.status.success() {
+        return Err(format!(
+            "gh secret list failed (authenticate `gh` so release can verify {SIGNING_KEY_ENV}): \
+             {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    if !signing_secret_present(&body)? {
+        return Err(format!(
+            "GitHub Actions secret `{SIGNING_KEY_ENV}` is not configured: set it with \
+             `gh secret set {SIGNING_KEY_ENV}` before releasing"
+        ));
+    }
+    Ok(())
+}
+
+fn signing_secret_present(json: &str) -> Result<bool, String> {
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(json).map_err(|e| format!("gh secret list JSON: {e}"))?;
+    Ok(entries
+        .iter()
+        .any(|entry| entry.get("name").and_then(|v| v.as_str()) == Some(SIGNING_KEY_ENV)))
 }
 
 fn parse(version: &str) -> Option<(u32, u32, u32)> {
@@ -419,5 +468,13 @@ mod tests {
                 .expect("other keypair");
         let err = load_signing_key(&sk_box, None, Some(&other.pk.to_base64())).unwrap_err();
         assert!(err.contains("does not match"), "{err}");
+    }
+
+    #[test]
+    fn signing_secret_check_detects_missing_or_present_key() {
+        assert!(!signing_secret_present("[]").expect("empty list"));
+        assert!(
+            signing_secret_present(r#"[{"name":"LOBBY_SIGNING_KEY"}]"#).expect("configured list")
+        );
     }
 }
