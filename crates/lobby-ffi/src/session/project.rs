@@ -5,15 +5,16 @@ use std::{
 };
 
 use lobby_client::{
-    ClientStore, DraftId, DraftState, LobbyOrigin, MediaPath, Older, Phase, SignedOutWhy, Snapshot,
-    VoicePhase, day_label, local_stamp, today,
+    ClientStore, DraftId, DraftState, History, LobbyOrigin, MediaPath, Older, Phase, SignedOutWhy,
+    Snapshot, VoicePhase, day_label, local_stamp, today,
 };
 use lobby_protocol::{EVERYONE, Message, Presence, Username, content, parse_seventv_reaction};
 
 use super::{
     MobileAccessRequest, MobileAttachment, MobileDraftAttachment, MobileDraftStatus, MobileEmote,
-    MobileMember, MobileMessage, MobilePendingMessage, MobilePhase, MobilePresence, MobileReaction,
-    MobileSearchState, MobileSessionSnapshot, MobileVoicePhase, MobileVoiceState,
+    MobileHistoryStatus, MobileMember, MobileMessage, MobilePendingAttachment,
+    MobilePendingMessage, MobilePhase, MobilePresence, MobileReaction, MobileSearchState,
+    MobileSessionSnapshot, MobileVoicePhase, MobileVoiceState,
 };
 use crate::lock;
 
@@ -253,6 +254,7 @@ pub(super) fn project(
         media_path,
     };
 
+    let persisted = store.load_persisted().unwrap_or_default();
     let mut members: Vec<MobileMember> = state
         .members
         .values()
@@ -272,10 +274,12 @@ pub(super) fn project(
                 .voice
                 .map_or(is_me && state.voice.deafened, |v| v.deafened);
             let sharing_screen = m.voice.is_some_and(|v| v.screen_share.is_some());
+            let volume_percent = persisted.settings.member_volume(origin, &m.id).percent();
             MobileMember {
                 id: m.id.to_string(),
                 username: m.username.as_str().to_owned(),
                 avatar_blob_id: m.avatar.as_ref().map(|id| id.as_str().to_owned()),
+                created_at_ms: m.created_at.0,
                 presence: match m.presence {
                     Presence::Online => MobilePresence::Online,
                     Presence::Idle => MobilePresence::Idle,
@@ -288,6 +292,7 @@ pub(super) fn project(
                 deafened,
                 speaking: local_speaking || m.voice.is_some_and(|v| v.speaking),
                 sharing_screen,
+                volume_percent,
             }
         })
         .collect();
@@ -309,10 +314,58 @@ pub(super) fn project(
     let pending_messages = state
         .pending
         .iter()
-        .map(|p| MobilePendingMessage {
-            nonce: p.nonce.clone(),
-            content: p.content.clone(),
-            queued: p.queued,
+        .map(|p| {
+            let (reply_to_id, reply_author, reply_preview) = match p.reply_to.as_ref() {
+                Some(reply) => {
+                    let author = reply
+                        .author
+                        .as_ref()
+                        .map(|a| a.username.clone())
+                        .unwrap_or_else(|| "Member".to_owned());
+                    let preview = if reply.deleted {
+                        "Original message was deleted".to_owned()
+                    } else {
+                        reply
+                            .content
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("Attachment")
+                            .to_owned()
+                    };
+                    (
+                        Some(reply.id.get().to_string()),
+                        Some(author),
+                        Some(preview),
+                    )
+                }
+                None => (None, None, None),
+            };
+            let attachments = p
+                .attachments
+                .iter()
+                .map(|att| {
+                    let preview_blob_id = match &att.state {
+                        DraftState::Ready(ready) => {
+                            ready.preview.map(|_| ready.id.as_str().to_owned())
+                        }
+                        _ => None,
+                    };
+                    MobilePendingAttachment {
+                        name: att.name.clone(),
+                        size: att.size,
+                        preview_blob_id,
+                    }
+                })
+                .collect();
+            MobilePendingMessage {
+                nonce: p.nonce.clone(),
+                content: p.content.clone(),
+                queued: p.queued,
+                reply_to_id,
+                reply_author,
+                reply_preview,
+                attachments,
+            }
         })
         .collect();
 
@@ -382,7 +435,7 @@ pub(super) fn project(
         .collect();
 
     let saved_lobby = (state.lobby.is_none())
-        .then(|| store.load_persisted().ok()?.lobby(origin).cloned())
+        .then(|| persisted.lobby(origin).cloned())
         .flatten();
     let lobby_name = state
         .lobby
@@ -416,6 +469,16 @@ pub(super) fn project(
 
     let typing_line = snapshot.typing_line(Instant::now());
 
+    let history_status = match &state.history {
+        History::NotLoaded => MobileHistoryStatus::NotLoaded,
+        History::Loading => MobileHistoryStatus::Loading,
+        History::Loaded => MobileHistoryStatus::Loaded,
+        History::Failed(reason) => MobileHistoryStatus::Failed {
+            reason: reason.clone(),
+        },
+    };
+    let owner_acting = !state.owner_acting.is_empty();
+
     MobileSessionSnapshot {
         origin: origin.as_str().to_owned(),
         phase,
@@ -441,6 +504,8 @@ pub(super) fn project(
         has_older: matches!(state.older, Older::Available),
         loading_older: matches!(state.older, Older::Loading),
         history_beginning: matches!(state.older, Older::Beginning),
+        history_status,
+        owner_acting,
         needs_auth_reason,
         last_issue,
     }

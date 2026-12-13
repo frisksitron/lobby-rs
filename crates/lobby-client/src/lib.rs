@@ -59,10 +59,10 @@ pub use media::hardware_encoder;
 pub use media::sounds::{Sound, SoundPlayer};
 pub use media::{
     DEVICE_POLL, DeviceChoice, DeviceKind, DeviceList, DeviceSetup, DeviceSource, DeviceWatch,
-    DspControl, Endpoints, FakeDevices, MediaConfig, MediaError, MediaPath, MicLevel, MicTest,
-    MonitorControl, NamedDevice, PaintSize, PttControl, RouteProbe, ScreenSource, SourceId,
-    SourceKind, SystemDevices, TestMotion, Tone, VideoFeed, VideoFrame, VideoStats, VoiceStats,
-    list_sources, share_blocked, watch_blocked,
+    DspConfig, DspControl, Endpoints, FakeDevices, MediaConfig, MediaError, MediaPath, MicLevel,
+    MicTest, MonitorControl, NamedDevice, PaintSize, PttControl, RouteProbe, ScreenSource,
+    SourceId, SourceKind, SystemDevices, TestMotion, Tone, VideoFeed, VideoFrame, VideoStats,
+    VoiceStats, list_sources, share_blocked, watch_blocked,
 };
 pub use media::{GainUnavailable, MicGain, MicMeter, MicQuality, MicReading, MicVolume, Zone};
 pub use media::{Thumbnail, Thumbnails, request_thumbnails, synthetic_thumbnail};
@@ -114,7 +114,7 @@ pub use entry::{JOIN_CHECK_EVERY, RESEND_AFTER};
 pub use media::CaptureFaults;
 #[cfg(feature = "test-support")]
 pub use media::{
-    AudioSink, AudioSource, DspConfig, PathState, RouteChange, ShareOpId, StunTimings, VoiceCallId,
+    AudioSink, AudioSource, PathState, RouteChange, ShareOpId, StunTimings, VoiceCallId,
     VoiceEvent, WatchLoad,
 };
 #[cfg(feature = "test-support")]

@@ -18,8 +18,11 @@ use std::{
 };
 
 use lobby_client::{
-    Client, ClientStore, EmoteCache, HttpPolicy, LobbyOrigin, MediaCache, Paths, TokenStore,
-    TokenStoreError, Variant, copy, os_toast,
+    Client, ClientStore, Compressor, CompressorAmount, DspConfig, DspControl, EmoteCache,
+    HttpPolicy, LobbyOrigin, MediaCache, NoiseEngine, NoiseSuppression, Paths, SevenTvEmote,
+    SevenTvLookup, TokenStore, TokenStoreError, Variant,
+    banner::{BannerFraming, BannerSource},
+    copy, os_toast,
 };
 use lobby_protocol::{
     BlobId, MessageId, NotificationLevel, PushSubscriptionRequest, RestMessageSend, Rid,
@@ -28,14 +31,15 @@ use lobby_protocol::{
 
 pub use crate::{
     entry::{
-        EntryListener, MobileEntry, MobileEntryStep, MobileEntryView, MobileResend, MobileSaid,
-        MobileSaidKind,
+        EntryListener, MobileChip, MobileChipState, MobileEntry, MobileEntryStep, MobileEntryView,
+        MobileResend, MobileSaid, MobileSaidKind, MobileStage,
     },
     session::{
         MobileAccessRequest, MobileAttachment, MobileDraftAttachment, MobileDraftStatus,
-        MobileEmote, MobileMember, MobileMessage, MobilePendingMessage, MobilePhase,
-        MobilePresence, MobileReaction, MobileSearchState, MobileSession, MobileSessionEvent,
-        MobileSessionSnapshot, MobileVoicePhase, MobileVoiceState, SessionListener,
+        MobileEmote, MobileHistoryStatus, MobileMember, MobileMessage, MobilePendingAttachment,
+        MobilePendingMessage, MobilePhase, MobilePresence, MobileReaction, MobileSearchState,
+        MobileSession, MobileSessionEvent, MobileSessionSnapshot, MobileVoicePhase,
+        MobileVoiceState, SessionListener,
     },
 };
 
@@ -139,6 +143,78 @@ pub struct MobileLobby {
     pub upload_max_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MobileNoiseEngine {
+    Gentle,
+    Standard,
+    Strong,
+}
+
+impl From<NoiseEngine> for MobileNoiseEngine {
+    fn from(engine: NoiseEngine) -> Self {
+        match engine {
+            NoiseEngine::Webrtc => Self::Gentle,
+            NoiseEngine::Rnnoise => Self::Standard,
+            NoiseEngine::Dpdfnet => Self::Strong,
+        }
+    }
+}
+
+impl From<MobileNoiseEngine> for NoiseEngine {
+    fn from(engine: MobileNoiseEngine) -> Self {
+        match engine {
+            MobileNoiseEngine::Gentle => Self::Webrtc,
+            MobileNoiseEngine::Standard => Self::Rnnoise,
+            MobileNoiseEngine::Strong => Self::Dpdfnet,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct MobileVoiceSettings {
+    pub noise_suppression: bool,
+    pub noise_engine: MobileNoiseEngine,
+    pub echo_cancellation: bool,
+    pub compressor: bool,
+    pub compressor_amount: u8,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MobileSevenTvEmote {
+    pub seven_tv_id: String,
+    pub name: String,
+    pub sanitized_name: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub animated: bool,
+}
+
+impl From<SevenTvEmote> for MobileSevenTvEmote {
+    fn from(emote: SevenTvEmote) -> Self {
+        let sanitized_name =
+            lobby_client::sanitize_emote_name(&emote.name).map(|n| n.as_str().to_owned());
+        Self {
+            seven_tv_id: emote.id.as_str().to_owned(),
+            name: emote.name,
+            sanitized_name,
+            width: u32::from(emote.width),
+            height: u32::from(emote.height),
+            animated: emote.animated,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum MobileSevenTvLookup {
+    Emote {
+        emote: MobileSevenTvEmote,
+    },
+    Set {
+        name: String,
+        emotes: Vec<MobileSevenTvEmote>,
+    },
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct MobileLobbyProbe {
     pub origin: String,
@@ -164,6 +240,7 @@ pub struct LobbyCore {
     media_caches: Mutex<HashMap<LobbyOrigin, MediaCache>>,
     store: ClientStore,
     policy: HttpPolicy,
+    dsp: DspControl,
 }
 
 #[uniffi::export]
@@ -195,6 +272,8 @@ impl LobbyCore {
             })?
             .with_store(store.clone());
         let emotes = client.emotes(&paths);
+        let settings = store.load_persisted().unwrap_or_default().settings;
+        let dsp = DspControl::new(DspConfig::from(&settings));
         Ok(Arc::new(Self {
             rt,
             client,
@@ -203,6 +282,7 @@ impl LobbyCore {
             media_caches: Mutex::new(HashMap::new()),
             store,
             policy,
+            dsp,
         }))
     }
 
@@ -281,6 +361,118 @@ impl LobbyCore {
             return;
         };
         let _ = self.store.set_notification_level(&parsed, level.into());
+    }
+
+    pub fn voice_settings(&self) -> MobileVoiceSettings {
+        let settings = self.store.load_persisted().unwrap_or_default().settings;
+        MobileVoiceSettings {
+            noise_suppression: settings.noise_suppression.on,
+            noise_engine: settings.noise_suppression.engine.into(),
+            echo_cancellation: settings.echo_cancellation,
+            compressor: settings.compressor.on,
+            compressor_amount: settings.compressor.amount.get(),
+        }
+    }
+
+    pub fn set_voice_settings(&self, next: MobileVoiceSettings) {
+        let mut settings = self.store.load_persisted().unwrap_or_default().settings;
+        settings.noise_suppression = NoiseSuppression {
+            on: next.noise_suppression,
+            engine: next.noise_engine.into(),
+        };
+        settings.echo_cancellation = next.echo_cancellation;
+        settings.compressor = Compressor {
+            on: next.compressor,
+            amount: CompressorAmount::new(next.compressor_amount),
+        };
+        self.dsp.set(DspConfig::from(&settings));
+        let _ = self.store.set_settings(&settings);
+    }
+
+    pub fn seen_message_id(&self, origin: String) -> Option<String> {
+        let parsed = LobbyOrigin::parse(&origin, self.policy).ok()?;
+        self.store
+            .load_persisted()
+            .unwrap_or_default()
+            .seen
+            .get(&parsed)
+            .map(|id| id.get().to_string())
+    }
+
+    pub fn mark_seen(&self, origin: String, message_id: String) {
+        let Ok(parsed) = LobbyOrigin::parse(&origin, self.policy) else {
+            return;
+        };
+        let Some(id) = message_id
+            .parse::<i64>()
+            .ok()
+            .and_then(|n| MessageId::new(n).ok())
+        else {
+            return;
+        };
+        let _ = self.store.set_seen(&parsed, id);
+    }
+
+    /// Searches 7TV emotes (empty query returns popular emotes).
+    pub fn search_seven_tv(
+        &self,
+        query: String,
+        limit: u32,
+    ) -> Result<Vec<MobileSevenTvEmote>, FfiError> {
+        let task = self.client.seventv().search(query, limit);
+        let items = self
+            .rt
+            .block_on(task)
+            .map_err(|e| FfiError::Runtime {
+                detail: e.to_string(),
+            })?
+            .map_err(|e| FfiError::Client {
+                detail: e.to_string(),
+            })?;
+        Ok(items.into_iter().map(MobileSevenTvEmote::from).collect())
+    }
+
+    /// Looks up a pasted 7TV emote URL, emote-set URL, `"global"`, or raw 7TV ID.
+    pub fn lookup_seven_tv(&self, input: String) -> Result<MobileSevenTvLookup, FfiError> {
+        let task = self.client.seventv().lookup(&input);
+        let found = self
+            .rt
+            .block_on(task)
+            .map_err(|e| FfiError::Runtime {
+                detail: e.to_string(),
+            })?
+            .map_err(|e| FfiError::Client {
+                detail: e.to_string(),
+            })?;
+        Ok(match found {
+            SevenTvLookup::Emote(emote) => MobileSevenTvLookup::Emote {
+                emote: emote.into(),
+            },
+            SevenTvLookup::Set { name, emotes } => MobileSevenTvLookup::Set {
+                name,
+                emotes: emotes.into_iter().map(MobileSevenTvEmote::from).collect(),
+            },
+        })
+    }
+
+    /// Crops and encodes a chosen image to Lobby's canonical 6:1 (`720x120`) banner JPEG.
+    pub fn encode_banner_jpeg(
+        &self,
+        bytes: Vec<u8>,
+        zoom: f32,
+        pan_x: f32,
+        pan_y: f32,
+    ) -> Result<Vec<u8>, FfiError> {
+        let source = BannerSource::from_bytes("banner".to_owned(), &bytes).map_err(|e| {
+            FfiError::Client {
+                detail: e.to_string(),
+            }
+        })?;
+        let framing = BannerFraming { zoom, pan_x, pan_y };
+        let encoded = source.encode_jpeg(framing).map_err(|e| FfiError::Client {
+            detail: e.to_string(),
+        })?;
+        Ok(encoded.to_vec())
     }
 
     /// Registers or updates this device's push subscription on the Lobby using its saved level.
@@ -524,6 +716,7 @@ impl LobbyCore {
             self.rt.handle(),
             &self.client,
             self.store.clone(),
+            self.dsp.clone(),
             parsed,
             stored,
             listener,

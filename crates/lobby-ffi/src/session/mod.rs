@@ -1,15 +1,20 @@
-﻿mod project;
+mod project;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     sync::{Arc, Mutex},
 };
 
 use lobby_client::{
-    Client, ClientStore, DeviceChoice, DraftId, DraftSource, DspControl, Intent, LobbyOrigin,
-    MediaConfig, MicLevel, SessionHandle, StoredSession, SystemDevices, UiEffect, os_toast,
+    AttachError, Client, ClientStore, DeviceChoice, DraftId, DraftSource, DspControl, Intent,
+    LobbyOrigin, MediaConfig, MicLevel, OwnerAction, SessionHandle, StoredSession, SystemDevices,
+    UiEffect, Volume,
+    banner::{BannerFraming, BannerSource},
+    os_toast,
 };
-use lobby_protocol::{AccessRequestId, MessageId, Username};
+use lobby_protocol::{
+    AccessRequestId, EmoteAdd, EmoteName, MessageId, SevenTvId, UserId, Username, limits,
+};
 use tokio::runtime::Handle;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -40,6 +45,15 @@ pub enum MobileSessionEvent {
     SendFailed {
         draft: String,
         reason: String,
+    },
+    SendRecovered {
+        draft: String,
+    },
+    AccessRequestGone {
+        request_id: String,
+    },
+    OwnerActed {
+        user_id: String,
     },
     Renamed {
         username: String,
@@ -73,6 +87,7 @@ pub struct MobileMember {
     pub id: String,
     pub username: String,
     pub avatar_blob_id: Option<String>,
+    pub created_at_ms: i64,
     pub presence: MobilePresence,
     pub is_owner: bool,
     pub in_voice: bool,
@@ -80,6 +95,7 @@ pub struct MobileMember {
     pub deafened: bool,
     pub speaking: bool,
     pub sharing_screen: bool,
+    pub volume_percent: u16,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -136,10 +152,29 @@ pub struct MobileMessage {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct MobilePendingAttachment {
+    pub name: String,
+    pub size: u64,
+    pub preview_blob_id: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct MobilePendingMessage {
     pub nonce: String,
     pub content: String,
     pub queued: bool,
+    pub reply_to_id: Option<String>,
+    pub reply_author: Option<String>,
+    pub reply_preview: Option<String>,
+    pub attachments: Vec<MobilePendingAttachment>,
+}
+
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum MobileHistoryStatus {
+    NotLoaded,
+    Loading,
+    Loaded,
+    Failed { reason: String },
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -222,6 +257,8 @@ pub struct MobileSessionSnapshot {
     pub has_older: bool,
     pub loading_older: bool,
     pub history_beginning: bool,
+    pub history_status: MobileHistoryStatus,
+    pub owner_acting: bool,
     pub needs_auth_reason: Option<String>,
     pub last_issue: Option<String>,
 }
@@ -230,6 +267,8 @@ pub struct MobileSessionSnapshot {
 pub struct MobileSession {
     origin: LobbyOrigin,
     rt: Handle,
+    store: ClientStore,
+    dsp: DspControl,
     handle: Mutex<Option<SessionHandle>>,
     latest: Arc<Mutex<MobileSessionSnapshot>>,
     draft_ids: Arc<Mutex<HashMap<String, DraftId>>>,
@@ -240,6 +279,7 @@ pub(crate) fn start(
     rt: &Handle,
     client: &Client,
     store: ClientStore,
+    dsp: DspControl,
     origin: LobbyOrigin,
     stored: Option<StoredSession>,
     listener: Arc<dyn SessionListener>,
@@ -254,6 +294,7 @@ pub(crate) fn start(
     listener.on_update(initial);
 
     let origin_bg = origin.clone();
+    let store_bg = store.clone();
     let latest_bg = latest.clone();
     let draft_ids_bg = draft_ids.clone();
     let watcher = rt.spawn(async move {
@@ -268,7 +309,7 @@ pub(crate) fn start(
             for effect in update.news.0 {
                 match effect {
                     UiEffect::PersistLobby(info) => {
-                        let _ = store.upsert_lobby(&origin_bg, &info);
+                        let _ = store_bg.upsert_lobby(&origin_bg, &info);
                     }
                     UiEffect::NeedsAuth(why) => {
                         needs_auth_reason = Some(signed_out_text(why));
@@ -280,6 +321,9 @@ pub(crate) fn start(
                         let reason = issue.message.into_owned();
                         last_issue = Some(reason.clone());
                         events.push(MobileSessionEvent::SendFailed { draft, reason });
+                    }
+                    UiEffect::SendRecovered { draft } => {
+                        events.push(MobileSessionEvent::SendRecovered { draft });
                     }
                     UiEffect::Reconnected => {
                         last_issue = None;
@@ -311,6 +355,16 @@ pub(crate) fn start(
                             username: req.username.as_str().to_owned(),
                         });
                     }
+                    UiEffect::AccessRequestGone(req_id) => {
+                        events.push(MobileSessionEvent::AccessRequestGone {
+                            request_id: req_id.to_string(),
+                        });
+                    }
+                    UiEffect::OwnerActed { user } => {
+                        events.push(MobileSessionEvent::OwnerActed {
+                            user_id: user.to_string(),
+                        });
+                    }
                     UiEffect::Renamed(name) => {
                         events.push(MobileSessionEvent::Renamed {
                             username: name.as_str().to_owned(),
@@ -328,7 +382,7 @@ pub(crate) fn start(
             let projected = project(
                 &origin_bg,
                 &update.snapshot,
-                &store,
+                &store_bg,
                 needs_auth_reason.clone(),
                 last_issue.clone(),
                 &draft_ids_bg,
@@ -344,6 +398,8 @@ pub(crate) fn start(
     Arc::new(MobileSession {
         origin,
         rt: rt.clone(),
+        store,
+        dsp,
         handle: Mutex::new(Some(handle)),
         latest,
         draft_ids,
@@ -440,6 +496,18 @@ impl MobileSession {
         }
     }
 
+    pub fn report_attach_too_large(&self) {
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::AttachFailed(AttachError::TooLarge));
+        }
+    }
+
+    pub fn report_attach_unreadable(&self) {
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::AttachFailed(AttachError::Unreadable));
+        }
+    }
+
     pub fn retry_attachment(&self, draft_id: String) {
         let id = lock(&self.draft_ids).get(&draft_id).copied();
         if let Some(id) = id
@@ -480,6 +548,163 @@ impl MobileSession {
         }
     }
 
+    pub fn hand_over_and_leave(&self, user_id: String) -> Result<(), FfiError> {
+        let user: UserId =
+            user_id
+                .parse()
+                .map_err(|e: lobby_protocol::IdError| FfiError::Client {
+                    detail: e.to_string(),
+                })?;
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::HandOverAndLeave(user));
+        }
+        Ok(())
+    }
+
+    pub fn make_owner(&self, user_id: String) -> Result<(), FfiError> {
+        let user: UserId =
+            user_id
+                .parse()
+                .map_err(|e: lobby_protocol::IdError| FfiError::Client {
+                    detail: e.to_string(),
+                })?;
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::Owner {
+                user,
+                action: OwnerAction::MakeOwner,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn remove_member(&self, user_id: String) -> Result<(), FfiError> {
+        let user: UserId =
+            user_id
+                .parse()
+                .map_err(|e: lobby_protocol::IdError| FfiError::Client {
+                    detail: e.to_string(),
+                })?;
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::Owner {
+                user,
+                action: OwnerAction::Remove,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn set_avatar_bytes(
+        &self,
+        bytes: Vec<u8>,
+        zoom: f32,
+        pan_x: f32,
+        pan_y: f32,
+    ) -> Result<(), FfiError> {
+        let source = BannerSource::from_bytes("banner".to_owned(), &bytes).map_err(|e| {
+            FfiError::Client {
+                detail: e.to_string(),
+            }
+        })?;
+        let encoded = source
+            .encode_jpeg(BannerFraming { zoom, pan_x, pan_y })
+            .map_err(|e| FfiError::Client {
+                detail: e.to_string(),
+            })?;
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::SetAvatarBytes(encoded));
+        }
+        Ok(())
+    }
+
+    pub fn remove_avatar(&self) {
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::RemoveAvatar);
+        }
+    }
+
+    pub fn set_icon_bytes(
+        &self,
+        bytes: Vec<u8>,
+        zoom: f32,
+        pan_x: f32,
+        pan_y: f32,
+    ) -> Result<(), FfiError> {
+        let source = BannerSource::from_bytes("banner".to_owned(), &bytes).map_err(|e| {
+            FfiError::Client {
+                detail: e.to_string(),
+            }
+        })?;
+        let encoded = source
+            .encode_jpeg(BannerFraming { zoom, pan_x, pan_y })
+            .map_err(|e| FfiError::Client {
+                detail: e.to_string(),
+            })?;
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::SetIconBytes(encoded));
+        }
+        Ok(())
+    }
+
+    pub fn remove_icon(&self) {
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::RemoveIcon);
+        }
+    }
+
+    pub fn add_emote(
+        &self,
+        name: String,
+        seven_tv_id: String,
+        width: u32,
+        height: u32,
+        animated: bool,
+    ) -> Result<(), FfiError> {
+        let name = EmoteName::parse(&name).map_err(|e| FfiError::Client {
+            detail: e.to_string(),
+        })?;
+        let seven_tv_id = SevenTvId::parse(&seven_tv_id).map_err(|e| FfiError::Client {
+            detail: e.to_string(),
+        })?;
+        let add = EmoteAdd {
+            name,
+            seven_tv_id,
+            width: (width.min(u32::from(limits::EMOTE_MAX_EDGE)) as u16).max(1),
+            height: (height.min(u32::from(limits::EMOTE_MAX_EDGE)) as u16).max(1),
+            animated,
+        };
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::AddEmote(add));
+        }
+        Ok(())
+    }
+
+    pub fn remove_emote(&self, name: String) -> Result<(), FfiError> {
+        let name = EmoteName::parse(&name).map_err(|e| FfiError::Client {
+            detail: e.to_string(),
+        })?;
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::RemoveEmote(name));
+        }
+        Ok(())
+    }
+
+    pub fn set_member_volume(&self, user_id: String, percent: u16) -> Result<(), FfiError> {
+        let user: UserId =
+            user_id
+                .parse()
+                .map_err(|e: lobby_protocol::IdError| FfiError::Client {
+                    detail: e.to_string(),
+                })?;
+        let volume = Volume::new(percent);
+        let mut settings = self.store.load_persisted().unwrap_or_default().settings;
+        settings.set_member_volume(&self.origin, &user, volume);
+        let _ = self.store.set_settings(&settings);
+        if let Some(handle) = lock(&self.handle).as_mut() {
+            handle.dispatch(Intent::MemberVolume { user, volume });
+        }
+        Ok(())
+    }
+
     pub fn finish_leave_lobby(&self) {
         if let Some(handle) = lock(&self.handle).take() {
             let task = handle.leave_lobby();
@@ -489,16 +714,17 @@ impl MobileSession {
 
     pub fn join_voice(&self) {
         if let Some(handle) = lock(&self.handle).as_mut() {
+            let settings = self.store.load_persisted().unwrap_or_default().settings;
             let media = MediaConfig::devices(
                 DeviceChoice::SystemDefault,
                 DeviceChoice::SystemDefault,
                 Arc::new(SystemDevices),
                 MicLevel::default(),
-                DspControl::default(),
+                self.dsp.clone(),
             );
             handle.dispatch(Intent::JoinVoice {
                 media: Box::new(media),
-                volumes: BTreeMap::new(),
+                volumes: settings.volumes_of(&self.origin),
             });
         }
     }

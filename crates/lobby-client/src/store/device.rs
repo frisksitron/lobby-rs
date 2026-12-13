@@ -167,6 +167,20 @@ impl ClientStore {
         })
     }
 
+    /// Monotonically advances the newest Message ID seen in `origin` on this device.
+    pub fn set_seen(
+        &self,
+        origin: &LobbyOrigin,
+        newest: lobby_protocol::MessageId,
+    ) -> Result<(), PersistError> {
+        self.update_persisted(|state| {
+            if state.seen.get(origin).is_none_or(|seen| *seen < newest) {
+                state.seen.insert(origin.clone(), newest);
+            }
+            ((), Vec::new())
+        })
+    }
+
     /// Clears all per-account local data for `origin`: cached chat/roster, unsent draft, and
     /// `seen` marker (used on Sign Out / Leave / removal). Advances the device generation guard
     /// so an older in-flight background save cannot restore the signed-out user's draft or `seen`.

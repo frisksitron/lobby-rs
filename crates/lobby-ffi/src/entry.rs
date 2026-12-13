@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use lobby_client::{
-    Client, ClientStore, Closed, EntryHandle, EntryIntent, EntryStep, EntryView, Fill, NamePath,
-    Resend, Said,
+    ChipAt, Client, ClientStore, Closed, EntryHandle, EntryIntent, EntryStep, EntryView, Fill,
+    NamePath, Resend, Said, Stage,
 };
 use tokio::runtime::Handle;
 use tokio_util::task::AbortOnDropHandle;
@@ -57,10 +57,56 @@ pub enum MobileResend {
     Capped,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MobileStage {
+    Lobby,
+    Email,
+    Code,
+    Name,
+}
+
+impl From<Stage> for MobileStage {
+    fn from(stage: Stage) -> Self {
+        match stage {
+            Stage::Lobby => Self::Lobby,
+            Stage::Email => Self::Email,
+            Stage::Code => Self::Code,
+            Stage::Name => Self::Name,
+        }
+    }
+}
+
+impl From<MobileStage> for Stage {
+    fn from(stage: MobileStage) -> Self {
+        match stage {
+            MobileStage::Lobby => Self::Lobby,
+            MobileStage::Email => Self::Email,
+            MobileStage::Code => Self::Code,
+            MobileStage::Name => Self::Name,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MobileChipState {
+    Done,
+    Current,
+    Ahead,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MobileChip {
+    pub stage: MobileStage,
+    pub state: MobileChipState,
+    pub value: Option<String>,
+    pub can_go_back: bool,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct MobileEntryView {
     pub epoch: u64,
     pub step: MobileEntryStep,
+    pub rail: Vec<MobileChip>,
     pub origin: Option<String>,
     pub lobby_name: Option<String>,
     pub lobby_icon_blob_id: Option<String>,
@@ -150,6 +196,10 @@ impl MobileEntry {
         lock(&self.handle).dispatch(EntryIntent::WindowActive);
     }
 
+    pub fn go_to(&self, stage: MobileStage) {
+        lock(&self.handle).dispatch(EntryIntent::GoTo(stage.into()));
+    }
+
     pub fn back(&self) {
         lock(&self.handle).dispatch(EntryIntent::Back);
     }
@@ -212,9 +262,35 @@ fn project(view: &EntryView) -> MobileEntryView {
         None => (None, None),
     };
 
+    let rail = view
+        .rail
+        .iter()
+        .map(|chip| match &chip.at {
+            ChipAt::Done { value, back } => MobileChip {
+                stage: chip.stage.into(),
+                state: MobileChipState::Done,
+                value: value.clone(),
+                can_go_back: *back,
+            },
+            ChipAt::Current => MobileChip {
+                stage: chip.stage.into(),
+                state: MobileChipState::Current,
+                value: None,
+                can_go_back: false,
+            },
+            ChipAt::Ahead => MobileChip {
+                stage: chip.stage.into(),
+                state: MobileChipState::Ahead,
+                value: None,
+                can_go_back: false,
+            },
+        })
+        .collect();
+
     MobileEntryView {
         epoch: view.epoch,
         step,
+        rail,
         origin: view.origin.as_ref().map(|o| o.as_str().to_owned()),
         lobby_name: view.info.as_ref().map(|i| i.name.clone()),
         lobby_icon_blob_id: view
