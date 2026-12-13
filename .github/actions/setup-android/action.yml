@@ -46,7 +46,7 @@ runs:
 
     - uses: gradle/actions/setup-gradle@v6
       with:
-        gradle-home-cache-cleanup: true
+        cache-cleanup: always
         cache-read-only: ${{ inputs.save-cache != 'true' }}
 
     - name: Cache gobley-uniffi-bindgen
