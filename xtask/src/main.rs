@@ -3,8 +3,8 @@ use std::{fmt::Display, path::PathBuf, process::ExitCode};
 #[cfg(feature = "drive")]
 use xtask::drive;
 use xtask::{
-    changelog, check_api, check_comments, check_corners, check_deps, check_px, check_ui,
-    dpdfnet_weights, gates, release, toolchain, workspace_root,
+    changelog, check_api, check_cfg, check_comments, check_corners, check_deps, check_linux,
+    check_lockfile, check_px, check_ui, dpdfnet_weights, gates, release, toolchain, workspace_root,
 };
 
 const USAGE: &str = "usage: cargo xtask <command>
@@ -16,6 +16,15 @@ commands:
   changelog [<version>]
       Print the CHANGELOG.md entry the next release would write from the commits since the last
       tag, and change nothing. Reword a commit first if a line reads badly.
+  check-cfg
+      Fail on unconditional `use` imports only referenced inside platform `#[cfg(...)]` blocks,
+      or on short (<10 s) wall-clock waits in `crates/*/tests/integration/` without `// wait:`.
+  check-lockfile
+      Fail if `Cargo.lock` is out of sync with `Cargo.toml` (`cargo metadata --locked`).
+  check-linux
+      Run Linux `clippy --all-targets` and shipped `clippy` (via WSL on Windows, natively on Linux).
+  check-notices
+      Verify `cargo about generate` passes for `packaging/notices/about.toml`.
   check-commits
       Fail on a commit subject since the last tag that is not
       `<type>[(<scope>)][!]: <description>` (see AGENTS.md, Commits). Needs the tags fetched.
@@ -59,9 +68,9 @@ commands:
       (on Windows). On x86_64 Linux it writes dist/lobby-linux-x86_64 and dist/latest-linux.json
       instead, and fails when the binary needs a newer glibc than ubuntu-24.04 has.
   release <version>
-      Refuse a bad commit subject, write the changelog entry, bump the workspace to <version>,
-      commit, tag v<version> and push both to origin. CI builds the tag with `dist` and
-      publishes the GitHub Release the apps update from.";
+      Refuse a bad commit subject, run preflight (signing secret, gates, Linux clippy, notices),
+      write the changelog entry, bump the workspace to <version>, commit, tag v<version> and push
+      both to origin. CI builds the tag with `dist` and publishes the GitHub Release.";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -92,6 +101,32 @@ fn main() -> ExitCode {
             check_corners::check(&workspace_root()),
         ),
         Some("check-ui") => report("check-ui", "finding", check_ui::check(&workspace_root())),
+        Some("check-cfg") => report("check-cfg", "finding", check_cfg::check(&workspace_root())),
+        Some("check-lockfile") => report(
+            "check-lockfile",
+            "finding",
+            check_lockfile::check(&workspace_root()),
+        ),
+        Some("check-linux") => match check_linux::check_clippy(&workspace_root()) {
+            Ok(()) => {
+                println!("check-linux: ok");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("check-linux: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("check-notices") => match check_linux::check_notices(&workspace_root()) {
+            Ok(()) => {
+                println!("check-notices: ok");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("check-notices: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("check-commits") => report(
             "check-commits",
             "bad subject",

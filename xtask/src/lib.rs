@@ -2,9 +2,12 @@
 
 pub mod changelog;
 pub mod check_api;
+pub mod check_cfg;
 pub mod check_comments;
 pub mod check_corners;
 pub mod check_deps;
+pub mod check_linux;
+pub mod check_lockfile;
 pub mod check_px;
 pub mod check_ui;
 pub mod dpdfnet_weights;

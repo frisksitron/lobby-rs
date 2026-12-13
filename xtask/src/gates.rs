@@ -16,13 +16,15 @@ enum Step {
 /// The checks that take seconds come first, so a long comment line or a banned dependency is
 /// reported before the minutes of clippy and tests. `check-toolchain` leads them because the
 /// builds after it need cmake.
-const STEPS: [(&str, Step); 14] = [
+const STEPS: [(&str, Step); 16] = [
     ("fmt", Step::Cargo(&["fmt", "--all", "--check"])),
     ("check-toolchain", Step::Xtask("check-toolchain")),
+    ("check-lockfile", Step::Xtask("check-lockfile")),
     ("check-comments", Step::Xtask("check-comments")),
     ("check-px", Step::Xtask("check-px")),
     ("check-corners", Step::Xtask("check-corners")),
     ("check-ui", Step::Xtask("check-ui")),
+    ("check-cfg", Step::Xtask("check-cfg")),
     ("check-commits", Step::Xtask("check-commits")),
     ("check-deps", Step::Xtask("check-deps")),
     ("check-api", Step::Xtask("check-api")),
