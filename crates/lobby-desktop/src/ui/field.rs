@@ -170,7 +170,7 @@ impl Primary {
         Self {
             selected: Rc::new(move |cx| read.read(cx).selected_value().to_string()),
             insert: Rc::new(move |text, window, cx| {
-                write.update(cx, |state, cx| state.insert(text.to_owned(), window, cx));
+                write.update(cx, |state, cx| state.insert(text, window, cx));
             }),
         }
     }
