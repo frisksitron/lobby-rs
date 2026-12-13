@@ -271,7 +271,6 @@ impl FakeLobby {
                 .expect("valid id"),
             name: Self::NAME.into(),
             icon: None,
-            default_avatar: None,
             upload_max_bytes: 10 * 1024 * 1024,
             magic_code_sends: 3,
             join_requests_enabled: true,

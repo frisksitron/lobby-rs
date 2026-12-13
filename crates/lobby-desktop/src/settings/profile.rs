@@ -1,9 +1,9 @@
 //! Settings' Profile section: the Member's display name and an interactive banner adjuster
 //! (drag to position, click or drag before scrolling to zoom, drop a file to swap).
 //!
-//! When a Member has no custom banner (or removes it), the server's shared default banner is shown
-//! as the fallback backdrop. The uncropped custom source image and framing are kept locally per
-//! Lobby so the person can return to Settings and adjust their banner without picking it again.
+//! When a Member has no custom banner (or removes it), Lobby's solid default banner fill is shown
+//! behind the stage. The uncropped custom source image and framing are kept locally per Lobby so
+//! the person can return to Settings and adjust their banner without picking it again.
 
 use std::path::PathBuf;
 
@@ -110,8 +110,6 @@ impl ProfileSettingsView {
     ) -> Self {
         let current = current_name(&session, cx);
         let last_avatar = current_avatar(&session, cx);
-        let default_blob = default_avatar(&session, cx);
-        let is_default = is_default_avatar(last_avatar.as_ref(), default_blob.as_ref());
         let name = cx.new(|cx| InputState::new(window, cx).default_value(current));
         let stage = cx.new(BannerStageState::new);
         let account_topic = session.read(cx).account_topic();
@@ -156,12 +154,11 @@ impl ProfileSettingsView {
         if let Some(images) = &images {
             subscriptions.push(cx.observe(images, |_, _, cx| cx.notify()));
         }
-        let prefer_cached = !is_default
-            && last_avatar.as_ref().is_some_and(|blob| {
-                images
-                    .as_ref()
-                    .is_some_and(|i| i.read(cx).shown(blob, Variant::Square))
-            });
+        let prefer_cached = last_avatar.as_ref().is_some_and(|blob| {
+            images
+                .as_ref()
+                .is_some_and(|i| i.read(cx).shown(blob, Variant::Square))
+        });
         let mut this = Self {
             session,
             store,
@@ -182,7 +179,7 @@ impl ProfileSettingsView {
             picking: None,
             _subscriptions: subscriptions,
         };
-        if !is_default && let Some(blob) = last_avatar {
+        if let Some(blob) = last_avatar {
             this.load_existing(blob, prefer_cached, cx);
         }
         this
@@ -201,44 +198,46 @@ impl ProfileSettingsView {
 
     fn on_session_change(&mut self, cx: &mut Context<Self>) {
         let next = current_avatar(&self.session, cx);
-        let default_blob = default_avatar(&self.session, cx);
         if next != self.last_avatar {
             self.last_avatar = next.clone();
-            if is_default_avatar(next.as_ref(), default_blob.as_ref()) {
-                self.save_state = BannerSave::Idle;
-                if !self.preview_state.is_edited() {
-                    self.preview_state = BannerPreviewState::Server {
-                        prefer_cached: false,
-                        loading: None,
-                    };
-                    self.saved_source = None;
-                    self.saved_framing = BannerFraming::default();
-                    self.stage.update(cx, |s, cx| s.clear(cx));
-                }
-            } else if let Some(blob) = next {
-                if matches!(self.save_state, BannerSave::Uploading { .. }) {
-                    if let BannerSave::Uploading { source, framing } =
-                        std::mem::replace(&mut self.save_state, BannerSave::Idle)
-                    {
-                        self.saved_source = Some(source);
-                        self.saved_framing = framing;
+            match next {
+                None => {
+                    self.save_state = BannerSave::Idle;
+                    if !self.preview_state.is_edited() {
                         self.preview_state = BannerPreviewState::Server {
                             prefer_cached: false,
                             loading: None,
                         };
+                        self.saved_source = None;
+                        self.saved_framing = BannerFraming::default();
+                        self.stage.update(cx, |s, cx| s.clear(cx));
                     }
-                    if let Some((origin, _)) = self.banner_target(cx) {
-                        let store = self.store.clone();
-                        cx.background_executor()
-                            .spawn(async move { stamp_banner_blob(&store, &origin, &blob) })
-                            .detach();
+                }
+                Some(blob) => {
+                    if matches!(self.save_state, BannerSave::Uploading { .. }) {
+                        if let BannerSave::Uploading { source, framing } =
+                            std::mem::replace(&mut self.save_state, BannerSave::Idle)
+                        {
+                            self.saved_source = Some(source);
+                            self.saved_framing = framing;
+                            self.preview_state = BannerPreviewState::Server {
+                                prefer_cached: false,
+                                loading: None,
+                            };
+                        }
+                        if let Some((origin, _)) = self.banner_target(cx) {
+                            let store = self.store.clone();
+                            cx.background_executor()
+                                .spawn(async move { stamp_banner_blob(&store, &origin, &blob) })
+                                .detach();
+                        }
+                    } else if !self.preview_state.is_edited() {
+                        let prefer_cached = self
+                            .images
+                            .as_ref()
+                            .is_some_and(|i| i.read(cx).shown(&blob, Variant::Square));
+                        self.load_existing(blob, prefer_cached, cx);
                     }
-                } else if !self.preview_state.is_edited() {
-                    let prefer_cached = self
-                        .images
-                        .as_ref()
-                        .is_some_and(|i| i.read(cx).shown(&blob, Variant::Square));
-                    self.load_existing(blob, prefer_cached, cx);
                 }
             }
         } else if matches!(self.save_state, BannerSave::Uploading { .. })
@@ -335,9 +334,7 @@ impl ProfileSettingsView {
     }
 
     fn has_custom_server_picture(&self, cx: &App) -> bool {
-        let current = current_avatar(&self.session, cx);
-        let default = default_avatar(&self.session, cx);
-        !is_default_avatar(current.as_ref(), default.as_ref())
+        current_avatar(&self.session, cx).is_some()
     }
 
     fn is_saving_banner(&self) -> bool {
@@ -587,8 +584,8 @@ impl Render for ProfileSettingsView {
             );
         }
 
-        // Banner group: live preview + actions; server default shows as fallback when no custom
-        // banner is set.
+        // Banner group: live preview + actions; solid default fill shows when no custom banner is
+        // set.
         let stage_w = STAGE_W
             .min(STAGE_MAX_W)
             .min((design_viewport(window).0 - 48.).max(260.));
@@ -597,7 +594,6 @@ impl Render for ProfileSettingsView {
             (stage.has_source(), stage.is_zoom_armed())
         };
         let has_custom_server = self.has_custom_server_picture(cx);
-        let default_blob = default_avatar(&self.session, cx);
         let loading_existing = has_custom_server && self.preview_state.is_loading();
         let stage_preview = match &self.preview_state {
             BannerPreviewState::Server {
@@ -615,31 +611,18 @@ impl Render for ProfileSettingsView {
                 prefer_cached: false,
                 ..
             } => {
-                let fallback = if has_source || loading_existing {
+                let fallback = if has_source || loading_existing || !has_custom_server {
                     None
                 } else {
-                    let blob = if has_custom_server {
-                        self.last_avatar.as_ref()
-                    } else {
-                        default_blob.as_ref()
-                    };
                     self.images
                         .as_ref()
-                        .and_then(|images| picture(images, blob, cx))
+                        .and_then(|images| picture(images, self.last_avatar.as_ref(), cx))
                 };
                 BannerPreview::editable(fallback)
             }
-            BannerPreviewState::Removed => {
-                let fallback = (!has_source)
-                    .then(|| {
-                        self.images
-                            .as_ref()
-                            .and_then(|images| picture(images, default_blob.as_ref(), cx))
-                    })
-                    .flatten();
-                BannerPreview::editable(fallback)
+            BannerPreviewState::Removed | BannerPreviewState::Edited => {
+                BannerPreview::editable(None)
             }
-            BannerPreviewState::Edited => BannerPreview::editable(None),
         };
         let drop_view = cx.weak_entity();
         let click_view = cx.weak_entity();
@@ -796,18 +779,4 @@ fn current_avatar(session: &Entity<SessionEntity>, cx: &App) -> Option<BlobId> {
     let state = session.read(cx).state()?;
     let me = state.me.as_ref()?;
     state.members.get(me)?.avatar.clone()
-}
-
-fn default_avatar(session: &Entity<SessionEntity>, cx: &App) -> Option<BlobId> {
-    session
-        .read(cx)
-        .state()?
-        .lobby
-        .as_ref()?
-        .default_avatar
-        .clone()
-}
-
-fn is_default_avatar(avatar: Option<&BlobId>, default: Option<&BlobId>) -> bool {
-    avatar.is_none() || (default.is_some() && avatar == default)
 }

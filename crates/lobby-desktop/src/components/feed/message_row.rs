@@ -25,7 +25,9 @@ use crate::{
     components::{
         BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, ICON_XS,
         attachments::{Cards, attachment_cards_with_radius},
-        banner::{BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed},
+        banner::{
+            BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed, banner_solid_backdrop,
+        },
         composer::MentionChip,
         context_menu::{menu_frame, menu_item},
         emotes::{
@@ -121,24 +123,28 @@ fn author_banner_pill(
     if !(m.first && !m.mine) {
         return None;
     }
-    let (muted, fg) = {
+    let (muted, fg, default_banner) = {
         let theme = cx.theme();
-        (theme.muted_foreground, theme.foreground)
+        (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.banner_default,
+        )
     };
     let author_banner = (cards.avatars)(m.avatar.as_ref(), cx);
     let pill_radius = crate::scale::CONTROL_RADIUS;
-    let has_banner = author_banner.is_some();
     let fg_label = div()
         .relative()
         .min_w_0()
         .truncate()
         .text_color(if m.deactivated { muted } else { fg })
         .child(m.author.clone());
-    let label = if has_banner && !m.deactivated {
+    let label = if !m.deactivated {
         banner_shadowed(m.author.clone(), fg_label, 1.)
     } else {
         fg_label
     };
+    let page_surface = Surface::Page.ink(cx);
     Some(
         div()
             .id(SharedString::from(format!("message-author-{}", m.key)))
@@ -148,23 +154,21 @@ fn author_banner_pill(
             })
             .relative()
             .h(u(AUTHOR_PILL_H))
+            .min_w(u(AUTHOR_PILL_MIN_W))
             .max_w(u(column.bubble_max_w()))
             .px(u(AUTHOR_PILL_PAD_X))
+            .rounded(u(pill_radius))
+            .overflow_hidden()
+            .bg(Surface::Message.ink(cx))
             .flex()
             .items_center()
-            .when(has_banner, |d| {
-                d.min_w(u(AUTHOR_PILL_MIN_W))
-                    .rounded(u(pill_radius))
-                    .overflow_hidden()
-                    .bg(Surface::Message.ink(cx))
-            })
-            .when_some(author_banner, |d, banner| {
-                d.child(banner_backdrop(
-                    banner,
-                    Surface::Page.ink(cx),
-                    pill_radius,
-                    m.deactivated,
-                ))
+            .child(match author_banner {
+                Some(banner) => banner_backdrop(banner, page_surface, pill_radius, m.deactivated)
+                    .into_any_element(),
+                None => {
+                    banner_solid_backdrop(default_banner, page_surface, pill_radius, m.deactivated)
+                        .into_any_element()
+                }
             })
             .child(
                 div()
@@ -176,9 +180,7 @@ fn author_banner_pill(
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label),
             )
-            .when(has_banner, |d| {
-                d.child(banner_rim(pill_radius, white().opacity(BANNER_RIM_ALPHA)))
-            }),
+            .child(banner_rim(pill_radius, white().opacity(BANNER_RIM_ALPHA))),
     )
 }
 

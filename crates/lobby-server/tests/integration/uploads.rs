@@ -129,8 +129,8 @@ async fn an_upload_is_201_with_its_attachment_and_every_refusal_is_a_400() {
     assert_eq!(broken["mimeType"], "image/png");
     assert!(broken.get("preview").is_none());
 
-    // Only the accepted uploads (6) plus the server-seeded default banner (1) left files behind.
-    assert_eq!(blob_files(&env).await.len(), 7);
+    // Only the 6 accepted uploads left files behind.
+    assert_eq!(blob_files(&env).await.len(), 6);
     assert!(env.shutdown().await.is_clean());
 }
 
@@ -203,14 +203,14 @@ async fn an_oversized_upload_is_a_413_by_content_length_and_when_streamed() {
     assert_eq!(res.status, 413, "{}", String::from_utf8_lossy(&res.body));
     assert_eq!(
         blob_files(&env).await.len(),
-        1,
-        "a refused upload leaves no file beyond the seeded default banner"
+        0,
+        "a refused upload leaves no file behind"
     );
 
     let exact = vec![b'a'; MAX_UPLOAD];
     let ok = upload(&env, &token, "exact.txt", &exact).await;
     assert_eq!(ok["size"], MAX_UPLOAD);
-    assert_eq!(blob_files(&env).await.len(), 2);
+    assert_eq!(blob_files(&env).await.len(), 1);
     assert!(env.shutdown().await.is_clean());
 }
 
@@ -512,8 +512,8 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
     next_chat_event(&mut b, "created").await;
     assert_eq!(
         blob_files(&env).await.len(),
-        3,
-        "the picture, its preview, and the seeded default banner"
+        2,
+        "the picture and its preview"
     );
 
     let edit = |rid: &str, content: &str| {
@@ -592,11 +592,7 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
             .status,
         404
     );
-    assert_eq!(
-        blob_files(&env).await.len(),
-        1,
-        "its files went with it, leaving only the seeded default banner"
-    );
+    assert_eq!(blob_files(&env).await.len(), 0, "its files went with it");
     send_text(&mut a, &delete("a3")).await;
     assert_eq!(next_of(&mut a, "ERROR").await["code"], "NOT_FOUND");
     assert!(env.shutdown().await.is_clean());

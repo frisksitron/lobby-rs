@@ -1,7 +1,6 @@
-//! OKLCH / OKLab color math, Colorize helpers, and #hex parsing/serde.
+//! OKLCH / OKLab color math and `Colorize` helpers on [`Hsla`].
 
 use gpui::{Hsla, Rgba, hsla};
-use serde::{Deserialize, Deserializer, Serializer};
 
 /// Color manipulation helpers on [`Hsla`].
 pub trait Colorize {
@@ -132,101 +131,6 @@ fn oklab_to_hsla(l: f32, a: f32, b: f32, alpha: f32) -> Hsla {
         a: alpha.clamp(0., 1.),
     }
     .into()
-}
-
-/// Parses `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` into an [`Hsla`].
-pub fn parse_hex_color(input: &str) -> Result<Hsla, String> {
-    let hex = input
-        .trim()
-        .strip_prefix('#')
-        .ok_or_else(|| format!("expected leading `#` in `{input}`"))?;
-    let (r, g, b, a) = match hex.len() {
-        3 => {
-            let r = parse_hex_nibble(&hex[0..1])?;
-            let g = parse_hex_nibble(&hex[1..2])?;
-            let b = parse_hex_nibble(&hex[2..3])?;
-            (r * 17, g * 17, b * 17, 255)
-        }
-        4 => {
-            let r = parse_hex_nibble(&hex[0..1])?;
-            let g = parse_hex_nibble(&hex[1..2])?;
-            let b = parse_hex_nibble(&hex[2..3])?;
-            let a = parse_hex_nibble(&hex[3..4])?;
-            (r * 17, g * 17, b * 17, a * 17)
-        }
-        6 => (
-            parse_hex_byte(&hex[0..2])?,
-            parse_hex_byte(&hex[2..4])?,
-            parse_hex_byte(&hex[4..6])?,
-            255,
-        ),
-        8 => (
-            parse_hex_byte(&hex[0..2])?,
-            parse_hex_byte(&hex[2..4])?,
-            parse_hex_byte(&hex[4..6])?,
-            parse_hex_byte(&hex[6..8])?,
-        ),
-        other => return Err(format!("invalid hex length {other} in `{input}`")),
-    };
-    Ok(Rgba {
-        r: f32::from(r) / 255.,
-        g: f32::from(g) / 255.,
-        b: f32::from(b) / 255.,
-        a: f32::from(a) / 255.,
-    }
-    .into())
-}
-
-fn parse_hex_nibble(s: &str) -> Result<u8, String> {
-    u8::from_str_radix(s, 16).map_err(|_| format!("invalid hex digit `{s}`"))
-}
-
-fn parse_hex_byte(s: &str) -> Result<u8, String> {
-    u8::from_str_radix(s, 16).map_err(|_| format!("invalid hex byte `{s}`"))
-}
-
-fn format_hex_color(color: Hsla) -> String {
-    let rgb = color.to_rgb();
-    let r = (rgb.r.clamp(0., 1.) * 255.).round() as u8;
-    let g = (rgb.g.clamp(0., 1.) * 255.).round() as u8;
-    let b = (rgb.b.clamp(0., 1.) * 255.).round() as u8;
-    let a = (rgb.a.clamp(0., 1.) * 255.).round() as u8;
-    format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
-}
-
-pub(super) mod hex_hsla {
-    use super::*;
-
-    pub fn serialize<S: Serializer>(color: &Hsla, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&format_hex_color(*color))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Hsla, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        parse_hex_color(&s).map_err(serde::de::Error::custom)
-    }
-}
-
-pub(super) mod hex_opt {
-    use super::*;
-
-    pub fn serialize<S: Serializer>(
-        color: &Option<Hsla>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match color {
-            Some(c) => serializer.serialize_some(&format_hex_color(*c)),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<Hsla>, D::Error> {
-        let opt = Option::<String>::deserialize(deserializer)?;
-        opt.map(|s| parse_hex_color(&s).map_err(serde::de::Error::custom))
-            .transpose()
-    }
 }
 
 #[cfg(test)]

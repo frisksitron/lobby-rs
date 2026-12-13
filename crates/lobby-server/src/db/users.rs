@@ -9,7 +9,6 @@ use super::{
         PENDING_REQ_BY_EMAIL, PENDING_REQ_BY_USERNAME, USERS, USERS_BY_EMAIL, USERS_BY_USERNAME,
         UserRow,
     },
-    settings,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,7 +291,6 @@ pub fn insert(
         }
         by_name.insert(name_lower.as_str(), id.as_str())?;
     }
-    let default_avatar = settings::default_avatar(tx)?;
     let row = UserRow {
         id: id.clone(),
         username: username.clone(),
@@ -300,32 +298,33 @@ pub fn insert(
         created_at: now,
         updated_at: None,
         deactivated_at: None,
-        avatar_blob_id: default_avatar,
+        avatar_blob_id: None,
     };
     let mut users = USERS.open_write(tx)?;
     USERS.insert_in(&mut users, id.as_str(), &row)?;
     Ok(Profile::from(row))
 }
 
-/// Assigns `default` to every active User row that currently has no avatar.
-pub fn backfill_default_avatar(
+/// Clears `avatar_blob_id` back to `None` on every User row still pointing at the retired
+/// server-seeded default banner blob, leaving custom banners untouched.
+pub fn clear_avatar_matching(
     tx: &WriteTransaction,
-    default: &BlobId,
+    blob: &BlobId,
     now: UnixMs,
 ) -> Result<usize, DbError> {
     let mut users = USERS.open_write(tx)?;
-    let mut missing = Vec::new();
+    let mut cleared = Vec::new();
     for entry in users.iter()? {
         let (_, val) = entry?;
         let mut row: UserRow = codec::decode(val.value())?;
-        if row.deactivated_at.is_none() && row.avatar_blob_id.is_none() {
-            row.avatar_blob_id = Some(default.clone());
+        if row.avatar_blob_id.as_ref() == Some(blob) {
+            row.avatar_blob_id = None;
             row.updated_at = Some(now);
-            missing.push(row);
+            cleared.push(row);
         }
     }
-    let count = missing.len();
-    for row in missing {
+    let count = cleared.len();
+    for row in cleared {
         USERS.insert_in(&mut users, row.id.as_str(), &row)?;
     }
     Ok(count)

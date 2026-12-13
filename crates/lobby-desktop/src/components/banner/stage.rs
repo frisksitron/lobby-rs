@@ -17,7 +17,7 @@ use gpui::{
 use image::{Frame, RgbaImage};
 use lobby_client::banner::{BANNER_MAX_ZOOM, BannerError, BannerFraming, BannerSource};
 
-use super::{banner_backdrop, banner_rim, banner_shadowed};
+use super::{banner_backdrop, banner_rim, banner_shadowed, banner_solid_backdrop};
 use crate::scale::u;
 use crate::ui::{
     ActiveTheme as _, BORDER, HeldButtons, Icon, IconName, Surface, TestSupportExt as _,
@@ -399,7 +399,11 @@ impl RenderOnce for BannerStage {
             BannerPreview::Cached(cached) => Some(cached),
             BannerPreview::Editable { fallback } => rendered_preview.or(fallback),
         };
-        let has_banner = display_preview.is_some() || self.loading;
+        let member_default = display_preview.is_none()
+            && !self.loading
+            && matches!(self.overlay, BannerOverlay::Member { .. });
+        let default_fill = theme.banner_default;
+        let has_banner = display_preview.is_some() || member_default || self.loading;
         let rim_color = if is_dragging || (self.require_arm && zoom_armed) {
             primary
         } else if has_banner {
@@ -648,6 +652,14 @@ impl RenderOnce for BannerStage {
             })
             .when_some(display_preview, |d, preview| {
                 d.child(banner_backdrop(preview, surface, STAGE_RADIUS, false))
+            })
+            .when(member_default, |d| {
+                d.child(banner_solid_backdrop(
+                    default_fill,
+                    surface,
+                    STAGE_RADIUS,
+                    false,
+                ))
             })
             .child(overlay)
             .child(banner_rim(STAGE_RADIUS, rim_color))

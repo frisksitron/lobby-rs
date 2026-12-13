@@ -102,11 +102,7 @@ impl Domain {
                 return Err(WriteError::Removed);
             };
             let mut user = profile.user();
-            let default_avatar = settings::default_avatar(&tx)?;
-            let id = new
-                .as_ref()
-                .map(|n| n.blob.id.clone())
-                .or_else(|| default_avatar.clone());
+            let id = new.as_ref().map(|n| n.blob.id.clone());
             if id == profile.avatar {
                 return Ok(user);
             }
@@ -114,11 +110,7 @@ impl Domain {
                 insert_row(&tx, new, &me, now)?;
             }
             users::set_avatar(&tx, &me, id.as_ref(), now)?;
-            let old = if profile.avatar != default_avatar {
-                delete_row(&tx, profile.avatar.as_ref())?
-            } else {
-                None
-            };
+            let old = delete_row(&tx, profile.avatar.as_ref())?;
             tx.commit().map_err(DbError::from)?;
             let custom = new.is_some();
             settle(&w.blobs, new, old);

@@ -313,7 +313,8 @@ fn every_member_row_has_one_height_and_its_name_stays_put_through_joining_voice(
     assert_eq!(muted.origin, joining.origin, "the name still starts here");
     assert_eq!(
         one(cx, &w.o, "member-muted-dave").right(),
-        one(cx, &w.o, "member-list").right() - px(15.)
+        // 15 px trailing inset + 6 px status-pill padding inside the banner card.
+        one(cx, &w.o, "member-list").right() - px(21.)
     );
 }
 

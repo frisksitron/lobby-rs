@@ -441,7 +441,6 @@ fn lobby_info_sample() -> LobbyInfo {
         instance_id: "lby_5f0e7a9c1b2d3e4f5a6b7c8d".parse().unwrap(),
         name: "Friends".into(),
         icon: Some("blb_2582c529769d2a353bd49743".parse().unwrap()),
-        default_avatar: None,
         upload_max_bytes: 10_485_760,
         magic_code_sends: 3,
         join_requests_enabled: true,

@@ -185,31 +185,6 @@ impl BlobStore {
             .fold(self.root.as_ref().clone(), |p, c| p.join(c))
     }
 
-    pub fn exists(&self, path: &StoragePath) -> bool {
-        self.resolve(path).is_file()
-    }
-
-    /// Writes a small server-owned static asset (such as the shared default banner) atomically.
-    pub async fn save_static(
-        &self,
-        kind: BlobKind,
-        name: &str,
-        mime: Sniffed,
-        bytes: &[u8],
-    ) -> io::Result<StoredBlob> {
-        let id = BlobId::random();
-        let path = StoragePath::blob(kind, &id);
-        self.write_file(&path, bytes.to_vec()).await?;
-        Ok(StoredBlob {
-            id,
-            kind,
-            path,
-            mime,
-            size: bytes.len() as u64,
-            name: name.to_owned(),
-        })
-    }
-
     /// Streams `body` into a `.tmp-*` file in the final shard directory (the same filesystem, so
     /// the last step is a rename), counting bytes: one past `max_bytes` fails at once and the
     /// temp file is deleted on drop. The first 512 bytes are sniffed before any file is opened, so

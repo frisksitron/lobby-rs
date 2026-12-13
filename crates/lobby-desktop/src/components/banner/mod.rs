@@ -58,6 +58,28 @@ pub fn banner_backdrop(
         )
 }
 
+/// Solid-color full-bleed banner card drawn when a Member has no custom picture.
+pub fn banner_solid_backdrop(
+    color: Hsla,
+    surface: Hsla,
+    radius: f32,
+    dimmed: bool,
+) -> impl IntoElement {
+    let inner = nested_radius(radius, BORDER);
+    let fill = if dimmed {
+        color.opacity(BANNER_OFFLINE_OPACITY)
+    } else {
+        color
+    };
+    div()
+        .absolute()
+        .inset(u(BORDER))
+        .rounded(u(inner))
+        .overflow_hidden()
+        .when(!dimmed, |d| d.bg(surface))
+        .child(div().size_full().rounded(u(inner)).bg(fill))
+}
+
 /// Wraps a single-line label over an active banner with a crisp two-step downward drop shadow.
 /// Inherits font size, line height and weight from its parent so shadows truncate identically to
 /// `foreground`. `scale` is `1.` at normal UI size and `scale_ratio` on magnified crop stages.

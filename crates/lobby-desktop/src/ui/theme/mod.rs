@@ -1,22 +1,18 @@
 //! Lobby's self-owned dark theme, color math, and semantic washes.
 //!
-//! Built directly on `gpui` with no `gpui-kit` dependency. `Theme` dereferences to `ThemeColor`
-//! so views read `cx.theme().background`, `cx.theme().foreground`, and every other palette slot
-//! directly.
+//! `Theme` dereferences to `ThemeColor` so views read `cx.theme().background`,
+//! `cx.theme().foreground`, and every other palette slot directly.
 
 mod color;
-pub use color::{Colorize, oklch, parse_hex_color};
-use color::{hex_hsla, hex_opt};
+pub use color::{Colorize, oklch};
 
 use std::{collections::BTreeMap, ops::Deref, rc::Rc, time::Duration};
 
-use gpui::{App, FontWeight, Global, Hsla, Pixels, Rems, SharedString, hsla, px, rems};
-use serde::{Deserialize, Serialize};
+use gpui::{App, FontWeight, Global, Hsla, Pixels, Rems, SharedString, hsla, px, rems, rgb, rgba};
 
 use crate::ui::motion::Easing;
 
 const BASE_REM: f32 = 16.;
-const LOOK_JSON: &str = include_str!("../../../themes/look.json");
 const PILL_RADIUS_PX: f32 = 9999.;
 
 /// Access the active [`Theme`] from a GPUI [`App`].
@@ -159,22 +155,25 @@ impl Default for ThemeMotion {
     }
 }
 
-/// Style for a single syntax highlight token from `look.json`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Style for a single syntax highlight token.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SyntaxStyle {
-    #[serde(default, with = "hex_opt")]
     pub color: Option<Hsla>,
-    #[serde(default)]
-    pub font_style: Option<String>,
-    #[serde(default)]
+    pub italic: bool,
     pub font_weight: Option<u16>,
 }
 
 impl SyntaxStyle {
+    fn color(hex: u32) -> Self {
+        Self {
+            color: Some(rgb(hex).into()),
+            italic: false,
+            font_weight: None,
+        }
+    }
+
     pub fn is_italic(&self) -> bool {
-        self.font_style
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case("italic"))
+        self.italic
     }
 
     pub fn weight(&self) -> Option<FontWeight> {
@@ -182,54 +181,80 @@ impl SyntaxStyle {
     }
 }
 
-/// Editor and code-block syntax highlight palette parsed from `look.json`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Code-block syntax highlight palette.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HighlightTheme {
-    #[serde(rename = "editor.foreground", default, with = "hex_opt")]
     pub editor_foreground: Option<Hsla>,
-    #[serde(rename = "editor.background", default, with = "hex_opt")]
-    pub editor_background: Option<Hsla>,
-    #[serde(rename = "editor.active_line.background", default, with = "hex_opt")]
-    pub editor_active_line: Option<Hsla>,
-    #[serde(rename = "editor.line_number", default, with = "hex_opt")]
-    pub editor_line_number: Option<Hsla>,
-    #[serde(rename = "editor.active_line_number", default, with = "hex_opt")]
-    pub editor_active_line_number: Option<Hsla>,
-    #[serde(rename = "editor.invisible", default, with = "hex_opt")]
-    pub editor_invisible: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub conflict: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub created: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub deleted: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub error: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub hidden: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub hint: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub ignored: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub info: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub modified: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub predictive: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub renamed: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub success: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub unreachable: Option<Hsla>,
-    #[serde(default, with = "hex_opt")]
-    pub warning: Option<Hsla>,
-    #[serde(default)]
-    pub syntax: BTreeMap<String, SyntaxStyle>,
+    pub syntax: BTreeMap<&'static str, SyntaxStyle>,
 }
 
 impl HighlightTheme {
+    /// Built-in Lobby dark code-block syntax palette.
+    pub fn dark() -> Self {
+        let mut syntax = BTreeMap::new();
+        for (name, hex) in [
+            ("attribute", 0xe5c890),
+            ("boolean", 0xf2a66b),
+            ("comment", 0xa19489),
+            ("comment.doc", 0xa19489),
+            ("constant", 0xf2a66b),
+            ("constructor", 0xc3b0fd),
+            ("embedded", 0xeef0f6),
+            ("function", 0xf0c27a),
+            ("keyword", 0xd7a4e8),
+            ("link_text", 0xc3b0fd),
+            ("number", 0xf2a66b),
+            ("property", 0xe4d2ad),
+            ("string", 0xa8cf8a),
+            ("string.escape", 0x8fc7a0),
+            ("string.regex", 0x8fc7a0),
+            ("string.special", 0x8fc7a0),
+            ("string.special.symbol", 0x8fc7a0),
+            ("tag", 0xe8a27c),
+            ("text.literal", 0xa8cf8a),
+            ("type", 0xc3b0fd),
+            ("variable.special", 0xf2947b),
+        ] {
+            syntax.insert(name, SyntaxStyle::color(hex));
+        }
+        syntax.insert(
+            "emphasis",
+            SyntaxStyle {
+                color: None,
+                italic: true,
+                font_weight: None,
+            },
+        );
+        syntax.insert(
+            "emphasis.strong",
+            SyntaxStyle {
+                color: None,
+                italic: false,
+                font_weight: Some(700),
+            },
+        );
+        syntax.insert(
+            "link_uri",
+            SyntaxStyle {
+                color: Some(rgb(0xa39486).into()),
+                italic: true,
+                font_weight: None,
+            },
+        );
+        syntax.insert(
+            "title",
+            SyntaxStyle {
+                color: Some(rgb(0xf0c27a).into()),
+                italic: false,
+                font_weight: Some(600),
+            },
+        );
+        Self {
+            editor_foreground: Some(rgb(0xeef0f6).into()),
+            syntax,
+        }
+    }
+
     /// Looks up a syntax token style, falling back from `"a.b"` to `"a"`.
     pub fn style_for(&self, token: &str) -> Option<&SyntaxStyle> {
         if let Some(style) = self.syntax.get(token) {
@@ -241,190 +266,215 @@ impl HighlightTheme {
 }
 
 /// Full semantic color palette of a [`Theme`].
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemeColor {
-    #[serde(with = "hex_hsla")]
     pub background: Hsla,
-    #[serde(with = "hex_hsla")]
     pub foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub border: Hsla,
-    #[serde(with = "hex_hsla")]
     pub input: Hsla,
-    #[serde(with = "hex_hsla")]
     pub ring: Hsla,
-    #[serde(with = "hex_hsla")]
     pub caret: Hsla,
-    #[serde(with = "hex_hsla")]
     pub selection: Hsla,
-    #[serde(with = "hex_hsla")]
     pub overlay: Hsla,
+    /// Solid fill shown behind a Member banner when no custom picture is set.
+    pub banner_default: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub muted: Hsla,
-    #[serde(with = "hex_hsla")]
     pub muted_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub accent: Hsla,
-    #[serde(with = "hex_hsla")]
     pub accent_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub list_hover: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub title_bar: Hsla,
-    #[serde(with = "hex_hsla")]
     pub title_bar_border: Hsla,
-    #[serde(with = "hex_hsla")]
     pub popover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub popover_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub sidebar: Hsla,
-    #[serde(with = "hex_hsla")]
     pub sidebar_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub sidebar_border: Hsla,
-    #[serde(with = "hex_hsla")]
     pub sidebar_accent: Hsla,
-    #[serde(with = "hex_hsla")]
     pub sidebar_accent_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub sidebar_primary: Hsla,
-    #[serde(with = "hex_hsla")]
     pub sidebar_primary_foreground: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub button: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_hover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_active: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub secondary: Hsla,
-    #[serde(with = "hex_hsla")]
     pub secondary_hover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub secondary_active: Hsla,
-    #[serde(with = "hex_hsla")]
     pub secondary_foreground: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub primary: Hsla,
-    #[serde(with = "hex_hsla")]
     pub primary_hover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub primary_active: Hsla,
-    #[serde(with = "hex_hsla")]
     pub primary_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_primary: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_primary_hover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_primary_active: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_primary_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
+
     pub link: Hsla,
-    #[serde(with = "hex_hsla")]
     pub link_hover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub link_active: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub danger: Hsla,
-    #[serde(with = "hex_hsla")]
     pub danger_hover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub danger_active: Hsla,
-    #[serde(with = "hex_hsla")]
     pub danger_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_danger: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_danger_hover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_danger_active: Hsla,
-    #[serde(with = "hex_hsla")]
     pub button_danger_foreground: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub success: Hsla,
-    #[serde(with = "hex_hsla")]
     pub success_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub warning: Hsla,
-    #[serde(with = "hex_hsla")]
     pub warning_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub info: Hsla,
-    #[serde(with = "hex_hsla")]
     pub info_foreground: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub switch: Hsla,
-    #[serde(with = "hex_hsla")]
     pub switch_thumb: Hsla,
-    #[serde(with = "hex_hsla")]
     pub scrollbar: Hsla,
-    #[serde(with = "hex_hsla")]
     pub scrollbar_thumb: Hsla,
-    #[serde(with = "hex_hsla")]
     pub scrollbar_thumb_hover: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub red: Hsla,
-    #[serde(with = "hex_hsla")]
     pub green: Hsla,
-    #[serde(with = "hex_hsla")]
     pub blue: Hsla,
-    #[serde(with = "hex_hsla")]
     pub yellow: Hsla,
-    #[serde(with = "hex_hsla")]
     pub magenta: Hsla,
-    #[serde(with = "hex_hsla")]
     pub cyan: Hsla,
 
-    #[serde(with = "hex_hsla")]
     pub transparent: Hsla,
-    #[serde(with = "hex_hsla")]
     pub description_list_label: Hsla,
-    #[serde(with = "hex_hsla")]
     pub description_list_label_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub table_head: Hsla,
-    #[serde(with = "hex_hsla")]
     pub table_head_foreground: Hsla,
-    #[serde(with = "hex_hsla")]
     pub table_hover: Hsla,
-    #[serde(with = "hex_hsla")]
     pub slider_bar: Hsla,
-    #[serde(with = "hex_hsla")]
     pub slider_thumb: Hsla,
 
-    /// Explicit hover state wash over neutral surfaces (replaces `.opacity(...)` hover hacks).
-    #[serde(with = "hex_hsla")]
+    /// Explicit hover state wash over neutral surfaces.
     pub hover_wash: Hsla,
     /// Explicit press state wash over neutral surfaces.
-    #[serde(with = "hex_hsla")]
     pub press_wash: Hsla,
     /// Solid muted fill for disabled controls (replaces `.opacity(...)` on the whole control).
-    #[serde(with = "hex_hsla")]
     pub disabled_surface: Hsla,
     /// Solid subdued ink for disabled labels that stays distinct without dropping contrast.
-    #[serde(with = "hex_hsla")]
     pub disabled_foreground: Hsla,
 }
 
 impl ThemeColor {
-    /// Parses Lobby's built-in dark palette from `themes/look.json`.
+    /// Lobby's built-in dark palette.
     pub fn dark() -> Self {
-        Theme::from_look_json(LOOK_JSON)
-            .expect("built-in look.json is valid")
-            .colors
+        let background: Hsla = rgb(0x0b0e17).into();
+        let foreground: Hsla = rgb(0xeef0f6).into();
+        let muted: Hsla = rgb(0x1d202d).into();
+        let muted_foreground: Hsla = rgb(0xa8acbb).into();
+        let list_hover: Hsla = rgb(0x1f2230).into();
+        let primary: Hsla = rgb(0x58359d).into();
+        let primary_hover: Hsla = rgb(0x6441ae).into();
+        let primary_active: Hsla = rgb(0x4c2c8b).into();
+        let primary_foreground: Hsla = rgb(0xeef0f6).into();
+        let switch_thumb: Hsla = rgb(0xeef0f6).into();
+
+        Self {
+            background,
+            foreground,
+            border: rgba(0xffffff14).into(),
+            input: rgba(0xffffff29).into(),
+            ring: rgb(0xc3b0fd).into(),
+            caret: rgb(0xc3b0fd).into(),
+            selection: rgba(0xc3b0fd4d).into(),
+            overlay: rgba(0x05060c99).into(),
+            banner_default: rgb(0x2d3047).into(),
+
+            muted,
+            muted_foreground,
+            accent: rgb(0x272a39).into(),
+            accent_foreground: rgb(0xeef0f6).into(),
+            list_hover,
+
+            title_bar: rgb(0x1a1c2c).into(),
+            title_bar_border: rgba(0x00000000).into(),
+            popover: rgb(0x1a1d2a).into(),
+            popover_foreground: rgb(0xeef0f6).into(),
+            sidebar: rgb(0x1a1c2c).into(),
+            sidebar_foreground: rgb(0xeef0f6).into(),
+            sidebar_border: rgba(0xffffff14).into(),
+            sidebar_accent: rgb(0x35275f).into(),
+            sidebar_accent_foreground: rgb(0xeef0f6).into(),
+            sidebar_primary: rgb(0x58359d).into(),
+            sidebar_primary_foreground: rgb(0xeef0f6).into(),
+
+            button: rgb(0x272a39).into(),
+            button_hover: rgb(0x323646).into(),
+            button_active: rgb(0x3c4052).into(),
+            button_foreground: rgb(0xeef0f6).into(),
+            secondary: rgb(0x272a39).into(),
+            secondary_hover: rgb(0x323646).into(),
+            secondary_active: rgb(0x3c4052).into(),
+            secondary_foreground: rgb(0xeef0f6).into(),
+
+            primary,
+            primary_hover,
+            primary_active,
+            primary_foreground,
+            button_primary: primary,
+            button_primary_hover: primary_hover,
+            button_primary_active: primary_active,
+            button_primary_foreground: primary_foreground,
+
+            link: rgb(0xc3b0fd).into(),
+            link_hover: rgb(0xd4c6ff).into(),
+            link_active: rgb(0xb09bee).into(),
+
+            danger: rgb(0xff7485).into(),
+            danger_hover: rgb(0xff8c98).into(),
+            danger_active: rgb(0xf26074).into(),
+            danger_foreground: rgb(0x250e10).into(),
+            button_danger: rgb(0x4d1b21).into(),
+            button_danger_hover: rgb(0x5d232b).into(),
+            button_danger_active: rgb(0x6d2b33).into(),
+            button_danger_foreground: rgb(0xff99a3).into(),
+
+            success: rgb(0x5edb81).into(),
+            success_foreground: rgb(0x071b0c).into(),
+            warning: rgb(0xfaab3f).into(),
+            warning_foreground: rgb(0x211201).into(),
+            info: rgb(0xc3b0fd).into(),
+            info_foreground: rgb(0x171226).into(),
+
+            switch: rgb(0x3c4052).into(),
+            switch_thumb,
+            scrollbar: rgba(0x0b0e1700).into(),
+            scrollbar_thumb: rgba(0xffffff33).into(),
+            scrollbar_thumb_hover: rgba(0xffffff55).into(),
+
+            red: rgb(0xff645f).into(),
+            green: rgb(0x5edb81).into(),
+            blue: rgb(0x82b9f2).into(),
+            yellow: rgb(0xf2ce59).into(),
+            magenta: rgb(0xe19ae5).into(),
+            cyan: rgb(0x6fd4d4).into(),
+
+            transparent: hsla(0., 0., 0., 0.),
+            description_list_label: muted,
+            description_list_label_foreground: muted_foreground,
+            table_head: muted,
+            table_head_foreground: muted_foreground,
+            table_hover: list_hover,
+            slider_bar: primary,
+            slider_thumb: switch_thumb,
+
+            hover_wash: foreground.alpha(0.06),
+            press_wash: foreground.alpha(0.11),
+            disabled_surface: muted.mix_oklab(background, 0.5),
+            disabled_foreground: muted_foreground.mix_oklab(background, 0.85),
+        }
     }
 }
 
@@ -432,237 +482,6 @@ impl Default for ThemeColor {
     fn default() -> Self {
         Self::dark()
     }
-}
-
-/// Raw JSON theme file structure matching `themes/look.json`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ThemeSet {
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub author: Option<String>,
-    #[serde(default)]
-    pub themes: Vec<ThemeConfig>,
-}
-
-/// One theme entry inside a [`ThemeSet`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ThemeConfig {
-    #[serde(default)]
-    pub is_default: bool,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub colors: BTreeMap<String, String>,
-    #[serde(default)]
-    pub highlight: Option<HighlightTheme>,
-}
-
-impl ThemeConfig {
-    /// Materializes a complete [`ThemeColor`] from this config's `"colors"` map.
-    pub fn resolve_colors(&self) -> Result<ThemeColor, String> {
-        let get = |key: &str| -> Result<Option<Hsla>, String> {
-            match self.colors.get(key) {
-                Some(hex) => parse_hex_color(hex)
-                    .map(Some)
-                    .map_err(|err| format!("{key}: {err}")),
-                None => Ok(None),
-            }
-        };
-        let req = |key: &str| -> Result<Hsla, String> {
-            get(key)?.ok_or_else(|| format!("missing required color slot `{key}`"))
-        };
-
-        let background = req("background")?;
-        let foreground = req("foreground")?;
-        let border = req("border")?;
-        let input = req("input.border")?;
-        let ring = req("ring")?;
-        let caret = req("caret")?;
-        let selection = req("selection.background")?;
-        let overlay = req("overlay")?;
-
-        let muted = req("muted.background")?;
-        let muted_foreground = req("muted.foreground")?;
-        let accent = req("accent.background")?;
-        let accent_foreground = req("accent.foreground")?;
-        let list_hover = req("list.hover.background")?;
-
-        let title_bar = req("title_bar.background")?;
-        let title_bar_border = req("title_bar.border")?;
-        let popover = req("popover.background")?;
-        let popover_foreground = req("popover.foreground")?;
-        let sidebar = req("sidebar.background")?;
-        let sidebar_foreground = req("sidebar.foreground")?;
-        let sidebar_border = req("sidebar.border")?;
-        let sidebar_accent = req("sidebar.accent.background")?;
-        let sidebar_accent_foreground = req("sidebar.accent.foreground")?;
-        let sidebar_primary = req("sidebar.primary.background")?;
-        let sidebar_primary_foreground = req("sidebar.primary.foreground")?;
-
-        let button = req("button.background")?;
-        let button_hover = req("button.hover.background")?;
-        let button_active = req("button.active.background")?;
-        let button_foreground = req("button.foreground")?;
-        let secondary = req("secondary.background")?;
-        let secondary_hover = req("secondary.hover.background")?;
-        let secondary_active = req("secondary.active.background")?;
-        let secondary_foreground = req("secondary.foreground")?;
-
-        let primary = req("primary.background")?;
-        let primary_hover = req("primary.hover.background")?;
-        let primary_active = req("primary.active.background")?;
-        let primary_foreground = req("primary.foreground")?;
-        let button_primary = get("button.primary.background")?.unwrap_or(primary);
-        let button_primary_hover = get("button.primary.hover.background")?.unwrap_or(primary_hover);
-        let button_primary_active =
-            get("button.primary.active.background")?.unwrap_or(primary_active);
-        let button_primary_foreground =
-            get("button.primary.foreground")?.unwrap_or(primary_foreground);
-
-        let link = req("link")?;
-        let link_hover = req("link.hover")?;
-        let link_active = req("link.active")?;
-
-        let danger = req("danger.background")?;
-        let danger_hover = req("danger.hover.background")?;
-        let danger_active = req("danger.active.background")?;
-        let danger_foreground = req("danger.foreground")?;
-        let button_danger = req("button.danger.background")?;
-        let button_danger_hover = req("button.danger.hover.background")?;
-        let button_danger_active = req("button.danger.active.background")?;
-        let button_danger_foreground = req("button.danger.foreground")?;
-
-        let success = req("success.background")?;
-        let success_foreground = req("success.foreground")?;
-        let warning = req("warning.background")?;
-        let warning_foreground = req("warning.foreground")?;
-        let info = req("info.background")?;
-        let info_foreground = req("info.foreground")?;
-
-        let switch = req("switch.background")?;
-        let switch_thumb = req("switch.thumb.background")?;
-        let scrollbar = req("scrollbar.background")?;
-        let scrollbar_thumb = req("scrollbar.thumb.background")?;
-        let scrollbar_thumb_hover = req("scrollbar.thumb.hover.background")?;
-
-        let red = req("base.red")?;
-        let green = req("base.green")?;
-        let blue = req("base.blue")?;
-        let yellow = req("base.yellow")?;
-        let magenta = req("base.magenta")?;
-        let cyan = req("base.cyan")?;
-
-        let description_list_label = get("description_list.label.background")?.unwrap_or(muted);
-        let description_list_label_foreground =
-            get("description_list.label.foreground")?.unwrap_or(muted_foreground);
-        let table_head = get("table.head.background")?.unwrap_or(muted);
-        let table_head_foreground = get("table.head.foreground")?.unwrap_or(muted_foreground);
-        let table_hover = get("table.hover.background")?.unwrap_or(list_hover);
-        let slider_bar = get("slider.bar.background")?.unwrap_or(primary);
-        let slider_thumb = get("slider.thumb.background")?.unwrap_or(switch_thumb);
-
-        let hover_wash = get("hover.wash")?.unwrap_or_else(|| foreground.alpha(0.06));
-        let press_wash = get("press.wash")?.unwrap_or_else(|| foreground.alpha(0.11));
-        let disabled_surface =
-            get("disabled.surface")?.unwrap_or_else(|| muted.mix_oklab(background, 0.5));
-        let disabled_foreground = get("disabled.foreground")?
-            .unwrap_or_else(|| muted_foreground.mix_oklab(background, 0.85));
-
-        Ok(ThemeColor {
-            background,
-            foreground,
-            border,
-            input,
-            ring,
-            caret,
-            selection,
-            overlay,
-            muted,
-            muted_foreground,
-            accent,
-            accent_foreground,
-            list_hover,
-            title_bar,
-            title_bar_border,
-            popover,
-            popover_foreground,
-            sidebar,
-            sidebar_foreground,
-            sidebar_border,
-            sidebar_accent,
-            sidebar_accent_foreground,
-            sidebar_primary,
-            sidebar_primary_foreground,
-            button,
-            button_hover,
-            button_active,
-            button_foreground,
-            secondary,
-            secondary_hover,
-            secondary_active,
-            secondary_foreground,
-            primary,
-            primary_hover,
-            primary_active,
-            primary_foreground,
-            button_primary,
-            button_primary_hover,
-            button_primary_active,
-            button_primary_foreground,
-            link,
-            link_hover,
-            link_active,
-            danger,
-            danger_hover,
-            danger_active,
-            danger_foreground,
-            button_danger,
-            button_danger_hover,
-            button_danger_active,
-            button_danger_foreground,
-            success,
-            success_foreground,
-            warning,
-            warning_foreground,
-            info,
-            info_foreground,
-            switch,
-            switch_thumb,
-            scrollbar,
-            scrollbar_thumb,
-            scrollbar_thumb_hover,
-            red,
-            green,
-            blue,
-            yellow,
-            magenta,
-            cyan,
-            transparent: hsla(0., 0., 0., 0.),
-            description_list_label,
-            description_list_label_foreground,
-            table_head,
-            table_head_foreground,
-            table_hover,
-            slider_bar,
-            slider_thumb,
-            hover_wash,
-            press_wash,
-            disabled_surface,
-            disabled_foreground,
-        })
-    }
-}
-
-/// Error returned when loading a theme JSON file fails.
-#[derive(Debug, thiserror::Error)]
-pub enum ThemeLoadError {
-    #[error("invalid theme json: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("theme set contains no themes")]
-    EmptyThemeSet,
-    #[error("invalid theme color: {0}")]
-    Color(String),
 }
 
 /// Application-wide active theme stored as a GPUI [`Global`].
@@ -694,7 +513,26 @@ impl Deref for Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::from_look_json(LOOK_JSON).expect("built-in look.json is valid")
+        Self {
+            colors: ThemeColor::dark(),
+            highlight_theme: Rc::new(HighlightTheme::dark()),
+            font_family: SharedString::new_static(".SystemUIFont"),
+            font_size: px(BASE_REM), // px: theme base rem size
+            mono_font_family: SharedString::new_static(if cfg!(target_os = "windows") {
+                "Consolas"
+            } else if cfg!(target_os = "macos") {
+                "Menlo"
+            } else {
+                "monospace"
+            }),
+            mono_font_size: px(13.), // px: theme monospace base size
+            radius: px(8.),          // px: theme control radius
+            radius_lg: px(8.),       // px: theme large radius
+            window_radius: px(0.),   // px: theme window radius
+            notification: ThemeNotification::default(),
+            motion: ThemeMotion::default(),
+            cursor_blink: CursorBlink::default(),
+        }
     }
 }
 
@@ -714,40 +552,6 @@ impl Theme {
     pub fn update(cx: &mut App, f: impl FnOnce(&mut Self)) {
         Self::init(cx);
         f(cx.global_mut::<Self>());
-    }
-
-    /// Parses a `look.json`-formatted [`ThemeSet`] and builds a ready [`Theme`].
-    pub fn from_look_json(json: &str) -> Result<Self, ThemeLoadError> {
-        let set: ThemeSet = serde_json::from_str(json)?;
-        let config = set
-            .themes
-            .iter()
-            .find(|t| t.is_default)
-            .or_else(|| set.themes.first())
-            .cloned()
-            .ok_or(ThemeLoadError::EmptyThemeSet)?;
-        let colors = config.resolve_colors().map_err(ThemeLoadError::Color)?;
-        let highlight_theme = Rc::new(config.highlight.unwrap_or_default());
-        Ok(Self {
-            colors,
-            highlight_theme,
-            font_family: SharedString::new_static(".SystemUIFont"),
-            font_size: px(BASE_REM), // px: theme base rem size
-            mono_font_family: SharedString::new_static(if cfg!(target_os = "windows") {
-                "Consolas"
-            } else if cfg!(target_os = "macos") {
-                "Menlo"
-            } else {
-                "monospace"
-            }),
-            mono_font_size: px(13.), // px: theme monospace base size
-            radius: px(8.),          // px: theme control radius
-            radius_lg: px(8.),       // px: theme large radius
-            window_radius: px(0.),   // px: theme window radius
-            notification: ThemeNotification::default(),
-            motion: ThemeMotion::default(),
-            cursor_blink: CursorBlink::default(),
-        })
     }
 
     pub const fn is_dark(&self) -> bool {
@@ -790,33 +594,12 @@ mod tests {
     }
 
     #[test]
-    fn look_json_parses_with_every_color_slot_populated() {
-        let theme = Theme::from_look_json(LOOK_JSON).expect("look.json parses");
+    fn dark_theme_meets_wcag_aa_on_normal_and_overlay_surfaces() {
+        let theme = Theme::default();
         assert!(theme.is_dark());
-        assert!(!theme.highlight_theme.syntax.is_empty());
         assert!(theme.highlight_theme.style_for("keyword").is_some());
         assert!(theme.highlight_theme.style_for("comment.doc").is_some());
 
-        let serialized = serde_json::to_value(theme.colors).expect("ThemeColor serializes");
-        let map = serialized.as_object().expect("color object");
-        let allowed_clear = ["title_bar_border", "scrollbar", "transparent"];
-        let empty_slots: Vec<&str> = map
-            .iter()
-            .filter(|(slot, hex)| {
-                let hex = hex.as_str().unwrap();
-                hex.ends_with("00") && !allowed_clear.contains(&slot.as_str())
-            })
-            .map(|(slot, _)| slot.as_str())
-            .collect();
-        assert!(
-            empty_slots.is_empty(),
-            "unexpected transparent slots: {empty_slots:?}"
-        );
-    }
-
-    #[test]
-    fn look_json_meets_wcag_aa_on_normal_and_overlay_surfaces() {
-        let theme = Theme::from_look_json(LOOK_JSON).expect("look.json parses");
         let surfaces = [
             ("background", theme.background),
             ("popover", theme.popover),
@@ -824,6 +607,16 @@ mod tests {
             ("disabled_surface", theme.disabled_surface),
             ("input_background", theme.input_background()),
         ];
+        for (ink_name, ink) in [
+            ("foreground", theme.foreground),
+            ("muted_foreground", theme.muted_foreground),
+        ] {
+            let got = contrast_ratio(ink, theme.banner_default);
+            assert!(
+                got >= 4.5,
+                "{ink_name} on banner_default is {got:.2}:1 (needs >= 4.5:1)"
+            );
+        }
         let text_inks = [
             ("foreground", theme.foreground),
             ("muted_foreground", theme.muted_foreground),

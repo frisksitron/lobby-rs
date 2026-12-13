@@ -108,7 +108,7 @@ pub use switch::Switch;
 pub use test_probe::TestSupportExt;
 #[cfg(any(feature = "automation", test))]
 pub use test_probe::{ElementSnapshot, snapshots};
-pub use theme::{ActiveTheme, Colorize, Theme, ThemeColor, ThemeSet, oklch};
+pub use theme::{ActiveTheme, Colorize, Theme, ThemeColor, oklch};
 pub use title_bar::{TitleBar, window_corner_radii, window_paddings};
 pub use toast::Notification;
 pub use tooltip::tooltip;

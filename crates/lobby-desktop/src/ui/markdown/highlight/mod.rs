@@ -1,6 +1,6 @@
 //! Lightweight zero-dependency syntax tokenizer for fenced code blocks.
 //!
-//! Maps token kinds directly onto [`HighlightTheme`] syntax colors from `themes/look.json`.
+//! Maps token kinds directly onto [`HighlightTheme`] syntax colors.
 
 mod formats;
 mod tables;
@@ -62,7 +62,7 @@ impl Language {
     }
 }
 
-/// Semantic syntax token category mapped onto `look.json`'s `highlight.syntax` slots.
+/// Semantic syntax token category mapped onto [`HighlightTheme`] syntax slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Keyword,
@@ -703,7 +703,7 @@ mod tests {
             .highlight_theme
             .style_for("keyword")
             .and_then(|s| s.color)
-            .expect("look.json has keyword color");
+            .expect("theme has keyword color");
         assert!(runs.iter().any(|r| r.color == kw_color));
     }
 }

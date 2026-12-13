@@ -7,13 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lobby_protocol::{LobbyInfo, PROTOCOL_VERSION, UnixMs, UserId};
+use lobby_protocol::{LobbyInfo, PROTOCOL_VERSION, UnixMs};
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle, time::timeout_at};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::{
-    blobs::{BlobKind, BlobStore, Sniffed},
+    blobs::BlobStore,
     config::Config,
     cpu::cpu_permits,
     db::{self, Db, DbError, DbOpenError},
@@ -29,10 +29,6 @@ use crate::{
     tiers::{ConnTier, Tiers},
     ws::PreAuthBudget,
 };
-
-/// Neutral default banner seeded once into the Lobby's blob store for Members.
-const DEFAULT_AVATAR_BYTES: &[u8] = include_bytes!("../banners/default.jpg");
-const SYSTEM_UPLOADER: &str = "usr_000000000000000000000000";
 
 /// Listeners are bound by the caller and handed in, so tests can bind `127.0.0.1:0`.
 pub struct Sockets {
@@ -81,7 +77,7 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
     let tiers = Tiers::default();
     let blobs =
         BlobStore::new(&cfg.storage, tiers.services.tracker.clone()).map_err(StartError::Blobs)?;
-    ensure_default_avatar(&db, &blobs).await?;
+    clear_legacy_default_avatar(&db, &blobs)?;
     let seed = load_seed(&cfg, &db).map_err(StartError::Seed)?;
     if seed.profiles.is_empty() {
         if let Ok(email) = lobby_protocol::Email::parse(&cfg.auth.bootstrap_email) {
@@ -230,74 +226,38 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
     })
 }
 
-/// Ensures the shared default Member banner blob exists on disk and in `blobs`, and assigns it
-/// to any active Member that has no avatar yet. Idempotent across restarts.
-async fn ensure_default_avatar(db: &Db, blobs: &BlobStore) -> Result<(), StartError> {
-    let existing = {
+/// One-time cleanup for servers upgraded from versions that seeded a shared `default.jpg` blob:
+/// resets any Member still pointing at that blob to `None` (so clients render the theme's solid
+/// default card) and deletes the retired blob, leaving custom banners untouched.
+fn clear_legacy_default_avatar(db: &Db, blobs: &BlobStore) -> Result<(), StartError> {
+    let legacy_id = {
         let tx = db.read().map_err(StartError::Seed)?;
-        match db::settings::default_avatar(&tx).map_err(StartError::Seed)? {
-            Some(id) => match db::blobs::path_for(&tx, &id).map_err(StartError::Seed)? {
-                Some(path) if blobs.exists(&path) => Some(id),
-                _ => None,
-            },
-            None => None,
-        }
+        db::settings::default_avatar(&tx).map_err(StartError::Seed)?
     };
-
-    let now = UnixMs::now();
-    if let Some(default_id) = existing {
-        let tx = db.write().map_err(StartError::Seed)?;
-        let filled =
-            db::users::backfill_default_avatar(&tx, &default_id, now).map_err(StartError::Seed)?;
-        if filled > 0 {
-            tx.commit()
-                .map_err(|e| StartError::Seed(DbError::from(e)))?;
-            info!(filled, "assigned default banner to existing Members");
-        }
+    let Some(old_id) = legacy_id else {
         return Ok(());
-    }
-
-    let stored = blobs
-        .save_static(
-            BlobKind::Avatar,
-            "default.jpg",
-            Sniffed::JPEG,
-            DEFAULT_AVATAR_BYTES,
-        )
-        .await
-        .map_err(StartError::Blobs)?;
-    let system_user: UserId = SYSTEM_UPLOADER.parse().expect("valid system UserId");
+    };
+    let now = UnixMs::now();
     let tx = db.write().map_err(StartError::Seed)?;
-    db::blobs::insert(
-        &tx,
-        db::blobs::NewBlob {
-            stored: &stored,
-            preview: None,
-            uploaded_by: &system_user,
-            now,
-            expires_at: None,
-        },
-    )
-    .map_err(StartError::Seed)?;
-    db::settings::set_default_avatar(&tx, &stored.id, now).map_err(StartError::Seed)?;
-    let filled =
-        db::users::backfill_default_avatar(&tx, &stored.id, now).map_err(StartError::Seed)?;
-    if let Err(err) = tx.commit() {
-        blobs.discard(stored.files(None));
-        return Err(StartError::Seed(DbError::from(err)));
+    let cleared = db::users::clear_avatar_matching(&tx, &old_id, now).map_err(StartError::Seed)?;
+    let old_files = db::blobs::delete(&tx, &old_id).map_err(StartError::Seed)?;
+    db::settings::clear_default_avatar(&tx, now).map_err(StartError::Seed)?;
+    tx.commit()
+        .map_err(|e| StartError::Seed(DbError::from(e)))?;
+    if let Some(files) = old_files {
+        blobs.discard(files);
     }
-    info!(blob = %stored.id, filled, "seeded default Member banner");
+    info!(blob = %old_id, cleared, "retired legacy default Member banner blob");
     Ok(())
 }
 
 fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
-    let (set_up, owner, icon, default_avatar) = {
+    let (set_up, owner, icon) = {
         let tx = db.read()?;
         (
             db::users::any_user(&tx)?,
             db::settings::owner(&tx)?,
             db::settings::icon(&tx)?,
-            db::settings::default_avatar(&tx)?,
         )
     };
     Ok(Seed {
@@ -305,7 +265,6 @@ fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
             instance_id: db.instance_id()?,
             name: cfg.lobby.name.clone(),
             icon,
-            default_avatar,
             upload_max_bytes: cfg.storage.upload_max_bytes,
             magic_code_sends: cfg.auth.magic_code_sends.per_email_per_10m,
             join_requests_enabled: cfg.auth.join_requests_enabled,

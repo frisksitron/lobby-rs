@@ -68,14 +68,6 @@ pub fn row_to_attachment(r: &BlobRow) -> Attachment {
     }
 }
 
-/// Looks up a blob's storage path inside a read or write transaction.
-pub fn path_for(tx: &impl codec::ReadTx, id: &BlobId) -> Result<Option<StoragePath>, DbError> {
-    let Some(row) = BLOBS.get(tx, id.as_str())? else {
-        return Ok(None);
-    };
-    Ok(Some(stored_path(&row.storage_path)?))
-}
-
 /// Removes a blob row and its path index entries, returning the storage paths for the caller to
 /// delete after the commit succeeds.
 pub fn delete(tx: &WriteTransaction, id: &BlobId) -> Result<Option<BlobFiles>, DbError> {

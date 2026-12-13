@@ -14,7 +14,9 @@ use lobby_protocol::{BlobId, Presence, UserId, VoiceState};
 use super::avatar::presence_badge_on;
 use crate::components::{
     Callback, Sharer, Tile, TilePress, WatchTile,
-    banner::{BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed},
+    banner::{
+        BANNER_RIM_ALPHA, banner_backdrop, banner_rim, banner_shadowed, banner_solid_backdrop,
+    },
     tokens::{AvatarSize, BODY_LINE_HEIGHT, BODY_TEXT_SIZE, BORDER, ICON_MD},
     truncated_text,
     voice::bar::Join,
@@ -302,14 +304,14 @@ impl RenderOnce for MemberRow {
         let row = self.model;
         let in_voice_group = self.in_voice_group;
         let theme = cx.theme();
-        let (fg, muted, danger, success) = (
+        let (fg, muted, danger, success, default_banner) = (
             theme.foreground,
             ui::chrome_secondary(),
             theme.danger,
             theme.success,
+            theme.banner_default,
         );
         let banner_surface = Surface::Sheet.ink(cx);
-        let surface = self.surface.unwrap_or(banner_surface);
         let key = Self::key(&row.id);
         let voice_t = self
             .voice_t
@@ -319,9 +321,7 @@ impl RenderOnce for MemberRow {
         let voice_shown = in_voice_group || row.is_me;
         let voice = row.voice.filter(|_| voice_shown);
         let speaking = self.known && voice.is_some_and(|v| v.speaking && !v.muted && !v.joining);
-        let has_banner = self.image.is_some();
-        let dot_surface = if has_banner { banner_surface } else { surface };
-        let dot = presence_badge_on(row.presence, self.known, DOT_SIZE, dot_surface, cx)
+        let dot = presence_badge_on(row.presence, self.known, DOT_SIZE, banner_surface, cx)
             .unwrap_or_else(|| div().size(u(DOT_SIZE)).flex_shrink_0().into_any_element());
         let speak_t = spring(
             SharedString::from(format!("member-rim-{key}-speaking")),
@@ -331,17 +331,7 @@ impl RenderOnce for MemberRow {
             cx,
         );
         let speaking_rim = success.opacity(0.90);
-        let rim = if has_banner {
-            Some(ui::motion::mix(
-                white().opacity(BANNER_RIM_ALPHA),
-                speaking_rim,
-                speak_t,
-            ))
-        } else if speak_t > 0.01 {
-            Some(success.opacity(0.90 * speak_t))
-        } else {
-            None
-        };
+        let rim = ui::motion::mix(white().opacity(BANNER_RIM_ALPHA), speaking_rim, speak_t);
         let show_voice_marks = !row.is_me;
         let mic = voice.filter(|v| show_voice_marks && v.muted).map(|_| {
             div()
@@ -388,17 +378,14 @@ impl RenderOnce for MemberRow {
         } else {
             COMPACT_ROW_PAD
         };
-        let pill_status = has_banner && has_status;
         let status_count = usize::from(deafened.is_some()) + usize::from(mic.is_some());
         let status_width = if status_count == 0 {
             0.
-        } else if pill_status {
+        } else {
             status_count as f32 * ICON_MD
                 + (status_count - 1) as f32 * MARK_GAP
                 + 2. * STATUS_PILL_PAD
                 + MARK_GAP
-        } else {
-            status_count as f32 * (ICON_MD + MARK_GAP)
         };
         let tile_spacer = has_tile.then(|| div().w(u(ui::BAR_CONTROL_H)).flex_shrink_0());
         let status_marks = has_status.then(|| {
@@ -407,12 +394,10 @@ impl RenderOnce for MemberRow {
                 .flex_shrink_0()
                 .items_center()
                 .gap(u(MARK_GAP))
-                .when(pill_status, |d| {
-                    d.h(u(ui::BAR_CONTROL_H))
-                        .px(u(STATUS_PILL_PAD))
-                        .rounded_full()
-                        .bg(black().opacity(BANNER_STATUS_WELL_ALPHA))
-                })
+                .h(u(ui::BAR_CONTROL_H))
+                .px(u(STATUS_PILL_PAD))
+                .rounded_full()
+                .bg(black().opacity(BANNER_STATUS_WELL_ALPHA))
                 .children(deafened)
                 .children(mic)
         });
@@ -442,7 +427,7 @@ impl RenderOnce for MemberRow {
                     let name = row.name.clone();
                     move || format!("member-name-{name}")
                 });
-                let name_el = if has_banner && !dimmed && self.known {
+                let name_el = if !dimmed && self.known {
                     banner_shadowed(row.name.clone(), label, 1.)
                 } else {
                     label
@@ -457,11 +442,7 @@ impl RenderOnce for MemberRow {
                     .ml(u(BANNER_ROW_GAP))
                     .text_size(u(BODY_TEXT_SIZE))
                     .line_height(u(BODY_LINE_HEIGHT))
-                    .font_weight(if has_banner {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if dimmed || !self.known { muted } else { fg })
                     .child(name_el)
             })
@@ -505,9 +486,6 @@ impl RenderOnce for MemberRow {
             name.to_string()
         })
         .when(self.open, |b| b.bg(fg.opacity(0.09)))
-        .when(!self.open && !has_banner && self.lifted, |b| {
-            b.bg(surface.alpha(0.92))
-        })
         .selected(self.open)
         .when_some(self.actions.as_ref(), |b, actions| {
             let open = actions.open.clone();
@@ -523,16 +501,19 @@ impl RenderOnce for MemberRow {
                 open((id.clone(), at), window, cx);
             })
         })
-        .when_some(self.image, |b, img| {
-            b.child(banner_backdrop(
-                img,
+        .child(match self.image {
+            Some(img) => banner_backdrop(img, banner_surface, card_radius, dimmed || !self.known)
+                .into_any_element(),
+            None => banner_solid_backdrop(
+                default_banner,
                 banner_surface,
                 card_radius,
                 dimmed || !self.known,
-            ))
+            )
+            .into_any_element(),
         })
         .child(content)
-        .when_some(rim, |b, color| b.child(banner_rim(card_radius, color)));
+        .child(banner_rim(card_radius, rim));
         let prepaint_bounds = drawn.clone();
         div()
             .id(SharedString::from(format!("member-{name}")))

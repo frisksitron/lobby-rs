@@ -949,7 +949,6 @@ pub(crate) fn test_lobby(profiles: &[Profile]) -> (Lobby, crate::sfu::SfuInbox) 
             instance_id: LobbyInstanceId::random(),
             name: "Test".into(),
             icon: None,
-            default_avatar: None,
             upload_max_bytes: 1,
             magic_code_sends: 3,
             join_requests_enabled: true,
