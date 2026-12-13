@@ -86,7 +86,7 @@ pub(super) fn message_row(
                 })
                 .flex_1()
                 .min_w_0()
-                .gap(u(4.))
+                .gap(u(LATER_ROW_GAP))
                 .children(author_row)
                 .child(bubble_and_actions)
                 .children(reactions_row),
