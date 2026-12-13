@@ -2,7 +2,7 @@
 //! whatever the Lobby committed or renamed. The WebSocket is a fake one and REST a `FakeLobby`
 //! whose history page is all its Messages.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use lobby_client::{
     ConnEvent, History, Intent, Older, Phase, SessionHandle, Snapshot, Updates,
@@ -16,8 +16,7 @@ use lobby_protocol::{
 };
 use tokio::sync::Notify;
 
-/// Real waits that only a broken Session runs into.
-const WAIT: Duration = Duration::from_secs(5);
+use crate::common::WAIT;
 
 struct Scripted {
     handle: SessionHandle,

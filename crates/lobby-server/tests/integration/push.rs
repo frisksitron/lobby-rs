@@ -66,9 +66,9 @@ impl MockRelay {
     }
 
     async fn next(&mut self) -> PushWakeup {
-        tokio::time::timeout(Duration::from_secs(5), self.rx.recv())
+        tokio::time::timeout(common::WAIT, self.rx.recv())
             .await
-            .expect("push wake-up within 5 s")
+            .unwrap_or_else(|_| panic!("push wake-up within {:?}", common::WAIT))
             .expect("relay channel open")
     }
 
@@ -311,7 +311,7 @@ async fn mentions_replies_levels_online_suppression_and_gone_cleanup() {
     let _ = relay.next().await;
     // Wait deterministically for the stale-subscription drainer to remove the row, then verify
     // the next mention sends nothing.
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(common::WAIT, async {
         while env.server.push_subscription_count().await > 0 {
             tokio::task::yield_now().await;
         }

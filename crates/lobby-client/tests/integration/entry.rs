@@ -11,19 +11,19 @@ use lobby_client::{
 };
 use lobby_server::testing::{TestServer, email_of};
 
-use crate::common::{Entering, Member, origin};
+use crate::common::{Entering, Member, WAIT, origin};
 
 /// Long enough for any keychain call this machine makes, short enough to wait out in a test.
 const STORE_TIMEOUT: Duration = Duration::from_millis(200);
 
 async fn until(what: &str, cond: impl Fn() -> bool) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WAIT, async {
         while !cond() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{what}: not within 5 s"));
+    .unwrap_or_else(|_| panic!("{what}: not within {WAIT:?}"));
 }
 
 /// At the code step for `name`'s email, with the code the Lobby mailed for it.

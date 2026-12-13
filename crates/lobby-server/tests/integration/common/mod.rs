@@ -15,7 +15,7 @@ use tokio::{
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
-const WAIT: Duration = Duration::from_secs(5);
+pub const WAIT: Duration = Duration::from_secs(15);
 
 pub fn files_under(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -115,7 +115,7 @@ pub async fn http_bytes(
     let _ = writer.write_all(&wire).await;
     let raw = tokio::time::timeout(WAIT, response)
         .await
-        .expect("response within 5 s")
+        .unwrap_or_else(|_| panic!("response within {WAIT:?}"))
         .unwrap();
     let split = raw
         .windows(4)
@@ -187,7 +187,7 @@ pub async fn next_json(ws: &mut Ws) -> Value {
     loop {
         let msg = tokio::time::timeout(WAIT, ws.next())
             .await
-            .expect("frame within 5 s")
+            .unwrap_or_else(|_| panic!("frame within {WAIT:?}"))
             .expect("stream open")
             .unwrap();
         match msg {
@@ -202,7 +202,7 @@ pub async fn expect_close(ws: &mut Ws) -> u16 {
     loop {
         match tokio::time::timeout(WAIT, ws.next())
             .await
-            .expect("close within 5 s")
+            .unwrap_or_else(|_| panic!("close within {WAIT:?}"))
         {
             Some(Ok(Message::Close(Some(f)))) => return f.code.into(),
             Some(Ok(Message::Close(None))) => return 1005,

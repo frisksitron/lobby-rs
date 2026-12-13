@@ -50,8 +50,6 @@ pub fn streaming(state: &LobbyState, name: &str) -> bool {
         .is_some_and(|m| state.share_of(&m.id).is_some())
 }
 
-const MEMBER_WAIT: Duration = Duration::from_secs(5);
-
 /// A person's way into a Lobby, run by Entry's driver as the desktop runs it: Intents in, the
 /// newest view out.
 pub struct Entering {
@@ -90,7 +88,7 @@ impl Entering {
 
     /// Waits for a view that `cond` holds for and returns it.
     pub async fn wait(&mut self, what: &str, cond: impl Fn(&EntryView) -> bool) -> Arc<EntryView> {
-        let waited = tokio::time::timeout(MEMBER_WAIT, async {
+        let waited = tokio::time::timeout(WAIT, async {
             loop {
                 let view = self.updates.view();
                 if cond(&view) {
@@ -103,7 +101,7 @@ impl Entering {
             }
         })
         .await;
-        waited.unwrap_or_else(|_| panic!("{what}: not within {MEMBER_WAIT:?}: {:?}", self.view()))
+        waited.unwrap_or_else(|_| panic!("{what}: not within {WAIT:?}: {:?}", self.view()))
     }
 
     /// Asks for a code to `email` from the email step and waits for the code step.
@@ -221,7 +219,7 @@ impl Member {
 
     /// Waits for an Issue of `kind` and returns its words.
     pub async fn wait_issue(&mut self, kind: IssueKind) -> String {
-        let waited = tokio::time::timeout(MEMBER_WAIT, async {
+        let waited = tokio::time::timeout(WAIT, async {
             loop {
                 if let Some(said) = self.issue(kind) {
                     return said;
@@ -236,8 +234,7 @@ impl Member {
     }
 
     pub async fn wait_until(&mut self, what: &str, cond: impl Fn(&LobbyState) -> bool) {
-        self.wait_snapshot(MEMBER_WAIT, what, |s| cond(&s.state))
-            .await;
+        self.wait_snapshot(WAIT, what, |s| cond(&s.state)).await;
     }
 
     async fn wait_snapshot(
@@ -285,7 +282,7 @@ impl Member {
     /// raised as it took it, if any, is its refusal.
     pub async fn act(&mut self, intent: Intent) -> Result<(), Issue> {
         let (n, own) = act(self.handle(), intent).await;
-        self.wait_snapshot(MEMBER_WAIT, "the Intent taken", |s| s.intents >= n)
+        self.wait_snapshot(WAIT, "the Intent taken", |s| s.intents >= n)
             .await;
         let refused = own.0.into_iter().find_map(|e| match e {
             UiEffect::Issue(issue) => Some(issue),

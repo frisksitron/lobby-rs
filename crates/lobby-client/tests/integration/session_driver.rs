@@ -16,8 +16,7 @@ use lobby_protocol::{
 };
 use tokio::task::JoinHandle;
 
-/// Real waits that only a broken driver runs into.
-const WAIT: Duration = Duration::from_secs(5);
+use crate::common::WAIT;
 
 /// mallory's Session run by its driver, Connected, with what it published so far.
 struct Driven {
