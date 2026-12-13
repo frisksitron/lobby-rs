@@ -5,9 +5,8 @@
 use std::{marker::PhantomData, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Edges, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, Hsla, Modifiers, Pixels, Point, Role, ScrollDelta, SharedString, Subscription, Task,
-    UTF16Selection, Window, hsla, px,
+    App, Bounds, Context, Edges, EventEmitter, FocusHandle, Focusable, Hsla, Pixels, Point, Role,
+    SharedString, Subscription, Task, Window, hsla, px,
 };
 
 use crate::ui::theme::{CursorBlink, Theme};
@@ -15,23 +14,15 @@ use crate::ui::theme::{CursorBlink, Theme};
 use super::{
     history::{EditKind, HistorySnapshot, UndoHistory},
     layout::TextLayout,
-    text::{
-        floor_char_boundary, line_col_of, line_end, line_range_at, line_start, next_grapheme,
-        next_word, normalize_paste, offset_at_line_col, prev_grapheme, prev_word,
-        utf8_range_to_utf16, utf8_to_utf16, utf16_len, utf16_range_to_utf8, word_range_at,
-    },
-    tokens::{
-        InlineTokenError, InlineTokenSpan, InputContent, adjust_tokens_after_edit,
-        expand_selection, snap_left, snap_nearest, snap_right, token_containing_interior,
-        token_ending_at, token_starting_at,
-    },
+    text::{floor_char_boundary, normalize_paste},
+    tokens::{InlineTokenError, InlineTokenSpan, InputContent, expand_selection},
 };
 
 /// Default idle timeout after which a focused caret stops blinking so idle inputs wake 0 times.
 pub const DEFAULT_BLINK_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Pixels scrolled per mouse wheel line notch in multi-line inputs.
-const SCROLL_PIXELS_PER_LINE: f32 = 24.;
+pub(super) const SCROLL_PIXELS_PER_LINE: f32 = 24.;
 
 /// Extra pixels kept visible beside the caret during horizontal/vertical scroll clamping.
 const CARET_SCROLL_MARGIN_PX: f32 = 4.;
@@ -121,8 +112,8 @@ impl InputAccessibility {
 /// Capabilities reported to a right-click context menu handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputContextMenuCapabilities {
-    editable: bool,
-    copyable: bool,
+    pub(super) editable: bool,
+    pub(super) copyable: bool,
 }
 
 impl InputContextMenuCapabilities {
@@ -156,7 +147,7 @@ impl<'a> InputPresentation<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum DragMode {
+pub(super) enum DragMode {
     #[default]
     Char,
     Word,
@@ -165,54 +156,54 @@ enum DragMode {
 
 /// Unified entity state backing both [`InputState`] and [`TextareaState`].
 pub struct InputBaseState<M: InputModeKind> {
-    _mode: PhantomData<M>,
-    focus_handle: FocusHandle,
+    pub(super) _mode: PhantomData<M>,
+    pub(super) focus_handle: FocusHandle,
     /// Optional secondary focus handle (e.g., an open context menu) that keeps selection painted.
-    selection_focus: Option<FocusHandle>,
-    text: String,
-    value_cache: SharedString,
-    placeholder: SharedString,
+    pub(super) selection_focus: Option<FocusHandle>,
+    pub(super) text: String,
+    pub(super) value_cache: SharedString,
+    pub(super) placeholder: SharedString,
     /// Byte offset where the current selection began.
-    anchor: usize,
+    pub(super) anchor: usize,
     /// Byte offset of the active caret end of the selection.
-    head: usize,
+    pub(super) head: usize,
     /// Active IME preedit range in UTF-8 byte offsets.
-    marked_range: Option<Range<usize>>,
+    pub(super) marked_range: Option<Range<usize>>,
     /// Saved snapshot before IME composition started so commit records one clean undo step.
-    composition_start_snapshot: Option<HistorySnapshot>,
-    tokens: Vec<InlineTokenSpan>,
-    history: UndoHistory,
-    masked: bool,
-    disabled: bool,
-    read_only: bool,
-    submit_on_enter: bool,
-    min_rows: usize,
-    max_rows: Option<usize>,
-    context_menu_enabled: bool,
-    context_menu_handler: Option<ContextMenuCallback>,
-    editor_style: InputEditorStyle,
-    editor_paddings: Edges<Pixels>,
-    accessibility: InputAccessibility,
+    pub(super) composition_start_snapshot: Option<HistorySnapshot>,
+    pub(super) tokens: Vec<InlineTokenSpan>,
+    pub(super) history: UndoHistory,
+    pub(super) masked: bool,
+    pub(super) disabled: bool,
+    pub(super) read_only: bool,
+    pub(super) submit_on_enter: bool,
+    pub(super) min_rows: usize,
+    pub(super) max_rows: Option<usize>,
+    pub(super) context_menu_enabled: bool,
+    pub(super) context_menu_handler: Option<ContextMenuCallback>,
+    pub(super) editor_style: InputEditorStyle,
+    pub(super) editor_paddings: Edges<Pixels>,
+    pub(super) accessibility: InputAccessibility,
     /// Preserved horizontal position for consecutive Up/Down moves.
-    preferred_x: Option<Pixels>,
+    pub(super) preferred_x: Option<Pixels>,
     /// Preserved logical grapheme column when moving vertically before a layout exists.
-    preferred_col: Option<usize>,
+    pub(super) preferred_col: Option<usize>,
     /// Non-negative content scroll offset.
-    scroll_offset: Point<Pixels>,
+    pub(super) scroll_offset: Point<Pixels>,
     /// Last painted layout geometry, shared with hit-testing and `range_to_bounds`.
-    layout: Option<TextLayout>,
-    dragging: bool,
-    drag_mode: DragMode,
-    drag_origin: Range<usize>,
+    pub(super) layout: Option<TextLayout>,
+    pub(super) dragging: bool,
+    pub(super) drag_mode: DragMode,
+    pub(super) drag_origin: Range<usize>,
     /// Caret blink policy override; falls back to `Theme::cursor_blink` or idle-pausing default.
-    cursor_blink: Option<CursorBlink>,
-    blink_visible: bool,
-    blink_paused_idle: bool,
-    blink_epoch: u64,
-    blink_task: Option<Task<()>>,
-    focused: bool,
-    window_active: bool,
-    _subscriptions: Vec<Subscription>,
+    pub(super) cursor_blink: Option<CursorBlink>,
+    pub(super) blink_visible: bool,
+    pub(super) blink_paused_idle: bool,
+    pub(super) blink_epoch: u64,
+    pub(super) blink_task: Option<Task<()>>,
+    pub(super) focused: bool,
+    pub(super) window_active: bool,
+    pub(super) _subscriptions: Vec<Subscription>,
 }
 
 impl<M: InputModeKind> EventEmitter<InputEvent> for InputBaseState<M> {}
@@ -716,7 +707,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }));
     }
 
-    fn snapshot(&self) -> HistorySnapshot {
+    pub(super) fn snapshot(&self) -> HistorySnapshot {
         HistorySnapshot {
             text: self.text.clone(),
             anchor: self.anchor,
@@ -724,11 +715,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
     }
 
-    fn sync_value_cache(&mut self) {
+    pub(super) fn sync_value_cache(&mut self) {
         self.value_cache = SharedString::from(self.text.clone());
     }
 
-    fn clear_vertical_memory(&mut self) {
+    pub(super) fn clear_vertical_memory(&mut self) {
         self.preferred_x = None;
         self.preferred_col = None;
     }
@@ -779,832 +770,5 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.scroll_offset.y = self.scroll_offset.y.clamp(px(0.), max_y); // px: scroll clamp
         }
         layout.scroll_offset = self.scroll_offset;
-    }
-
-    fn apply_replacement(
-        &mut self,
-        range: Range<usize>,
-        replacement: &str,
-        kind: EditKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let start = floor_char_boundary(&self.text, range.start.min(self.text.len()));
-        let end = floor_char_boundary(&self.text, range.end.min(self.text.len()));
-        let (start, end) = (start.min(end), start.max(end));
-        let before = self.snapshot();
-
-        self.text.replace_range(start..end, replacement);
-        self.sync_value_cache();
-        adjust_tokens_after_edit(&mut self.tokens, start..end, replacement.len());
-
-        let new_pos = start + replacement.len();
-        self.anchor = new_pos;
-        self.head = new_pos;
-        self.marked_range = None;
-        self.composition_start_snapshot = None;
-        self.clear_vertical_memory();
-
-        let after = self.snapshot();
-        let now = cx.background_executor().now();
-        self.history.record(before, after, kind, now);
-        self.scroll_caret_into_view();
-        self.reset_blink(window, cx);
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.emit(InputEvent::Change);
-        cx.notify();
-    }
-
-    fn move_cursor(
-        &mut self,
-        target: usize,
-        extend: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = floor_char_boundary(&self.text, target.min(self.text.len()));
-        if extend {
-            let (anchor, head) = expand_selection(&self.tokens, self.anchor, target);
-            self.anchor = anchor;
-            self.head = head;
-        } else {
-            let pos = snap_nearest(&self.tokens, target);
-            self.anchor = pos;
-            self.head = pos;
-        }
-        self.scroll_caret_into_view();
-        self.reset_blink(window, cx);
-        window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify();
-    }
-
-    // --- Keyboard editing & navigation operations ---
-
-    pub fn move_left(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        if !extend && self.anchor != self.head {
-            let target = self.selected_range().start;
-            self.move_cursor(target, false, window, cx);
-            return;
-        }
-        let next = if let Some(tok) = token_ending_at(&self.tokens, self.head) {
-            tok.range.start
-        } else {
-            snap_left(&self.tokens, prev_grapheme(&self.text, self.head))
-        };
-        self.move_cursor(next, extend, window, cx);
-    }
-
-    pub fn move_right(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        if !extend && self.anchor != self.head {
-            let target = self.selected_range().end;
-            self.move_cursor(target, false, window, cx);
-            return;
-        }
-        let next = if let Some(tok) = token_starting_at(&self.tokens, self.head) {
-            tok.range.end
-        } else {
-            snap_right(&self.tokens, next_grapheme(&self.text, self.head))
-        };
-        self.move_cursor(next, extend, window, cx);
-    }
-
-    pub fn move_word_left(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        let next = if let Some(tok) = token_ending_at(&self.tokens, self.head) {
-            tok.range.start
-        } else {
-            snap_left(&self.tokens, prev_word(&self.text, self.head))
-        };
-        self.move_cursor(next, extend, window, cx);
-    }
-
-    pub fn move_word_right(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        let next = if let Some(tok) = token_starting_at(&self.tokens, self.head) {
-            tok.range.end
-        } else {
-            snap_right(&self.tokens, next_word(&self.text, self.head))
-        };
-        self.move_cursor(next, extend, window, cx);
-    }
-
-    pub fn move_up(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !M::MULTI_LINE {
-            self.clear_vertical_memory();
-            self.move_cursor(0, extend, window, cx);
-            return;
-        }
-        let target = if let Some(layout) = &self.layout
-            && layout.text_len == self.text.len()
-            && !layout.rows.is_empty()
-        {
-            let (next, pref_x) =
-                layout.move_vertical(self.head, -1, self.preferred_x, &self.tokens);
-            self.preferred_x = Some(pref_x);
-            next
-        } else {
-            let (line, col) = line_col_of(&self.text, self.head);
-            let target_col = self.preferred_col.unwrap_or(col);
-            self.preferred_col = Some(target_col);
-            if line == 0 {
-                0
-            } else {
-                snap_nearest(
-                    &self.tokens,
-                    offset_at_line_col(&self.text, line - 1, target_col),
-                )
-            }
-        };
-        self.move_cursor(target, extend, window, cx);
-    }
-
-    pub fn move_down(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !M::MULTI_LINE {
-            self.clear_vertical_memory();
-            self.move_cursor(self.text.len(), extend, window, cx);
-            return;
-        }
-        let target = if let Some(layout) = &self.layout
-            && layout.text_len == self.text.len()
-            && !layout.rows.is_empty()
-        {
-            let (next, pref_x) = layout.move_vertical(self.head, 1, self.preferred_x, &self.tokens);
-            self.preferred_x = Some(pref_x);
-            next
-        } else {
-            let (line, col) = line_col_of(&self.text, self.head);
-            let target_col = self.preferred_col.unwrap_or(col);
-            self.preferred_col = Some(target_col);
-            snap_nearest(
-                &self.tokens,
-                offset_at_line_col(&self.text, line + 1, target_col),
-            )
-        };
-        self.move_cursor(target, extend, window, cx);
-    }
-
-    pub fn move_home(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        let target = if let Some(layout) = &self.layout
-            && layout.text_len == self.text.len()
-            && !layout.rows.is_empty()
-        {
-            let row = &layout.rows[layout.row_index_for_offset(self.head)];
-            row.byte_range.start
-        } else {
-            line_start(&self.text, self.head)
-        };
-        self.move_cursor(target, extend, window, cx);
-    }
-
-    pub fn move_end(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        let target = if let Some(layout) = &self.layout
-            && layout.text_len == self.text.len()
-            && !layout.rows.is_empty()
-        {
-            let row = &layout.rows[layout.row_index_for_offset(self.head)];
-            row.byte_range.end
-        } else {
-            line_end(&self.text, self.head)
-        };
-        self.move_cursor(target, extend, window, cx);
-    }
-
-    pub fn move_to_start(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        self.move_cursor(0, extend, window, cx);
-    }
-
-    pub fn move_to_end(&mut self, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        self.move_cursor(self.text.len(), extend, window, cx);
-    }
-
-    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_vertical_memory();
-        self.anchor = 0;
-        self.head = self.text.len();
-        self.scroll_caret_into_view();
-        self.reset_blink(window, cx);
-        window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify();
-    }
-
-    pub fn backspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_editable() {
-            return;
-        }
-        let range = if self.anchor != self.head {
-            self.selected_range()
-        } else if self.head == 0 {
-            return;
-        } else if let Some(tok) = token_ending_at(&self.tokens, self.head) {
-            tok.range.clone()
-        } else {
-            let prev = snap_left(&self.tokens, prev_grapheme(&self.text, self.head));
-            prev..self.head
-        };
-        self.apply_replacement(range, "", EditKind::Delete, window, cx);
-    }
-
-    pub fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_editable() {
-            return;
-        }
-        let range = if self.anchor != self.head {
-            self.selected_range()
-        } else if self.head >= self.text.len() {
-            return;
-        } else if let Some(tok) = token_starting_at(&self.tokens, self.head) {
-            tok.range.clone()
-        } else {
-            let next = snap_right(&self.tokens, next_grapheme(&self.text, self.head));
-            self.head..next
-        };
-        self.apply_replacement(range, "", EditKind::Delete, window, cx);
-    }
-
-    pub fn delete_word_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_editable() {
-            return;
-        }
-        let range = if self.anchor != self.head {
-            self.selected_range()
-        } else if self.head == 0 {
-            return;
-        } else if let Some(tok) = token_ending_at(&self.tokens, self.head) {
-            tok.range.clone()
-        } else {
-            let prev = snap_left(&self.tokens, prev_word(&self.text, self.head));
-            prev..self.head
-        };
-        self.apply_replacement(range, "", EditKind::Delete, window, cx);
-    }
-
-    pub fn delete_word_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_editable() {
-            return;
-        }
-        let range = if self.anchor != self.head {
-            self.selected_range()
-        } else if self.head >= self.text.len() {
-            return;
-        } else if let Some(tok) = token_starting_at(&self.tokens, self.head) {
-            tok.range.clone()
-        } else {
-            let next = snap_right(&self.tokens, next_word(&self.text, self.head));
-            self.head..next
-        };
-        self.apply_replacement(range, "", EditKind::Delete, window, cx);
-    }
-
-    pub fn copy(&mut self, cx: &mut Context<Self>) {
-        if self.masked {
-            return;
-        }
-        let selected = self.selected_value();
-        if !selected.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
-        }
-    }
-
-    pub fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_editable() || self.masked {
-            return;
-        }
-        let range = self.selected_range();
-        if range.is_empty() {
-            return;
-        }
-        let selected = self.text[range.clone()].to_owned();
-        cx.write_to_clipboard(ClipboardItem::new_string(selected));
-        self.apply_replacement(range, "", EditKind::Other, window, cx);
-    }
-
-    pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_editable() {
-            return;
-        }
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            return;
-        };
-        let normalized = normalize_paste(&text, M::MULTI_LINE);
-        let range = self.selected_range();
-        self.apply_replacement(range, &normalized, EditKind::Other, window, cx);
-    }
-
-    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_editable() {
-            return;
-        }
-        let Some(snap) = self.history.undo() else {
-            return;
-        };
-        self.restore_snapshot(snap, window, cx);
-    }
-
-    pub fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_editable() {
-            return;
-        }
-        let Some(snap) = self.history.redo() else {
-            return;
-        };
-        self.restore_snapshot(snap, window, cx);
-    }
-
-    fn restore_snapshot(
-        &mut self,
-        snap: HistorySnapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.text = snap.text;
-        self.sync_value_cache();
-        self.tokens.clear();
-        self.marked_range = None;
-        self.composition_start_snapshot = None;
-        self.anchor = floor_char_boundary(&self.text, snap.anchor.min(self.text.len()));
-        self.head = floor_char_boundary(&self.text, snap.head.min(self.text.len()));
-        self.clear_vertical_memory();
-        self.scroll_caret_into_view();
-        self.reset_blink(window, cx);
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.emit(InputEvent::Change);
-        cx.notify();
-    }
-
-    pub fn enter(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
-            return;
-        }
-        if M::MULTI_LINE {
-            let should_submit = if self.submit_on_enter {
-                !secondary
-            } else {
-                secondary
-            };
-            if should_submit {
-                cx.emit(InputEvent::PressEnter { secondary });
-            } else if self.is_editable() {
-                let range = self.selected_range();
-                self.history.flush_group();
-                self.apply_replacement(range, "\n", EditKind::Other, window, cx);
-            }
-        } else {
-            cx.emit(InputEvent::PressEnter { secondary });
-        }
-    }
-
-    pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.marked_range.take().is_some() {
-            self.composition_start_snapshot = None;
-            cx.notify();
-            return true;
-        }
-        if self.anchor != self.head {
-            self.anchor = self.head;
-            self.reset_blink(window, cx);
-            window.notify_text_selection_changed(&self.focus_handle);
-            cx.notify();
-            return true;
-        }
-        false
-    }
-
-    // --- Mouse & scroll interactions ---
-
-    pub(crate) fn on_mouse_down(
-        &mut self,
-        position: Point<Pixels>,
-        click_count: usize,
-        modifiers: Modifiers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.disabled {
-            return;
-        }
-        window.focus(&self.focus_handle, cx);
-        self.focused = true;
-        self.window_active = window.is_window_active();
-        self.clear_vertical_memory();
-        self.history.flush_group();
-
-        let offset = self
-            .layout
-            .as_ref()
-            .map_or(self.head, |l| l.offset_for_point(position, &self.tokens));
-
-        match click_count {
-            0 | 1 => {
-                self.drag_mode = DragMode::Char;
-                if modifiers.shift {
-                    let (a, h) = expand_selection(&self.tokens, self.anchor, offset);
-                    self.anchor = a;
-                    self.head = h;
-                    self.drag_origin = self.anchor..self.anchor;
-                } else {
-                    let pos = snap_nearest(&self.tokens, offset);
-                    self.anchor = pos;
-                    self.head = pos;
-                    self.drag_origin = pos..pos;
-                }
-            }
-            2 => {
-                self.drag_mode = DragMode::Word;
-                let range = self.word_or_token_range_at(offset, position);
-                self.anchor = range.start;
-                self.head = range.end;
-                self.drag_origin = range;
-            }
-            _ => {
-                self.drag_mode = DragMode::Line;
-                let raw = line_range_at(&self.text, offset);
-                let (a, h) = expand_selection(&self.tokens, raw.start, raw.end);
-                self.anchor = a;
-                self.head = h;
-                self.drag_origin = a..h;
-            }
-        }
-        self.dragging = true;
-        self.scroll_caret_into_view();
-        self.reset_blink(window, cx);
-        window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify();
-    }
-
-    fn word_or_token_range_at(&self, offset: usize, position: Point<Pixels>) -> Range<usize> {
-        // Check if the click landed directly on an inline token chip.
-        if let Some(layout) = &self.layout {
-            let local_x = position.x - layout.content_origin.x + layout.scroll_offset.x;
-            let local_y = position.y - layout.content_origin.y + layout.scroll_offset.y;
-            if let Some(row) = layout
-                .rows
-                .iter()
-                .find(|r| local_y >= r.y && local_y < r.y + r.height)
-            {
-                for item in &row.items {
-                    if let super::layout::RowItem::Token {
-                        byte_range,
-                        x,
-                        width,
-                        ..
-                    } = item
-                        && local_x >= *x
-                        && local_x <= *x + *width
-                    {
-                        return byte_range.clone();
-                    }
-                }
-            }
-        }
-        if let Some(tok) = token_containing_interior(&self.tokens, offset) {
-            return tok.range.clone();
-        }
-        let raw = word_range_at(&self.text, offset);
-        let (a, h) = expand_selection(&self.tokens, raw.start, raw.end);
-        a..h
-    }
-
-    pub(crate) fn on_mouse_move(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.dragging || self.disabled {
-            return;
-        }
-        // Auto-scroll when pointer drags past viewport edges.
-        if let Some(layout) = self.layout.as_mut() {
-            let left = layout.content_origin.x;
-            let right = left + layout.viewport_size.width;
-            let top = layout.content_origin.y;
-            let bottom = top + layout.viewport_size.height;
-            if !M::MULTI_LINE {
-                if position.x < left {
-                    self.scroll_offset.x =
-                        (self.scroll_offset.x - (left - position.x)).max(Pixels::ZERO);
-                } else if position.x > right {
-                    let max_x =
-                        (layout.content_size.width - layout.viewport_size.width).max(Pixels::ZERO);
-                    self.scroll_offset.x = (self.scroll_offset.x + (position.x - right)).min(max_x);
-                }
-            } else if position.y < top {
-                self.scroll_offset.y =
-                    (self.scroll_offset.y - (top - position.y)).max(Pixels::ZERO);
-            } else if position.y > bottom {
-                let max_y =
-                    (layout.content_size.height - layout.viewport_size.height).max(Pixels::ZERO);
-                self.scroll_offset.y = (self.scroll_offset.y + (position.y - bottom)).min(max_y);
-            }
-            layout.scroll_offset = self.scroll_offset;
-        }
-
-        let offset = self
-            .layout
-            .as_ref()
-            .map_or(self.head, |l| l.offset_for_point(position, &self.tokens));
-
-        match self.drag_mode {
-            DragMode::Char => {
-                let (a, h) = expand_selection(&self.tokens, self.anchor, offset);
-                self.anchor = a;
-                self.head = h;
-            }
-            DragMode::Word => {
-                let target = self.word_or_token_range_at(offset, position);
-                if target.start < self.drag_origin.start {
-                    self.anchor = self.drag_origin.end;
-                    self.head = target.start;
-                } else {
-                    self.anchor = self.drag_origin.start;
-                    self.head = target.end.max(self.drag_origin.end);
-                }
-            }
-            DragMode::Line => {
-                let target = line_range_at(&self.text, offset);
-                let (ts, te) = expand_selection(&self.tokens, target.start, target.end);
-                if ts < self.drag_origin.start {
-                    self.anchor = self.drag_origin.end;
-                    self.head = ts;
-                } else {
-                    self.anchor = self.drag_origin.start;
-                    self.head = te.max(self.drag_origin.end);
-                }
-            }
-        }
-        self.reset_blink(window, cx);
-        window.notify_text_selection_changed(&self.focus_handle);
-        cx.notify();
-    }
-
-    pub(crate) fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
-        if self.dragging {
-            self.dragging = false;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn on_right_click(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.context_menu_enabled {
-            return;
-        }
-        let Some(handler) = self.context_menu_handler.clone() else {
-            return;
-        };
-        let caps = InputContextMenuCapabilities {
-            editable: self.is_editable(),
-            copyable: !self.masked && !self.selected_range().is_empty(),
-        };
-        handler(caps, position, window, cx);
-    }
-
-    pub(crate) fn on_scroll(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) -> bool {
-        if !M::MULTI_LINE {
-            return false;
-        }
-        let Some(layout) = self.layout.as_mut() else {
-            return false;
-        };
-        let max_y = (layout.content_size.height - layout.viewport_size.height).max(Pixels::ZERO);
-        let min_overflow = px(0.5); // px: sub-pixel overflow threshold
-        if max_y <= min_overflow {
-            return false;
-        }
-        let dy = match delta {
-            ScrollDelta::Lines(d) => px(d.y * SCROLL_PIXELS_PER_LINE), // px: wheel notch step
-            ScrollDelta::Pixels(d) => d.y,
-        };
-        let next_y = (self.scroll_offset.y - dy).clamp(Pixels::ZERO, max_y);
-        let eps = px(0.01); // px: scroll change epsilon
-        if (next_y - self.scroll_offset.y).abs() <= eps {
-            return false;
-        }
-        self.scroll_offset.y = next_y;
-        layout.scroll_offset = self.scroll_offset;
-        cx.notify();
-        true
-    }
-}
-
-impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
-    fn text_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        adjusted_range: &mut Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let byte_range = utf16_range_to_utf8(&self.text, range_utf16);
-        adjusted_range.replace(utf8_range_to_utf16(&self.text, byte_range.clone()));
-        Some(self.text[byte_range].to_owned())
-    }
-
-    fn selected_text_range(
-        &mut self,
-        ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        if self.disabled && !ignore_disabled_input {
-            return None;
-        }
-        Some(UTF16Selection {
-            range: utf8_range_to_utf16(&self.text, self.selected_range()),
-            reversed: self.selection_reversed(),
-        })
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        self.marked_range
-            .clone()
-            .map(|r| utf8_range_to_utf16(&self.text, r))
-    }
-
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.marked_range.take().is_some() {
-            if let Some(before) = self.composition_start_snapshot.take() {
-                let after = self.snapshot();
-                let now = cx.background_executor().now();
-                self.history.record(before, after, EditKind::Other, now);
-            }
-            cx.notify();
-        }
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.is_editable() {
-            return;
-        }
-        let target = range_utf16
-            .map(|r| utf16_range_to_utf8(&self.text, r))
-            .or_else(|| self.marked_range.take())
-            .unwrap_or_else(|| self.selected_range());
-
-        let normalized = normalize_paste(new_text, M::MULTI_LINE);
-
-        if let Some(before) = self.composition_start_snapshot.take() {
-            let start = floor_char_boundary(&self.text, target.start.min(self.text.len()));
-            let end = floor_char_boundary(&self.text, target.end.min(self.text.len()));
-            self.text.replace_range(start..end, &normalized);
-            self.sync_value_cache();
-            adjust_tokens_after_edit(&mut self.tokens, start..end, normalized.len());
-            let new_pos = start + normalized.len();
-            self.anchor = new_pos;
-            self.head = new_pos;
-            self.marked_range = None;
-            self.clear_vertical_memory();
-            let after = self.snapshot();
-            let now = cx.background_executor().now();
-            self.history.record(before, after, EditKind::Other, now);
-            self.scroll_caret_into_view();
-            self.reset_blink(window, cx);
-            window.notify_text_input_changed(&self.focus_handle);
-            cx.emit(InputEvent::Change);
-            cx.notify();
-            return;
-        }
-
-        let kind = if normalized.is_empty() {
-            EditKind::Delete
-        } else {
-            EditKind::Insert
-        };
-        self.apply_replacement(target, &normalized, kind, window, cx);
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range_utf16: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.is_editable() {
-            return;
-        }
-        if self.composition_start_snapshot.is_none() {
-            self.history.flush_group();
-            self.composition_start_snapshot = Some(self.snapshot());
-        }
-        let target = range_utf16
-            .map(|r| utf16_range_to_utf8(&self.text, r))
-            .or_else(|| self.marked_range.clone())
-            .unwrap_or_else(|| self.selected_range());
-        let start = floor_char_boundary(&self.text, target.start.min(self.text.len()));
-        let end = floor_char_boundary(&self.text, target.end.min(self.text.len()));
-        let (start, end) = (start.min(end), start.max(end));
-
-        let normalized = normalize_paste(new_text, M::MULTI_LINE);
-        self.text.replace_range(start..end, &normalized);
-        self.sync_value_cache();
-        adjust_tokens_after_edit(&mut self.tokens, start..end, normalized.len());
-
-        if normalized.is_empty() {
-            self.marked_range = None;
-        } else {
-            self.marked_range = Some(start..start + normalized.len());
-        }
-
-        if let Some(rel_utf16) = new_selected_range_utf16 {
-            let rel = utf16_range_to_utf8(&normalized, rel_utf16);
-            self.anchor = start + rel.start;
-            self.head = start + rel.end;
-        } else {
-            let pos = start + normalized.len();
-            self.anchor = pos;
-            self.head = pos;
-        }
-        self.clear_vertical_memory();
-        self.scroll_caret_into_view();
-        self.reset_blink(window, cx);
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.emit(InputEvent::Change);
-        cx.notify();
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        _element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let byte_range = utf16_range_to_utf8(&self.text, range_utf16);
-        self.range_to_bounds(&byte_range)
-    }
-
-    fn selection_bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        _element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Vec<Bounds<Pixels>> {
-        let Some(layout) = &self.layout else {
-            return Vec::new();
-        };
-        let byte_range = utf16_range_to_utf8(&self.text, range_utf16);
-        layout.selection_rects(&byte_range)
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        point: Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        let layout = self.layout.as_ref()?;
-        let byte_offset = layout.offset_for_point(point, &self.tokens);
-        Some(utf8_to_utf16(&self.text, byte_offset))
-    }
-
-    fn set_selected_text_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let byte_range = utf16_range_to_utf8(&self.text, range_utf16);
-        let (anchor, head) = expand_selection(&self.tokens, byte_range.start, byte_range.end);
-        self.anchor = anchor;
-        self.head = head;
-        self.clear_vertical_memory();
-        self.scroll_caret_into_view();
-        self.reset_blink(window, cx);
-        cx.notify();
-    }
-
-    fn text_length_utf16(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        Some(utf16_len(&self.text))
-    }
-
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.is_editable()
     }
 }

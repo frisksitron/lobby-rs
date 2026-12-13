@@ -261,6 +261,27 @@ impl BannerStageState {
 type DropHandler = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 type EmptyClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Which backdrop image [`BannerStage`] displays.
+pub enum BannerPreview {
+    /// Use the stage's live editable render when loaded, falling back to `fallback`.
+    Editable { fallback: Option<ImageSource> },
+    /// Keep showing an already-decoded cached image (e.g. from `MediaImages`) even once the
+    /// editable source loads in the background so the rendered banner never swaps or shifts.
+    Cached(ImageSource),
+}
+
+impl Default for BannerPreview {
+    fn default() -> Self {
+        Self::Editable { fallback: None }
+    }
+}
+
+impl BannerPreview {
+    pub fn editable(fallback: Option<ImageSource>) -> Self {
+        Self::Editable { fallback }
+    }
+}
+
 /// Stateless element rendering a [`BannerStageState`] with drag-to-pan and wheel-to-zoom.
 #[derive(IntoElement)]
 pub struct BannerStage {
@@ -268,8 +289,7 @@ pub struct BannerStage {
     state: Entity<BannerStageState>,
     width: f32,
     overlay: BannerOverlay,
-    fallback_preview: Option<ImageSource>,
-    prefer_fallback: bool,
+    preview: BannerPreview,
     loading: bool,
     interactive: bool,
     require_arm: bool,
@@ -290,8 +310,7 @@ impl BannerStage {
             state: state.clone(),
             width,
             overlay,
-            fallback_preview: None,
-            prefer_fallback: false,
+            preview: BannerPreview::Editable { fallback: None },
             loading: false,
             interactive: true,
             require_arm: false,
@@ -301,16 +320,9 @@ impl BannerStage {
         }
     }
 
-    /// Preview shown before the editable source finishes loading (e.g. cached server banner).
-    pub fn fallback_preview(mut self, preview: Option<ImageSource>) -> Self {
-        self.fallback_preview = preview;
-        self
-    }
-
-    /// Keeps displaying `fallback_preview` even once the editable source finishes loading, so the
-    /// rendered banner never swaps or shifts until the user starts adjusting it.
-    pub fn prefer_fallback(mut self, prefer: bool) -> Self {
-        self.prefer_fallback = prefer;
+    /// Selects how the stage resolves its backdrop preview image.
+    pub fn preview(mut self, preview: BannerPreview) -> Self {
+        self.preview = preview;
         self
     }
 
@@ -383,10 +395,9 @@ impl RenderOnce for BannerStage {
             .then_some(preview)
             .flatten()
             .map(ImageSource::Render);
-        let display_preview = if self.prefer_fallback {
-            self.fallback_preview.or(rendered_preview)
-        } else {
-            rendered_preview.or(self.fallback_preview)
+        let display_preview = match self.preview {
+            BannerPreview::Cached(cached) => Some(cached),
+            BannerPreview::Editable { fallback } => rendered_preview.or(fallback),
         };
         let has_banner = display_preview.is_some() || self.loading;
         let rim_color = if is_dragging || (self.require_arm && zoom_armed) {

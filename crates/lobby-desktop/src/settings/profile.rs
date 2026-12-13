@@ -24,7 +24,9 @@ use lobby_protocol::{BlobId, Username};
 
 use super::{GROUP_GAP, group, section};
 use crate::{
-    components::{BannerOverlay, BannerStage, BannerStageState, MediaImages, STAGE_W, picture},
+    components::{
+        BannerOverlay, BannerPreview, BannerStage, BannerStageState, MediaImages, STAGE_W, picture,
+    },
     scale::{design_viewport, u},
     session_entity::{SessionEntity, SessionUiEvent},
     ui::{
@@ -48,6 +50,37 @@ enum BannerSave {
     },
 }
 
+/// Lifecycle of the banner preview shown in the Profile section.
+enum BannerPreviewState {
+    /// Showing the server's current picture (default or cached custom) with no local replacement.
+    /// `prefer_cached` pins the already-decoded server image until the user drags, zooms, or picks
+    /// a new file so background source loading never swaps or shifts pixels.
+    Server {
+        prefer_cached: bool,
+        loading: Option<Task<()>>,
+    },
+    /// The user just clicked Remove; show the server default while `Intent::RemoveAvatar` lands.
+    Removed,
+    /// The user picked or dropped a replacement source image locally (unsaved).
+    Edited,
+}
+
+impl BannerPreviewState {
+    fn is_edited(&self) -> bool {
+        matches!(self, Self::Edited)
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(
+            self,
+            Self::Server {
+                loading: Some(_),
+                ..
+            }
+        )
+    }
+}
+
 pub struct ProfileSettingsView {
     session: Entity<SessionEntity>,
     store: ClientStore,
@@ -56,20 +89,13 @@ pub struct ProfileSettingsView {
     name: Entity<InputState>,
     taken: bool,
     last_avatar: Option<BlobId>,
-    /// Show the Lobby's already-decoded custom banner from `images` until our own editable source
-    /// finishes loading, unless the user just removed it.
-    show_cached_avatar: bool,
-    /// When the cached server banner was already decoded on open, keep showing it until the user
-    /// drags, zooms or replaces the banner so background source loading never swaps or shifts it.
-    prefer_cached_preview: bool,
+    preview_state: BannerPreviewState,
     stage: Entity<BannerStageState>,
     saved_source: Option<BannerSource>,
     saved_framing: BannerFraming,
-    source_changed: bool,
     save_state: BannerSave,
     error: Option<SharedString>,
     picking: Option<Task<()>>,
-    loading: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -91,8 +117,11 @@ impl ProfileSettingsView {
         let account_topic = session.read(cx).account_topic();
         let mut subscriptions = vec![
             cx.observe(&stage, |this, _, cx| {
-                if this.prefer_cached_preview && this.banner_dirty(cx) {
-                    this.prefer_cached_preview = false;
+                if this.banner_dirty(cx)
+                    && let BannerPreviewState::Server { prefer_cached, .. } =
+                        &mut this.preview_state
+                {
+                    *prefer_cached = false;
                 }
                 cx.notify();
             }),
@@ -127,7 +156,7 @@ impl ProfileSettingsView {
         if let Some(images) = &images {
             subscriptions.push(cx.observe(images, |_, _, cx| cx.notify()));
         }
-        let prefer_cached_preview = !is_default
+        let prefer_cached = !is_default
             && last_avatar.as_ref().is_some_and(|blob| {
                 images
                     .as_ref()
@@ -141,20 +170,20 @@ impl ProfileSettingsView {
             name,
             taken: false,
             last_avatar: last_avatar.clone(),
-            show_cached_avatar: true,
-            prefer_cached_preview,
+            preview_state: BannerPreviewState::Server {
+                prefer_cached,
+                loading: None,
+            },
             stage,
             saved_source: None,
             saved_framing: BannerFraming::default(),
-            source_changed: false,
             save_state: BannerSave::Idle,
             error: None,
             picking: None,
-            loading: None,
             _subscriptions: subscriptions,
         };
         if !is_default && let Some(blob) = last_avatar {
-            this.load_existing(blob, cx);
+            this.load_existing(blob, prefer_cached, cx);
         }
         this
     }
@@ -177,10 +206,11 @@ impl ProfileSettingsView {
             self.last_avatar = next.clone();
             if is_default_avatar(next.as_ref(), default_blob.as_ref()) {
                 self.save_state = BannerSave::Idle;
-                self.show_cached_avatar = true;
-                self.prefer_cached_preview = false;
-                if !self.source_changed {
-                    self.loading = None;
+                if !self.preview_state.is_edited() {
+                    self.preview_state = BannerPreviewState::Server {
+                        prefer_cached: false,
+                        loading: None,
+                    };
                     self.saved_source = None;
                     self.saved_framing = BannerFraming::default();
                     self.stage.update(cx, |s, cx| s.clear(cx));
@@ -192,7 +222,10 @@ impl ProfileSettingsView {
                     {
                         self.saved_source = Some(source);
                         self.saved_framing = framing;
-                        self.source_changed = false;
+                        self.preview_state = BannerPreviewState::Server {
+                            prefer_cached: false,
+                            loading: None,
+                        };
                     }
                     if let Some((origin, _)) = self.banner_target(cx) {
                         let store = self.store.clone();
@@ -200,13 +233,12 @@ impl ProfileSettingsView {
                             .spawn(async move { stamp_banner_blob(&store, &origin, &blob) })
                             .detach();
                     }
-                } else if !self.source_changed {
-                    self.show_cached_avatar = true;
-                    self.prefer_cached_preview = self
+                } else if !self.preview_state.is_edited() {
+                    let prefer_cached = self
                         .images
                         .as_ref()
                         .is_some_and(|i| i.read(cx).shown(&blob, Variant::Square));
-                    self.load_existing(blob, cx);
+                    self.load_existing(blob, prefer_cached, cx);
                 }
             }
         } else if matches!(self.save_state, BannerSave::Uploading { .. })
@@ -219,13 +251,13 @@ impl ProfileSettingsView {
         cx.notify();
     }
 
-    fn load_existing(&mut self, blob: BlobId, cx: &mut Context<Self>) {
+    fn load_existing(&mut self, blob: BlobId, prefer_cached: bool, cx: &mut Context<Self>) {
         let Some((origin, dir)) = self.banner_target(cx) else {
             return;
         };
         let store = self.store.clone();
         let media = self.images.as_ref().map(|i| i.read(cx).media().clone());
-        self.loading = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let local_blob = blob.clone();
             let local = cx
                 .background_executor()
@@ -257,10 +289,10 @@ impl ProfileSettingsView {
                 },
             };
             let _ = this.update(cx, |v, cx| {
-                v.loading = None;
-                if v.source_changed || !v.show_cached_avatar {
+                let BannerPreviewState::Server { loading, .. } = &mut v.preview_state else {
                     return;
-                }
+                };
+                *loading = None;
                 if let Some((source, framing, preview)) = loaded {
                     v.saved_source = Some(source.clone());
                     v.saved_framing = framing;
@@ -270,7 +302,11 @@ impl ProfileSettingsView {
                     cx.notify();
                 }
             });
-        }));
+        });
+        self.preview_state = BannerPreviewState::Server {
+            prefer_cached,
+            loading: Some(task),
+        };
     }
 
     fn running(&self, op: AccountOp, cx: &App) -> bool {
@@ -315,7 +351,7 @@ impl ProfileSettingsView {
     fn banner_dirty(&self, cx: &App) -> bool {
         let stage = self.stage.read(cx);
         stage.has_source()
-            && (self.source_changed || stage.framing_differs_from(self.saved_framing))
+            && (self.preview_state.is_edited() || stage.framing_differs_from(self.saved_framing))
     }
 
     pub fn choose_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,9 +416,7 @@ impl ProfileSettingsView {
     }
 
     fn apply_new_source(&mut self, source: BannerSource, cx: &mut Context<Self>) {
-        self.loading = None;
-        self.prefer_cached_preview = false;
-        self.source_changed = true;
+        self.preview_state = BannerPreviewState::Edited;
         self.error = None;
         self.stage
             .update(cx, |s, cx| s.set_source(source, true, cx));
@@ -438,19 +472,23 @@ impl ProfileSettingsView {
     fn cancel_banner(&mut self, cx: &mut Context<Self>) {
         let saved_source = self.saved_source.clone();
         let saved_framing = self.saved_framing;
-        self.source_changed = false;
-        self.show_cached_avatar = true;
+        let was_loading = self.preview_state.is_loading();
         self.error = None;
         if saved_source.is_none()
-            && self.loading.is_none()
+            && !was_loading
             && self.has_custom_server_picture(cx)
             && let Some(blob) = self.last_avatar.clone()
         {
-            self.prefer_cached_preview = self
+            let prefer_cached = self
                 .images
                 .as_ref()
                 .is_some_and(|i| i.read(cx).shown(&blob, Variant::Square));
-            self.load_existing(blob, cx);
+            self.load_existing(blob, prefer_cached, cx);
+        } else if !was_loading {
+            self.preview_state = BannerPreviewState::Server {
+                prefer_cached: false,
+                loading: None,
+            };
         }
         self.stage
             .update(cx, |s, cx| s.restore(saved_source, saved_framing, cx));
@@ -461,12 +499,9 @@ impl ProfileSettingsView {
             return;
         }
         let has_custom = self.has_custom_server_picture(cx);
-        self.loading = None;
-        self.show_cached_avatar = false;
-        self.prefer_cached_preview = false;
+        self.preview_state = BannerPreviewState::Removed;
         self.saved_source = None;
         self.saved_framing = BannerFraming::default();
-        self.source_changed = false;
         self.error = None;
         self.stage.update(cx, |s, cx| s.clear(cx));
         if let Some((origin, dir)) = self.banner_target(cx) {
@@ -563,30 +598,49 @@ impl Render for ProfileSettingsView {
         };
         let has_custom_server = self.has_custom_server_picture(cx);
         let default_blob = default_avatar(&self.session, cx);
-        let loading_existing = has_custom_server && self.loading.is_some();
-        let fallback_preview =
-            if self.prefer_cached_preview && self.show_cached_avatar && !self.source_changed {
-                self.images
-                    .as_ref()
-                    .and_then(|images| picture(images, self.last_avatar.as_ref(), cx))
-            } else if !has_source && loading_existing {
-                None
-            } else if !has_source && self.show_cached_avatar && !self.source_changed {
-                self.images.as_ref().and_then(|images| {
+        let loading_existing = has_custom_server && self.preview_state.is_loading();
+        let stage_preview = match &self.preview_state {
+            BannerPreviewState::Server {
+                prefer_cached: true,
+                ..
+            } => match self
+                .images
+                .as_ref()
+                .and_then(|images| picture(images, self.last_avatar.as_ref(), cx))
+            {
+                Some(cached) => BannerPreview::Cached(cached),
+                None => BannerPreview::editable(None),
+            },
+            BannerPreviewState::Server {
+                prefer_cached: false,
+                ..
+            } => {
+                let fallback = if has_source || loading_existing {
+                    None
+                } else {
                     let blob = if has_custom_server {
                         self.last_avatar.as_ref()
                     } else {
                         default_blob.as_ref()
                     };
-                    picture(images, blob, cx)
-                })
-            } else if !has_source {
-                self.images
-                    .as_ref()
-                    .and_then(|images| picture(images, default_blob.as_ref(), cx))
-            } else {
-                None
-            };
+                    self.images
+                        .as_ref()
+                        .and_then(|images| picture(images, blob, cx))
+                };
+                BannerPreview::editable(fallback)
+            }
+            BannerPreviewState::Removed => {
+                let fallback = (!has_source)
+                    .then(|| {
+                        self.images
+                            .as_ref()
+                            .and_then(|images| picture(images, default_blob.as_ref(), cx))
+                    })
+                    .flatten();
+                BannerPreview::editable(fallback)
+            }
+            BannerPreviewState::Edited => BannerPreview::editable(None),
+        };
         let drop_view = cx.weak_entity();
         let click_view = cx.weak_entity();
         let stage = BannerStage::new(
@@ -600,8 +654,7 @@ impl Render for ProfileSettingsView {
         )
         .debug_selector_id("profile-banner-stage")
         .interactive(has_source)
-        .fallback_preview(fallback_preview)
-        .prefer_fallback(self.prefer_cached_preview)
+        .preview(stage_preview)
         .loading(loading_existing)
         .require_arm(true)
         .on_drop_file(move |path, _, cx| {

@@ -8,6 +8,7 @@
 //! arriving, a pending one confirmed or a page prepended re-measures only what changed.
 
 mod highlight;
+mod hover_actions;
 mod message_row;
 pub(crate) mod meta_room;
 mod rows;

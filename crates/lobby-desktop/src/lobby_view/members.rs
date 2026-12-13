@@ -41,6 +41,22 @@ const MEMBER_WINDOW_OVERSCAN: usize = 6;
 /// Trigger a window refill once the scroll viewport approaches within this many rows of an edge.
 const MEMBER_WINDOW_REFILL_MARGIN: usize = 2;
 
+/// Raw slot range intersecting the viewport (clamped to `0..=total_slots`, without overscan).
+fn visible_slots(
+    scroll_y: f32,
+    viewport_h: f32,
+    top_pad_px: f32,
+    stride_px: f32,
+    total_slots: usize,
+) -> Range<usize> {
+    let start = (((scroll_y - top_pad_px) / stride_px).floor().max(0.) as usize).min(total_slots);
+    let end = (((scroll_y + viewport_h - top_pad_px) / stride_px)
+        .ceil()
+        .max(0.) as usize)
+        .min(total_slots);
+    start..end
+}
+
 fn member_window(
     scroll_y: f32,
     viewport_h: f32,
@@ -51,14 +67,10 @@ fn member_window(
     if total_slots <= MEMBER_WINDOW_THRESHOLD {
         return 0..total_slots;
     }
-    let vis_start = ((scroll_y - top_pad_px) / stride_px).floor().max(0.) as usize;
-    let vis_end = ((scroll_y + viewport_h - top_pad_px) / stride_px)
-        .ceil()
-        .max(0.) as usize;
-    let start = vis_start
-        .saturating_sub(MEMBER_WINDOW_OVERSCAN)
-        .min(total_slots);
-    let end = vis_end
+    let vis = visible_slots(scroll_y, viewport_h, top_pad_px, stride_px, total_slots);
+    let start = vis.start.saturating_sub(MEMBER_WINDOW_OVERSCAN);
+    let end = vis
+        .end
         .saturating_add(MEMBER_WINDOW_OVERSCAN)
         .min(total_slots);
     start..end
@@ -72,14 +84,9 @@ fn member_window_stale(
     stride_px: f32,
     total_slots: usize,
 ) -> bool {
-    let vis_start =
-        (((scroll_y - top_pad_px) / stride_px).floor().max(0.) as usize).min(total_slots);
-    let vis_end = (((scroll_y + viewport_h - top_pad_px) / stride_px)
-        .ceil()
-        .max(0.) as usize)
-        .min(total_slots);
-    (rendered.start > 0 && vis_start < rendered.start + MEMBER_WINDOW_REFILL_MARGIN)
-        || (rendered.end < total_slots && vis_end + MEMBER_WINDOW_REFILL_MARGIN > rendered.end)
+    let vis = visible_slots(scroll_y, viewport_h, top_pad_px, stride_px, total_slots);
+    (rendered.start > 0 && vis.start < rendered.start + MEMBER_WINDOW_REFILL_MARGIN)
+        || (rendered.end < total_slots && vis.end + MEMBER_WINDOW_REFILL_MARGIN > rendered.end)
 }
 
 /// Where the Lobby view has the member list.

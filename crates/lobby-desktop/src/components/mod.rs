@@ -32,8 +32,8 @@ pub use attachments::{
 };
 pub use avatar::{Avatar, initials};
 pub use banner::{
-    BANNER_RIM_ALPHA, BannerDialog, BannerOverlay, BannerStage, BannerStageState, BannerTarget,
-    STAGE_W, banner_backdrop, banner_rim, banner_shadowed, open_banner_dialog,
+    BANNER_RIM_ALPHA, BannerDialog, BannerOverlay, BannerPreview, BannerStage, BannerStageState,
+    BannerTarget, STAGE_W, banner_backdrop, banner_rim, banner_shadowed, open_banner_dialog,
 };
 pub use chrome::{
     AppTitleBar, BarButton, CloseRequested, IconOf, LobbyAction, LobbySwitcher, SwitcherCurrent,

@@ -3,6 +3,9 @@
 //! Reads `ScrollHandle::offset()`, `ScrollHandle::max_offset()`, and `ScrollHandle::bounds()` at
 //! paint time with zero `cx.notify()` calls during scrolling.
 
+mod mask;
+pub use mask::ScrollableMask;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -10,8 +13,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Bounds, Corners, DispatchPhase, ElementId, Hitbox, HitboxBehavior, Hsla, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderOnce,
-    ScrollDelta, ScrollEvent, ScrollHandle, Size, Styled as _, Window, canvas, fill, point, px,
-    size,
+    ScrollHandle, Size, Styled as _, Window, canvas, fill, point, px, size,
 };
 
 use super::theme::{Colorize as _, Theme};
@@ -26,12 +28,6 @@ const DEFAULT_THUMB_INSET: f32 = 2.;
 const DEFAULT_MIN_THUMB: f32 = 24.;
 /// How long a `Scrolling`-mode thumb stays visible after the last scroll offset change.
 const REVEAL_FOR: Duration = Duration::from_millis(900);
-/// Pixels per scroll line when converting vertical wheel notches in [`ScrollableMask`].
-const PIXELS_PER_LINE: f32 = 24.;
-/// Default horizontal edge fade width for [`ScrollableMask`].
-const DEFAULT_FADE_W: f32 = 16.;
-/// Number of stepped strips used to paint the subtle edge fade mask.
-const FADE_STEPS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScrollbarAxis {
@@ -410,6 +406,143 @@ struct DragSession {
     grab_offset: f32,
 }
 
+impl DragAxis {
+    fn coord(self, p: Point<Pixels>) -> f32 {
+        match self {
+            Self::Vertical => f32::from(p.y),
+            Self::Horizontal => f32::from(p.x),
+        }
+    }
+
+    fn size(self, s: Size<Pixels>) -> f32 {
+        match self {
+            Self::Vertical => f32::from(s.height),
+            Self::Horizontal => f32::from(s.width),
+        }
+    }
+
+    fn track_start(self, track: Bounds<Pixels>) -> f32 {
+        match self {
+            Self::Vertical => f32::from(track.top()),
+            Self::Horizontal => f32::from(track.left()),
+        }
+    }
+
+    fn thumb_start(self, thumb: Bounds<Pixels>) -> f32 {
+        self.track_start(thumb)
+    }
+
+    fn max_offset(self, scroll: &ScrollHandle) -> f32 {
+        self.coord(scroll.max_offset())
+    }
+
+    fn set_offset(self, scroll: &ScrollHandle, value: f32) {
+        let mut cur = scroll.offset();
+        match self {
+            Self::Vertical => cur.y = px(value), // px: direct ScrollHandle offset
+            Self::Horizontal => cur.x = px(value), // px: direct ScrollHandle offset
+        }
+        scroll.set_offset(cur);
+    }
+}
+
+struct AxisPaintParams {
+    axis: DragAxis,
+    mode: ScrollbarMode,
+    viewport: Size<Pixels>,
+    max: Point<Pixels>,
+    offset: Point<Pixels>,
+    thumb_w: Pixels,
+    thumb_inset: Pixels,
+    thumb_radius: Pixels,
+    min_thumb: f32,
+    track_color: Hsla,
+    thumb_color: Hsla,
+    thumb_hover: Hsla,
+    thumb_active: Hsla,
+    dragging_axis: Option<DragAxis>,
+    recently_scrolled: bool,
+}
+
+fn paint_axis_thumb(
+    track_slot: Option<&(Bounds<Pixels>, Hitbox)>,
+    params: &AxisPaintParams,
+    window: &mut Window,
+) -> Option<(Bounds<Pixels>, Bounds<Pixels>, ThumbGeometry)> {
+    let (track, hitbox) = track_slot?;
+    let axis = params.axis;
+    let geom = thumb_geometry(
+        axis.size(params.viewport),
+        axis.coord(params.max),
+        axis.coord(params.offset),
+        axis.size(track.size),
+        params.min_thumb,
+    )?;
+    let thumb_bounds = match axis {
+        DragAxis::Vertical => Bounds::new(
+            point(
+                track.right() - params.thumb_inset - params.thumb_w,
+                track.top() + px(geom.offset), // px: computed track pixel offset
+            ),
+            size(params.thumb_w, px(geom.length)), // px: computed thumb pixel length
+        ),
+        DragAxis::Horizontal => Bounds::new(
+            point(
+                track.left() + px(geom.offset), // px: computed track pixel offset
+                track.bottom() - params.thumb_inset - params.thumb_w,
+            ),
+            size(px(geom.length), params.thumb_w), // px: computed thumb pixel length
+        ),
+    };
+    let hovered = hitbox.is_hovered(window);
+    let active = params.dragging_axis == Some(axis);
+    let show = matches!(params.mode, ScrollbarMode::Always)
+        || hovered
+        || active
+        || params.recently_scrolled;
+    if show {
+        if hovered || active {
+            window.paint_quad(fill(*track, params.track_color));
+        }
+        let color = if active {
+            params.thumb_active
+        } else if hovered {
+            params.thumb_hover
+        } else {
+            params.thumb_color
+        };
+        window
+            .paint_quad(fill(thumb_bounds, color).corner_radii(Corners::all(params.thumb_radius)));
+    }
+    Some((*track, thumb_bounds, geom))
+}
+
+fn start_axis_drag(
+    axis: DragAxis,
+    thumb_info: Option<(Bounds<Pixels>, Bounds<Pixels>, ThumbGeometry)>,
+    position: Point<Pixels>,
+    scroll: &ScrollHandle,
+) -> Option<DragSession> {
+    let (track, thumb, geom) = thumb_info?;
+    if !track.contains(&position) {
+        return None;
+    }
+    let grab_offset = if thumb.contains(&position) {
+        axis.coord(position) - axis.thumb_start(thumb)
+    } else {
+        let target = axis.coord(position) - axis.track_start(track) - geom.length / 2.0;
+        let next = offset_from_thumb_pos(
+            target,
+            axis.size(track.size),
+            geom.length,
+            axis.max_offset(scroll),
+        );
+        axis.set_offset(scroll, next);
+        geom.length / 2.0
+    };
+    Some(DragSession { axis, grab_offset })
+}
+
 #[derive(Debug, Default)]
 struct InteractionState {
     drag: Option<DragSession>,
@@ -601,85 +734,33 @@ impl RenderOnce for Scrollbar {
                     .detach();
                 }
 
-                let v_thumb = tracks.vertical.as_ref().and_then(|(track, hitbox)| {
-                    let geom = thumb_geometry(
-                        f32::from(viewport.height),
-                        f32::from(max.y),
-                        f32::from(offset.y),
-                        f32::from(track.size.height),
-                        min_thumb,
-                    )?;
-                    let thumb_bounds = Bounds::new(
-                        point(
-                            track.right() - thumb_inset - thumb_w,
-                            track.top() + px(geom.offset), // px: computed track pixel offset
-                        ),
-                        size(thumb_w, px(geom.length)), // px: computed thumb pixel length
-                    );
-                    let hovered = hitbox.is_hovered(window);
-                    let active = dragging_axis == Some(DragAxis::Vertical);
-                    let show = match mode {
-                        ScrollbarMode::Always => true,
-                        ScrollbarMode::Hover => hovered || active || recently_scrolled,
-                        ScrollbarMode::Scrolling => hovered || active || recently_scrolled,
-                    };
-                    if show {
-                        if hovered || active {
-                            window.paint_quad(fill(*track, track_color));
-                        }
-                        let color = if active {
-                            thumb_active
-                        } else if hovered {
-                            thumb_hover
-                        } else {
-                            thumb_color
-                        };
-                        window.paint_quad(
-                            fill(thumb_bounds, color).corner_radii(Corners::all(thumb_radius)),
-                        );
-                    }
-                    Some((*track, thumb_bounds, geom))
-                });
-
-                let h_thumb = tracks.horizontal.as_ref().and_then(|(track, hitbox)| {
-                    let geom = thumb_geometry(
-                        f32::from(viewport.width),
-                        f32::from(max.x),
-                        f32::from(offset.x),
-                        f32::from(track.size.width),
-                        min_thumb,
-                    )?;
-                    let thumb_bounds = Bounds::new(
-                        point(
-                            track.left() + px(geom.offset), // px: computed track pixel offset
-                            track.bottom() - thumb_inset - thumb_w,
-                        ),
-                        size(px(geom.length), thumb_w), // px: computed thumb pixel length
-                    );
-                    let hovered = hitbox.is_hovered(window);
-                    let active = dragging_axis == Some(DragAxis::Horizontal);
-                    let show = match mode {
-                        ScrollbarMode::Always => true,
-                        ScrollbarMode::Hover => hovered || active || recently_scrolled,
-                        ScrollbarMode::Scrolling => hovered || active || recently_scrolled,
-                    };
-                    if show {
-                        if hovered || active {
-                            window.paint_quad(fill(*track, track_color));
-                        }
-                        let color = if active {
-                            thumb_active
-                        } else if hovered {
-                            thumb_hover
-                        } else {
-                            thumb_color
-                        };
-                        window.paint_quad(
-                            fill(thumb_bounds, color).corner_radii(Corners::all(thumb_radius)),
-                        );
-                    }
-                    Some((*track, thumb_bounds, geom))
-                });
+                let base_params = |axis: DragAxis| AxisPaintParams {
+                    axis,
+                    mode,
+                    viewport,
+                    max,
+                    offset,
+                    thumb_w,
+                    thumb_inset,
+                    thumb_radius,
+                    min_thumb,
+                    track_color,
+                    thumb_color,
+                    thumb_hover,
+                    thumb_active,
+                    dragging_axis,
+                    recently_scrolled,
+                };
+                let v_thumb = paint_axis_thumb(
+                    tracks.vertical.as_ref(),
+                    &base_params(DragAxis::Vertical),
+                    window,
+                );
+                let h_thumb = paint_axis_thumb(
+                    tracks.horizontal.as_ref(),
+                    &base_params(DragAxis::Horizontal),
+                    window,
+                );
 
                 if v_thumb.is_none() && h_thumb.is_none() {
                     return;
@@ -692,55 +773,18 @@ impl RenderOnce for Scrollbar {
                     if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
                         return;
                     }
-                    if let Some((track, thumb, geom)) = v_thumb
-                        && track.contains(&ev.position)
-                    {
-                        let grab_offset = if thumb.contains(&ev.position) {
-                            f32::from(ev.position.y - thumb.top())
-                        } else {
-                            let target = f32::from(ev.position.y - track.top()) - geom.length / 2.0;
-                            let next_y = offset_from_thumb_pos(
-                                target,
-                                f32::from(track.size.height),
-                                geom.length,
-                                f32::from(scroll_down.max_offset().y),
-                            );
-                            let mut cur = scroll_down.offset();
-                            cur.y = px(next_y); // px: direct ScrollHandle offset
-                            scroll_down.set_offset(cur);
-                            geom.length / 2.0
-                        };
-                        state_down.borrow_mut().drag = Some(DragSession {
-                            axis: DragAxis::Vertical,
-                            grab_offset,
-                        });
-                        window.refresh();
-                        cx.stop_propagation();
-                        return;
-                    }
-                    if let Some((track, thumb, geom)) = h_thumb
-                        && track.contains(&ev.position)
-                    {
-                        let grab_offset = if thumb.contains(&ev.position) {
-                            f32::from(ev.position.x - thumb.left())
-                        } else {
-                            let target =
-                                f32::from(ev.position.x - track.left()) - geom.length / 2.0;
-                            let next_x = offset_from_thumb_pos(
-                                target,
-                                f32::from(track.size.width),
-                                geom.length,
-                                f32::from(scroll_down.max_offset().x),
-                            );
-                            let mut cur = scroll_down.offset();
-                            cur.x = px(next_x); // px: direct ScrollHandle offset
-                            scroll_down.set_offset(cur);
-                            geom.length / 2.0
-                        };
-                        state_down.borrow_mut().drag = Some(DragSession {
-                            axis: DragAxis::Horizontal,
-                            grab_offset,
-                        });
+                    let session =
+                        start_axis_drag(DragAxis::Vertical, v_thumb, ev.position, &scroll_down)
+                            .or_else(|| {
+                                start_axis_drag(
+                                    DragAxis::Horizontal,
+                                    h_thumb,
+                                    ev.position,
+                                    &scroll_down,
+                                )
+                            });
+                    if let Some(session) = session {
+                        state_down.borrow_mut().drag = Some(session);
                         window.refresh();
                         cx.stop_propagation();
                     }
@@ -763,39 +807,22 @@ impl RenderOnce for Scrollbar {
                         state_move.borrow_mut().drag = None;
                         return;
                     }
-                    match drag_axis {
-                        DragAxis::Vertical => {
-                            if let Some((track, _, geom)) = v_thumb {
-                                let thumb_pos =
-                                    f32::from(ev.position.y - track.top()) - grab_offset;
-                                let next_y = offset_from_thumb_pos(
-                                    thumb_pos,
-                                    f32::from(track.size.height),
-                                    geom.length,
-                                    f32::from(scroll_move.max_offset().y),
-                                );
-                                let mut cur = scroll_move.offset();
-                                cur.y = px(next_y); // px: direct ScrollHandle offset
-                                scroll_move.set_offset(cur);
-                                window.refresh();
-                            }
-                        }
-                        DragAxis::Horizontal => {
-                            if let Some((track, _, geom)) = h_thumb {
-                                let thumb_pos =
-                                    f32::from(ev.position.x - track.left()) - grab_offset;
-                                let next_x = offset_from_thumb_pos(
-                                    thumb_pos,
-                                    f32::from(track.size.width),
-                                    geom.length,
-                                    f32::from(scroll_move.max_offset().x),
-                                );
-                                let mut cur = scroll_move.offset();
-                                cur.x = px(next_x); // px: direct ScrollHandle offset
-                                scroll_move.set_offset(cur);
-                                window.refresh();
-                            }
-                        }
+                    let slot = match drag_axis {
+                        DragAxis::Vertical => v_thumb,
+                        DragAxis::Horizontal => h_thumb,
+                    };
+                    if let Some((track, _, geom)) = slot {
+                        let thumb_pos = drag_axis.coord(ev.position)
+                            - drag_axis.track_start(track)
+                            - grab_offset;
+                        let next = offset_from_thumb_pos(
+                            thumb_pos,
+                            drag_axis.size(track.size),
+                            geom.length,
+                            drag_axis.max_offset(&scroll_move),
+                        );
+                        drag_axis.set_offset(&scroll_move, next);
+                        window.refresh();
                     }
                 });
 
@@ -811,134 +838,6 @@ impl RenderOnce for Scrollbar {
             },
         )
         .size_full()
-    }
-}
-
-/// Overlay for horizontally scrollable strips: converts vertical wheel turns into horizontal
-/// scrolling and paints subtle edge fade masks whenever content overflows on either side.
-#[derive(IntoElement)]
-pub struct ScrollableMask {
-    scroll: ScrollHandle,
-    translate_vertical_wheel: bool,
-    fade_width: Option<Pixels>,
-    fade_color: Hsla,
-}
-
-impl ScrollableMask {
-    pub fn new(scroll: &ScrollHandle) -> Self {
-        Self {
-            scroll: scroll.clone(),
-            translate_vertical_wheel: false,
-            fade_width: None,
-            fade_color: gpui::black().opacity(0.24),
-        }
-    }
-
-    /// Creates a mask that also turns vertical mouse-wheel deltas into horizontal scroll offsets.
-    pub fn vertical_wheel(scroll: &ScrollHandle) -> Self {
-        Self {
-            translate_vertical_wheel: true,
-            ..Self::new(scroll)
-        }
-    }
-
-    pub fn fade_width(mut self, width: Pixels) -> Self {
-        self.fade_width = Some(width);
-        self
-    }
-
-    pub fn fade_color(mut self, color: Hsla) -> Self {
-        self.fade_color = color;
-        self
-    }
-}
-
-fn paint_edge_fade(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    strip_w: f32,
-    fade_color: Hsla,
-    from_left: bool,
-) {
-    let step_w = strip_w / FADE_STEPS as f32;
-    let slice_w = px(step_w + 0.5); // px: half-pixel overlap avoids hairlines
-    for i in 0..FADE_STEPS {
-        let t = if from_left {
-            1.0 - (i as f32 + 0.5) / FADE_STEPS as f32
-        } else {
-            (i as f32 + 0.5) / FADE_STEPS as f32
-        };
-        let color = fade_color.opacity(fade_color.a * t * t);
-        let x = if from_left {
-            bounds.left() + px(step_w * i as f32) // px: fade strip offset
-        } else {
-            bounds.right() - px(strip_w - step_w * i as f32) // px: fade strip offset
-        };
-        let rect = Bounds::new(point(x, bounds.top()), size(slice_w, bounds.size.height));
-        window.paint_quad(fill(rect, color));
-    }
-}
-
-impl RenderOnce for ScrollableMask {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let scale = f32::from(window.rem_size()) / crate::scale::BASE_REM;
-        let fade_w = self
-            .fade_width
-            .unwrap_or_else(|| px(DEFAULT_FADE_W * scale)); // px: canvas fade strip width
-        let fade_color = self.fade_color;
-        let translate_wheel = self.translate_vertical_wheel;
-        let scroll = self.scroll;
-
-        canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, (), window: &mut Window, _cx: &mut App| {
-                let offset_x = f32::from(scroll.offset().x);
-                let max_x = f32::from(scroll.max_offset().x);
-                if max_x > 0.5 && fade_w > Pixels::ZERO {
-                    let strip_w = f32::from(fade_w).min(f32::from(bounds.size.width) * 0.25);
-                    if strip_w > 0.5 {
-                        if offset_x < -0.5 {
-                            paint_edge_fade(window, bounds, strip_w, fade_color, true);
-                        }
-                        if offset_x > -max_x + 0.5 {
-                            paint_edge_fade(window, bounds, strip_w, fade_color, false);
-                        }
-                    }
-                }
-
-                if translate_wheel {
-                    let scroll_wheel = scroll.clone();
-                    window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble || !bounds.contains(&ev.position) {
-                            return;
-                        }
-                        let max_x = f32::from(scroll_wheel.max_offset().x);
-                        if max_x <= 0.5 {
-                            return;
-                        }
-                        let (dx, dy) = match ev.delta {
-                            ScrollDelta::Lines(delta) => {
-                                (delta.x * PIXELS_PER_LINE, delta.y * PIXELS_PER_LINE)
-                            }
-                            ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
-                        };
-                        if dy.abs() <= 0.01 || dx.abs() > 0.01 {
-                            return;
-                        }
-                        let mut next = scroll_wheel.offset();
-                        let clamped = (f32::from(next.x) + dy).clamp(-max_x, 0.0);
-                        if (clamped - f32::from(next.x)).abs() > 0.01 {
-                            next.x = px(clamped); // px: direct ScrollHandle offset
-                            scroll_wheel.set_offset(next);
-                            window.refresh();
-                            cx.stop_propagation();
-                        }
-                    });
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
     }
 }
 

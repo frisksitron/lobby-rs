@@ -20,14 +20,15 @@ const GLOBAL_MARKER: &str = "// global:";
 /// Files relative to `crates/lobby-desktop/` where colour literals define theme tokens, shadows,
 /// palette ramps, or primitive fallbacks.
 const COLOR_ALLOWLIST: &[&str] = &[
-    "src/ui/theme.rs",
+    "src/ui/theme/mod.rs",
+    "src/ui/theme/color.rs",
     "src/ui/contrast.rs",
     "src/ui/surface.rs",
     "src/ui/icons.rs",
     "src/ui/dialog.rs",
     "src/ui/toast.rs",
     "src/ui/input/state.rs",
-    "src/ui/markdown/rich_text.rs",
+    "src/ui/markdown/rich_text/element.rs",
     "src/components/share/ink.rs",
     "src/components/avatar.rs",
     "src/components/chrome/title_bar.rs",
@@ -45,11 +46,11 @@ const GLOBAL_ALLOWLIST: &[(&str, &str)] = &[
     ("src/os_toasts/linux.rs", "Desktop"),
     // Self-owned UI layer globals
     ("src/ui/mod.rs", "KeybindingsInstalled"),
-    ("src/ui/theme.rs", "Theme"),
+    ("src/ui/theme/mod.rs", "Theme"),
     ("src/ui/style.rs", "GlobalState"),
     ("src/ui/contrast.rs", "Colours"),
     ("src/ui/root.rs", "PluginRegistry"),
-    ("src/ui/menu.rs", "ActiveMenuRegistry"),
+    ("src/ui/menu/overlay.rs", "ActiveMenuRegistry"),
     ("src/ui/markdown/selection.rs", "SelectionStore"),
     ("src/ui/focus.rs", "WindowRoots"),
     ("src/ui/focus_visible.rs", "FocusVisible"),
@@ -531,7 +532,7 @@ fn sample() { let _ = hsla(0.5, 0.5, 0.5, 1.); }
                 (3, Rule::RawColor("hsla")),
             ]
         );
-        assert!(rules("src/ui/theme.rs", text).is_empty());
+        assert!(rules("src/ui/theme/mod.rs", text).is_empty());
         assert!(rules("src/components/share/ink.rs", text).is_empty());
     }
 
@@ -548,13 +549,13 @@ impl Global for AboveReason {}
 impl Global for TestOnlyGlobal {}
 ";
         assert_eq!(
-            rules("src/ui/theme.rs", text),
+            rules("src/ui/theme/mod.rs", text),
             vec![
                 (2, Rule::UnauditedGlobal("UnlistedState".into())),
                 (3, Rule::UnauditedGlobal("AnotherGlobal".into())),
             ]
         );
-        // `Theme` is only allowlisted in `src/ui/theme.rs`, not in other files.
+        // `Theme` is only allowlisted in `src/ui/theme/mod.rs`, not in other files.
         assert_eq!(
             rules("src/shell/mod.rs", "impl Global for Theme {}\n"),
             vec![(1, Rule::UnauditedGlobal("Theme".into()))]

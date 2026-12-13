@@ -380,39 +380,32 @@ impl MemberList {
         let vis_y_max = visible_slots.end as f32 * MEMBER_ROW_STRIDE + COMPACT_ROW_HEIGHT;
         let mut passive = Vec::new();
         let mut lifted = Vec::new();
-
-        for (idx, r) in groups.in_voice.iter().enumerate() {
-            let slot = slot_offset + idx;
-            let pose = self
-                .motion
-                .pose(&r.id, slot as f32 * MEMBER_ROW_STRIDE, true, now);
-            if !visible_slots.contains(&slot) && (pose.y < vis_y_min || pose.y > vis_y_max) {
-                continue;
+        let mut push_group = |rows: &[MemberRowModel], start_slot: usize, in_voice: bool| {
+            for (idx, r) in rows.iter().enumerate() {
+                let slot = start_slot + idx;
+                let pose = self
+                    .motion
+                    .pose(&r.id, slot as f32 * MEMBER_ROW_STRIDE, in_voice, now);
+                if !visible_slots.contains(&slot) && (pose.y < vis_y_min || pose.y > vis_y_max) {
+                    continue;
+                }
+                let surface = ui::motion::mix(sidebar, in_box, pose.voice_t);
+                let el =
+                    self.positioned_member_row(r, known, in_voice, pose, surface, &actions, cx);
+                if pose.lifted {
+                    lifted.push(el);
+                } else {
+                    passive.push(el);
+                }
             }
-            let surface = ui::motion::mix(sidebar, in_box, pose.voice_t);
-            let el = self.positioned_member_row(r, known, true, pose, surface, &actions, cx);
-            if pose.lifted {
-                lifted.push(el);
-            } else {
-                passive.push(el);
-            }
-        }
-        for (rest_idx, r) in groups.online.iter().chain(&groups.offline).enumerate() {
-            let slot = slot_offset + groups.in_voice.len() + rest_idx;
-            let pose = self
-                .motion
-                .pose(&r.id, slot as f32 * MEMBER_ROW_STRIDE, false, now);
-            if !visible_slots.contains(&slot) && (pose.y < vis_y_min || pose.y > vis_y_max) {
-                continue;
-            }
-            let surface = ui::motion::mix(sidebar, in_box, pose.voice_t);
-            let el = self.positioned_member_row(r, known, false, pose, surface, &actions, cx);
-            if pose.lifted {
-                lifted.push(el);
-            } else {
-                passive.push(el);
-            }
-        }
+        };
+        push_group(&groups.in_voice, slot_offset, true);
+        push_group(&groups.online, slot_offset + groups.in_voice.len(), false);
+        push_group(
+            &groups.offline,
+            slot_offset + groups.in_voice.len() + groups.online.len(),
+            false,
+        );
         stage = stage.children(passive).children(lifted);
 
         if self.motion.is_animating(now) {

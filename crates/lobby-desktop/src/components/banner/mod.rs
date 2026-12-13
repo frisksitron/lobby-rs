@@ -6,7 +6,7 @@ pub mod dialog;
 pub mod stage;
 
 pub use dialog::{BannerDialog, BannerTarget, open_banner_dialog};
-pub use stage::{BannerOverlay, BannerStage, BannerStageState, STAGE_W};
+pub use stage::{BannerOverlay, BannerPreview, BannerStage, BannerStageState, STAGE_W};
 
 use gpui::{
     Div, Hsla, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,

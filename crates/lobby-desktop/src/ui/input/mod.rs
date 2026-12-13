@@ -3,8 +3,10 @@
 //! coalescing, OS IME marked-text composition, idle-pausing caret blink, and atomic `InlineToken`
 //! chips.
 
+mod editing;
 mod element;
 mod history;
+mod ime;
 mod layout;
 mod state;
 mod text;
