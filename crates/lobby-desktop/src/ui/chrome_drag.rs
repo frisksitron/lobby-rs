@@ -31,8 +31,11 @@ impl RenderOnce for ChromeDrag {
                 window.listener_for(&armed, |armed, _, _, _| *armed = false),
             )
             .on_mouse_move(
-                window.listener_for(&armed, |armed, ev: &MouseMoveEvent, window, _| {
-                    if std::mem::take(armed) && ev.pressed_button == Some(MouseButton::Left) {
+                window.listener_for(&armed, |armed, ev: &MouseMoveEvent, window, cx| {
+                    if std::mem::take(armed)
+                        && ev.pressed_button == Some(MouseButton::Left)
+                        && !cx.has_active_drag()
+                    {
                         crate::host::start_window_move(window);
                     }
                 }),

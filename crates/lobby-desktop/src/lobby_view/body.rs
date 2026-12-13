@@ -113,6 +113,9 @@ impl Sidebar {
         let (grabbed, reset) = (self.hands.lobby.clone(), self.hands.lobby.clone());
         let band = div()
             .id("sidebar-edge")
+            // Block pointer hit-testing from reaching the right `ChromeDrag` gutter underneath,
+            // otherwise dragging the resize handle starts a window move instead of `SidebarDrag`.
+            .occlude()
             .w(px(EDGE_HIT_W)) // px: fixed pointer grab strip on the sidebar edge
             .h_full()
             .flex()
