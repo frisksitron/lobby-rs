@@ -1,0 +1,14 @@
+name: Setup Linux build dependencies
+description: Install system libraries required to compile and test Lobby on Ubuntu 24.04
+
+runs:
+  using: composite
+  steps:
+    # cmake for Opus; ALSA, fontconfig, FreeType, xcb and xkbcommon for desktop/audio crates.
+    - name: Install apt packages
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          cmake pkg-config libasound2-dev libfontconfig-dev libfreetype-dev \
+          libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev

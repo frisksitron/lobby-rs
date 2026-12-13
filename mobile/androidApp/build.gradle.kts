@@ -85,6 +85,19 @@ val pushRelayUrl: String = (findProperty("lobbyPushRelayUrl") as? String)
     ?.ifEmpty { null }
     ?: "https://push.late.fm/fcm"
 
+val releaseKeystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")?.trim()?.ifEmpty { null }
+val releaseKeystorePassword: String? = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.ifEmpty { null }
+val releaseKeyAlias: String? = System.getenv("ANDROID_KEY_ALIAS")?.trim()?.ifEmpty { null }
+val releaseKeyPassword: String? = System.getenv("ANDROID_KEY_PASSWORD")?.ifEmpty { null }
+val hasReleaseSigning: Boolean = releaseKeystorePath != null
+if (hasReleaseSigning) {
+    val ksFile = file(releaseKeystorePath!!)
+    check(ksFile.isFile) { "ANDROID_KEYSTORE_PATH does not exist: ${ksFile.absolutePath}" }
+    check(!releaseKeystorePassword.isNullOrEmpty()) { "ANDROID_KEYSTORE_PASSWORD is required when ANDROID_KEYSTORE_PATH is set" }
+    check(!releaseKeyAlias.isNullOrEmpty()) { "ANDROID_KEY_ALIAS is required when ANDROID_KEYSTORE_PATH is set" }
+    check(!releaseKeyPassword.isNullOrEmpty()) { "ANDROID_KEY_PASSWORD is required when ANDROID_KEYSTORE_PATH is set" }
+}
+
 android {
     namespace = "io.github.frisksitron.lobby.android"
     compileSdk {
@@ -106,6 +119,26 @@ android {
         }
 
         buildConfigField("String", "PUSH_RELAY_URL", "\"$pushRelayUrl\"")
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 
     buildFeatures {
@@ -156,6 +189,7 @@ dependencies {
     implementation(projects.shared)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.fragment)
     implementation(libs.compose.ui)
     implementation(libs.firebase.messaging)
 }

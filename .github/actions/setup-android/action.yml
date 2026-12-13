@@ -1,0 +1,62 @@
+name: Setup Android toolchain
+description: Configure Rust Android target, JDK 21, Android SDK/NDK, Gradle, and gobley-uniffi-bindgen
+
+inputs:
+  cache-prefix:
+    description: Rust cache prefix key
+    required: true
+  save-cache:
+    description: Whether to save Rust and Gradle caches
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Rust Android target
+      shell: bash
+      run: |
+        rustup show active-toolchain
+        rustup target add aarch64-linux-android
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        prefix-key: ${{ inputs.cache-prefix }}
+        save-if: ${{ inputs.save-cache == 'true' }}
+
+    - uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 21
+
+    - uses: android-actions/setup-android@v4
+      with:
+        accept-android-sdk-licenses: true
+        log-accepted-android-sdk-licenses: false
+        packages: |
+          platform-tools
+          platforms;android-37.2
+          build-tools;37.0.0
+          ndk;28.2.13676358
+
+    - name: Export Android NDK path
+      shell: bash
+      run: |
+        echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+    - uses: gradle/actions/setup-gradle@v6
+      with:
+        gradle-home-cache-cleanup: true
+        cache-read-only: ${{ inputs.save-cache != 'true' }}
+
+    - name: Cache gobley-uniffi-bindgen
+      id: bindgen-cache
+      uses: actions/cache@v6
+      with:
+        path: ~/.cargo/bin/gobley-uniffi-bindgen
+        key: gobley-uniffi-bindgen-0.3.7-${{ runner.os }}
+
+    - name: Install gobley-uniffi-bindgen
+      if: steps.bindgen-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: cargo install --locked gobley-uniffi-bindgen --version 0.3.7

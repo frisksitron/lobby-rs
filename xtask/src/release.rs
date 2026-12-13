@@ -27,6 +27,14 @@ use crate::{changelog, git};
 const SIGNING_KEY_ENV: &str = "LOBBY_SIGNING_KEY";
 const SIGNING_PASSWORD_ENV: &str = "LOBBY_SIGNING_PASSWORD";
 const UPDATE_PUBKEY_ENV: &str = "LOBBY_UPDATE_PUBKEY";
+const REQUIRED_RELEASE_SECRETS: [&str; 6] = [
+    SIGNING_KEY_ENV,
+    "ANDROID_KEYSTORE_BASE64",
+    "ANDROID_KEYSTORE_PASSWORD",
+    "ANDROID_KEY_ALIAS",
+    "ANDROID_KEY_PASSWORD",
+    "ANDROID_GOOGLE_SERVICES_JSON_BASE64",
+];
 
 const NOTES: &str = "release-notes.md";
 const DLL_CRT: &[u8] = b"vcruntime140.dll";
@@ -374,8 +382,8 @@ fn preflight(workspace: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Verifies `LOBBY_SIGNING_KEY` exists in GitHub Actions secrets when `gh` is available so CI's
-/// `dist` job will not fail closed after the tag is pushed.
+/// Verifies the required desktop and Android signing secrets exist in GitHub Actions when `gh`
+/// is available so release builds will not fail closed after the tag is pushed.
 fn check_signing_secret(workspace: &Path) -> Result<(), String> {
     let Ok(out) = std::process::Command::new("gh")
         .args(["secret", "list", "--json", "name"])
@@ -386,27 +394,34 @@ fn check_signing_secret(workspace: &Path) -> Result<(), String> {
     };
     if !out.status.success() {
         return Err(format!(
-            "gh secret list failed (authenticate `gh` so release can verify {SIGNING_KEY_ENV}): \
+            "gh secret list failed (authenticate `gh` so release can verify release secrets): \
              {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
     let body = String::from_utf8_lossy(&out.stdout);
-    if !signing_secret_present(&body)? {
+    let missing = missing_release_secrets(&body)?;
+    if !missing.is_empty() {
         return Err(format!(
-            "GitHub Actions secret `{SIGNING_KEY_ENV}` is not configured: set it with \
-             `gh secret set {SIGNING_KEY_ENV}` before releasing"
+            "GitHub Actions secret(s) not configured: {} (set each with `gh secret set <NAME>` \
+             before releasing)",
+            missing.join(", ")
         ));
     }
     Ok(())
 }
 
-fn signing_secret_present(json: &str) -> Result<bool, String> {
+fn missing_release_secrets(json: &str) -> Result<Vec<&'static str>, String> {
     let entries: Vec<serde_json::Value> =
         serde_json::from_str(json).map_err(|e| format!("gh secret list JSON: {e}"))?;
-    Ok(entries
+    let present: std::collections::HashSet<&str> = entries
         .iter()
-        .any(|entry| entry.get("name").and_then(|v| v.as_str()) == Some(SIGNING_KEY_ENV)))
+        .filter_map(|entry| entry.get("name").and_then(|v| v.as_str()))
+        .collect();
+    Ok(REQUIRED_RELEASE_SECRETS
+        .into_iter()
+        .filter(|name| !present.contains(name))
+        .collect())
 }
 
 fn parse(version: &str) -> Option<(u32, u32, u32)> {
@@ -471,10 +486,22 @@ mod tests {
     }
 
     #[test]
-    fn signing_secret_check_detects_missing_or_present_key() {
-        assert!(!signing_secret_present("[]").expect("empty list"));
+    fn signing_secret_check_detects_missing_or_present_keys() {
+        assert_eq!(
+            missing_release_secrets("[]").expect("empty list"),
+            REQUIRED_RELEASE_SECRETS.to_vec()
+        );
+        let all_json = serde_json::Value::Array(
+            REQUIRED_RELEASE_SECRETS
+                .iter()
+                .map(|name| serde_json::json!({ "name": name }))
+                .collect(),
+        )
+        .to_string();
         assert!(
-            signing_secret_present(r#"[{"name":"LOBBY_SIGNING_KEY"}]"#).expect("configured list")
+            missing_release_secrets(&all_json)
+                .expect("configured list")
+                .is_empty()
         );
     }
 }

@@ -1,45 +1,60 @@
-# A `v<version>` tag, pushed by `cargo xtask release <version>`, becomes a GitHub Release with the
-# Windows and Linux apps, which every installed Lobby updates to, and a server image on ghcr.io.
-# CI, the apps, their notices and the image build side by side; nothing is published unless CI
-# passes, its Linux job included. The Linux app's own build is the one job that does not hold the
-# Release back: if it fails, the Release goes out with the Windows app alone, and re-running the
-# failed jobs adds the Linux files to it.
+# A `v<version>` tag, pushed by `cargo xtask release <version>`, runs in four strict stages:
+# 1. `tag-check` verifies the tag matches Cargo.toml and CHANGELOG.md.
+# 2. `verify` runs the full parallel verification gate (checks, clippy, tests, Android compile).
+# 3. `build-*` jobs run in parallel ONLY after `verify` passes, with no redundant testing.
+# 4. `publish` publishes the GitHub Release only once every build succeeds.
 name: Release
 
 on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-
-  app:
-    name: Windows app
-    runs-on: windows-latest
+  tag-check:
+    name: Verify release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
 
-      # rust-toolchain.toml pins the channel and components; rustup installs it on first use.
-      - name: Toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: The tag names the workspace version
-        shell: bash
+      - name: Tag matches Cargo.toml and CHANGELOG.md
         run: |
           version=$(sed -n '/^\[workspace.package\]/{n;s/^version = "\(.*\)"/\1/p}' Cargo.toml)
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
             exit 1
           fi
+          if ! grep -Eq "^## ${version} \(" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no entry for $version"
+            exit 1
+          fi
 
-      # The app learns its repository and update signing key here: it installs itself and reads
-      # this repository's Releases for signed updates.
+  verify:
+    name: Verification gate
+    needs: [tag-check]
+    uses: ./.github/workflows/verify.yml
+
+  build-windows:
+    name: Build Windows app
+    needs: [verify]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: release-win
+
       - name: Build LobbySetup.exe and latest.json
         env:
           LOBBY_SIGNING_KEY: ${{ secrets.LOBBY_SIGNING_KEY }}
@@ -49,42 +64,28 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: app
+          name: windows-app
           path: dist/
 
-  linux-app:
-    name: Linux app
+  build-linux:
+    name: Build Linux app
+    needs: [verify]
     # The oldest system the app is promised to start on: xtask's glibc ceiling is this runner's,
     # and `dist` fails a build that needs more.
     runs-on: ubuntu-24.04
-    # `publish` waits for this job: one that hangs must not hold the Windows release for hours.
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
-      # rust-toolchain.toml pins the channel and components; rustup installs it on first use.
+      - uses: ./.github/actions/setup-linux-deps
+
       - name: Toolchain
         run: rustup show active-toolchain
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: release-linux
 
-      # What the build links: cmake for Opus, and the development files of ALSA, fontconfig,
-      # FreeType, xcb and xkbcommon. Vulkan and Wayland are loaded when the app runs.
-      - name: Packages
-        run: >
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends
-          cmake pkg-config libasound2-dev libfontconfig-dev libfreetype-dev
-          libxcb1-dev libxcb-xkb-dev libxkbcommon-dev libxkbcommon-x11-dev
-
-      - name: The tag names the workspace version
-        run: |
-          version=$(sed -n '/^\[workspace.package\]/{n;s/^version = "\(.*\)"/\1/p}' Cargo.toml)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
-            exit 1
-          fi
-
-      # The app learns its repository and update signing key here, as the Windows one does.
       - name: Build lobby-linux-x86_64 and latest-linux.json
         env:
           LOBBY_SIGNING_KEY: ${{ secrets.LOBBY_SIGNING_KEY }}
@@ -92,7 +93,7 @@ jobs:
           LOBBY_UPDATE_PUBKEY: ${{ secrets.LOBBY_UPDATE_PUBKEY || vars.LOBBY_UPDATE_PUBKEY }}
         run: cargo xtask dist --repo ${{ github.repository }}
 
-      - name: The installer
+      - name: Include installer script
         run: cp packaging/linux/install.sh dist/install.sh
 
       - uses: actions/upload-artifact@v7
@@ -100,9 +101,65 @@ jobs:
           name: linux-app
           path: dist/
 
-  notices:
-    name: Third-party notices
-    runs-on: ubuntu-latest
+  build-android:
+    name: Build Android APK
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-android
+        with:
+          cache-prefix: release-android
+          save-cache: "true"
+
+      - name: Decode Android signing keystore and google-services.json
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is required for release APKs"
+            exit 1
+          fi
+          if [ -z "$ANDROID_GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "::error::ANDROID_GOOGLE_SERVICES_JSON_BASE64 secret is required for release APKs"
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/lobby-release.jks"
+          printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON_BASE64" | base64 -d > mobile/androidApp/google-services.json
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/lobby-release.jks" >> "$GITHUB_ENV"
+
+      - name: Assemble signed arm64-v8a release APK
+        working-directory: mobile
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :androidApp:assembleRelease -x lintVitalRelease -PlobbyAbis=arm64-v8a -PlobbyRustProfile=release --no-daemon
+
+      - name: Verify APK signature and stage release artifact
+        run: |
+          apk="mobile/androidApp/build/outputs/apk/release/androidApp-release.apk"
+          if [ ! -f "$apk" ]; then
+            echo "::error::Expected signed release APK at $apk"
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk"
+          mkdir -p dist
+          cp "$apk" dist/Lobby-android.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-app
+          path: dist/Lobby-android.apk
+
+  build-notices:
+    name: Build third-party notices
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -110,9 +167,7 @@ jobs:
         with:
           tool: cargo-about
 
-      # The licence of every crate in the Windows and Linux apps (about.toml names the targets); a
-      # licence not accepted there fails here.
-      - name: Generate
+      - name: Generate THIRD-PARTY-NOTICES.html
         working-directory: packaging/notices
         run: >
           cargo about generate -m ../../crates/lobby-desktop/Cargo.toml about.hbs
@@ -123,62 +178,14 @@ jobs:
           name: notices
           path: packaging/notices/THIRD-PARTY-NOTICES.html
 
-  # A job whose `needs` did not all succeed is skipped, unless its `if` has a status function.
-  # `!cancelled()` is one: with it the condition below decides alone, and it still holds back a
-  # cancelled run. `linux-app` is listed in `needs` for its artifact and is left out of the
-  # condition, so a failed or skipped Linux build does not stop the Windows release.
-  publish:
-    name: Publish the Release
-    needs: [ci, app, linux-app, notices]
-    if: >-
-      ${{ !cancelled()
-      && needs.ci.result == 'success'
-      && needs.app.result == 'success'
-      && needs.notices.result == 'success' }}
-    runs-on: ubuntu-latest
+  build-server-image:
+    name: Build & push server image
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          merge-multiple: true
-
-      # gh uploads the files before it publishes, so no app sees a Release without its files.
-      # install.sh is what a person on Linux downloads to install: its link stays the same.
-      # The Linux files go up only when the Linux job left them: an artifact exists only after
-      # that job's last step. A Release that is already out is one that went without them: a
-      # re-run of the failed Linux job ends here again, and adds them.
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LINUX_RESULT: ${{ needs.linux-app.result }}
-        run: |
-          linux=()
-          if [ -f dist/lobby-linux-x86_64 ] && [ -f dist/latest-linux.json ] && [ -f dist/install.sh ]; then
-            linux=(dist/lobby-linux-x86_64 dist/latest-linux.json dist/install.sh)
-          fi
-          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [ ${#linux[@]} -eq 0 ]; then
-              echo "::error::The Release is out without the Linux app, and the Linux job left none (the Linux job: $LINUX_RESULT)"
-              exit 1
-            fi
-            gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "${linux[@]}" --clobber
-            exit 0
-          fi
-          if [ ${#linux[@]} -eq 0 ]; then
-            echo "::warning::The Linux app was not built (the Linux job: $LINUX_RESULT): publishing the Release without it"
-          fi
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
-            dist/LobbySetup.exe dist/latest.json dist/THIRD-PARTY-NOTICES.html "${linux[@]}" \
-            --title "Lobby ${GITHUB_REF_NAME#v}" --notes-file dist/release-notes.md --verify-tag
-
-  image:
-    name: Server image
-    runs-on: ubuntu-latest
-    outputs:
-      name: ${{ steps.image.outputs.name }}
-      version: ${{ steps.image.outputs.version }}
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
 
@@ -190,42 +197,57 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
-      # Built into the cache only; `push-image` sends it once CI has passed.
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: deploy/Dockerfile
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  push-image:
-    name: Push the server image
-    needs: [ci, image]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: docker/setup-buildx-action@v4
-
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # The same build as `image`, so every layer comes from the cache.
       - uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/Dockerfile
           push: true
           tags: |
-            ${{ needs.image.outputs.name }}:${{ needs.image.outputs.version }}
-            ${{ needs.image.outputs.name }}:latest
+            ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
+            ${{ steps.image.outputs.name }}:latest
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=${{ needs.image.outputs.version }}
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
           cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - verify
+      - build-windows
+      - build-linux
+      - build-android
+      - build-notices
+      - build-server-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish Release with all assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
+            dist/LobbySetup.exe \
+            dist/latest.json \
+            dist/lobby-linux-x86_64 \
+            dist/latest-linux.json \
+            dist/install.sh \
+            dist/Lobby-android.apk \
+            dist/THIRD-PARTY-NOTICES.html \
+            --title "Lobby ${GITHUB_REF_NAME#v}" \
+            --notes-file dist/release-notes.md \
+            --verify-tag

@@ -56,7 +56,16 @@ val activeTargets: List<AndroidRustTarget> = requestedAbis.map { abi ->
 }
 
 val primaryTarget: AndroidRustTarget = activeTargets.first()
-val rustLibOut: File = repoRoot.resolve("target/${primaryTarget.rustTriple}/debug/liblobby_ffi.so")
+val rustProfile: String = (findProperty("lobbyRustProfile") as? String)
+    ?.trim()
+    ?.lowercase()
+    ?.takeIf { it == "debug" || it == "release" }
+    ?: if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+        "release"
+    } else {
+        "debug"
+    }
+val rustLibOut: File = repoRoot.resolve("target/${primaryTarget.rustTriple}/$rustProfile/liblobby_ffi.so")
 
 fun resolveAndroidNdkDir(): File {
     val envNdk = System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT")
@@ -172,11 +181,17 @@ val rustReleaseBuildTasks = supportedTargets.values.associate {
 }
 
 val generateUniFfiBindings = tasks.register<Exec>("generateUniFfiBindings") {
-    dependsOn(rustBuildTasks.getValue(primaryTarget.abi))
+    val bindgenRustTask = if (rustProfile == "release") {
+        rustReleaseBuildTasks.getValue(primaryTarget.abi)
+    } else {
+        rustBuildTasks.getValue(primaryTarget.abi)
+    }
+    dependsOn(bindgenRustTask)
     workingDir = repoRoot
     inputs.file(rustLibOut)
     inputs.file(ffiCrateDir.resolve("uniffi.toml"))
-    outputs.dir(generatedUniFfiDir)
+    outputs.dir(generatedUniFfiDir.map { it.dir("commonMain/kotlin") })
+    outputs.dir(generatedUniFfiDir.map { it.dir("androidMain/kotlin") })
     commandLine(
         "gobley-uniffi-bindgen",
         "--library",

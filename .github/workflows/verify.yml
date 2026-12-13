@@ -1,0 +1,187 @@
+# Reusable verification gate called by both CI and Release workflows.
+# Every check, lint, test suite, and Android build verification fans out in parallel; downstream
+# release builds wait for `gate` and run no further tests.
+name: Verify
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+  # .config/nextest.toml: everything except real-media GPU tests, reporting every failure.
+  NEXTEST_PROFILE: ci
+
+jobs:
+  checks:
+    name: Static checks & licenses
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # Full history + tags so check-commits inspects subjects since the last tag.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-linux-deps
+
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: verify-checks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Repository checks
+        run: |
+          cargo xtask check-toolchain
+          cargo xtask check-lockfile
+          cargo xtask check-comments
+          cargo xtask check-px
+          cargo xtask check-corners
+          cargo xtask check-ui
+          cargo xtask check-cfg
+          cargo xtask check-commits
+          cargo xtask check-deps
+          cargo xtask check-api
+          cargo xtask check-notices
+
+  clippy-windows:
+    name: Clippy (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: verify-clippy-win
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy all-targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Clippy shipped
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Clippy drive
+        run: cargo clippy -p xtask --features drive --all-targets -- -D warnings
+
+  clippy-linux:
+    name: Clippy (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-linux-deps
+
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: verify-clippy-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Clippy all-targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Clippy shipped
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Clippy drive
+        run: cargo clippy -p xtask --features drive --all-targets -- -D warnings
+
+  test-windows:
+    name: Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: verify-test-win
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Nextest
+        run: cargo nextest run --workspace --lib --tests
+
+      - name: Doc tests
+        run: cargo test --workspace --doc
+
+  test-linux:
+    name: Tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-linux-deps
+
+      - name: Toolchain
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: verify-test-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Nextest
+        run: cargo nextest run --workspace --lib --tests
+
+      - name: Doc tests
+        run: cargo test --workspace --doc
+
+  android:
+    name: Android compile (FFI + Kotlin)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-android
+        with:
+          cache-prefix: verify-android
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile Android FFI, UniFFI bindings, Kotlin, and Lint
+        working-directory: mobile
+        run: ./gradlew :androidApp:compileDebugKotlin :androidApp:lintDebug -PlobbyAbis=arm64-v8a -PlobbyRustProfile=debug --no-daemon
+
+  # Single merge/release gate requiring every verification job above to pass.
+  gate:
+    name: Verification gate
+    runs-on: ubuntu-24.04
+    needs:
+      - checks
+      - clippy-windows
+      - clippy-linux
+      - test-windows
+      - test-linux
+      - android
+    steps:
+      - name: All verification jobs passed
+        run: echo "All verification checks, clippy passes, tests, and Android compile succeeded."
