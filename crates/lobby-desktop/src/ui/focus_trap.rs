@@ -4,10 +4,9 @@
 use std::panic::Location;
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, FocusHandle, Global, GlobalElementId,
-    InspectorElementId, InteractiveElement, Interactivity, IntoElement, KeyBinding, KeyDownEvent,
-    LayoutId, ParentElement, Pixels, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    actions,
+    AnyElement, App, Bounds, Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId,
+    InteractiveElement, Interactivity, IntoElement, KeyBinding, KeyDownEvent, LayoutId,
+    ParentElement, Pixels, StatefulInteractiveElement, StyleRefinement, Styled, Window, actions,
 };
 
 /// Key context active inside any [`FocusTrap`], ensuring trap bindings win over global `Tab`.
@@ -18,16 +17,11 @@ const MAX_TAB_STEPS: usize = 512;
 
 actions!(focus_trap, [TrapTab, TrapTabPrev]);
 
-struct FocusTrapBindings;
-
-impl Global for FocusTrapBindings {}
-
 /// Registers the `FocusTrap` keybindings once per `App`. Called lazily on first paint as well.
 pub fn init(cx: &mut App) {
-    if cx.try_global::<FocusTrapBindings>().is_some() {
+    if !crate::ui::mark_keybindings_installed(cx, |k| &mut k.focus_trap) {
         return;
     }
-    cx.set_global(FocusTrapBindings);
     cx.bind_keys([
         KeyBinding::new("tab", TrapTab, Some(FOCUS_TRAP)),
         KeyBinding::new("shift-tab", TrapTabPrev, Some(FOCUS_TRAP)),

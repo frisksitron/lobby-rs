@@ -1,19 +1,15 @@
-//! Lobby's self-owned theme, color math, semantic washes, and `Raised` elevation context.
+//! Lobby's self-owned dark theme, color math, and semantic washes.
 //!
 //! Built directly on `gpui` with no `gpui-kit` dependency. `Theme` dereferences to `ThemeColor`
 //! so views read `cx.theme().background`, `cx.theme().foreground`, and every other palette slot
-//! directly, while `Raised` tracks window-scoped elevation depth so nested controls step up their
-//! surface fills without prop drilling.
+//! directly.
 
 use std::{collections::BTreeMap, ops::Deref, rc::Rc, time::Duration};
 
-use gpui::{
-    AnyElement, AnyWindowHandle, App, Background, Bounds, Element, ElementId, Fill, FontWeight,
-    Global, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Rems, Rgba,
-    SharedString, Window, hsla, px, rems,
-};
-use rustc_hash::FxHashMap;
+use gpui::{App, FontWeight, Global, Hsla, Pixels, Rems, Rgba, SharedString, hsla, px, rems};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::ui::motion_core::Easing;
 
 const BASE_REM: f32 = 16.;
 const LOOK_JSON: &str = include_str!("../../themes/look.json");
@@ -30,7 +26,7 @@ impl ActiveTheme for App {
     }
 }
 
-/// Color manipulation helpers on [`Hsla`] and [`ColorToken`].
+/// Color manipulation helpers on [`Hsla`].
 pub trait Colorize {
     /// Scales the alpha channel by `factor` (clamped to `0.0..=1.0`).
     fn opacity(&self, factor: f32) -> Hsla;
@@ -161,96 +157,6 @@ fn oklab_to_hsla(l: f32, a: f32, b: f32, alpha: f32) -> Hsla {
     .into()
 }
 
-/// Thin token wrapper around [`Hsla`] so semantic token slots work directly with `.bg(...)`,
-/// [`Colorize`], `Into<Background>`, and deref `*token`.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct ColorToken(pub Hsla);
-
-impl Deref for ColorToken {
-    type Target = Hsla;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl From<Hsla> for ColorToken {
-    fn from(value: Hsla) -> Self {
-        Self(value)
-    }
-}
-
-impl From<ColorToken> for Hsla {
-    fn from(value: ColorToken) -> Self {
-        value.0
-    }
-}
-
-impl From<ColorToken> for Background {
-    fn from(value: ColorToken) -> Self {
-        value.0.into()
-    }
-}
-
-impl From<ColorToken> for Fill {
-    fn from(value: ColorToken) -> Self {
-        value.0.into()
-    }
-}
-
-impl Colorize for ColorToken {
-    fn opacity(&self, factor: f32) -> Hsla {
-        self.0.opacity(factor)
-    }
-
-    fn alpha(&self, alpha: f32) -> Hsla {
-        self.0.alpha(alpha)
-    }
-
-    fn blend(&self, other: Hsla) -> Hsla {
-        self.0.blend(other)
-    }
-
-    fn darken(&self, amount: f32) -> Hsla {
-        self.0.darken(amount)
-    }
-
-    fn lighten(&self, amount: f32) -> Hsla {
-        self.0.lighten(amount)
-    }
-
-    fn mix_oklab(&self, other: Hsla, weight: f32) -> Hsla {
-        self.0.mix_oklab(other, weight)
-    }
-
-    fn grayscale(&self) -> Hsla {
-        self.0.grayscale()
-    }
-
-    fn invert_l(&self) -> Hsla {
-        self.0.invert_l()
-    }
-}
-
-/// Light or dark theme polarity.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemeMode {
-    Light,
-    #[default]
-    Dark,
-}
-
-impl ThemeMode {
-    pub const fn is_dark(self) -> bool {
-        matches!(self, Self::Dark)
-    }
-
-    pub const fn is_light(self) -> bool {
-        matches!(self, Self::Light)
-    }
-}
-
 /// Caret blink policy projected to text inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorBlink {
@@ -331,45 +237,7 @@ impl Default for ThemeNotification {
     }
 }
 
-/// Easing curve stored on [`ThemeMotion`].
-#[derive(Clone)]
-pub enum ThemeEasing {
-    Linear,
-    EaseOut,
-    EaseInOut,
-    Custom(Rc<dyn Fn(f32) -> f32>),
-}
-
-impl std::fmt::Debug for ThemeEasing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Linear => f.write_str("Linear"),
-            Self::EaseOut => f.write_str("EaseOut"),
-            Self::EaseInOut => f.write_str("EaseInOut"),
-            Self::Custom(_) => f.write_str("Custom(..)"),
-        }
-    }
-}
-
-impl ThemeEasing {
-    pub fn apply(&self, t: f32) -> f32 {
-        let t = t.clamp(0., 1.);
-        match self {
-            Self::Linear => t,
-            Self::EaseOut => 1. - (1. - t).powi(3),
-            Self::EaseInOut => {
-                if t < 0.5 {
-                    4. * t * t * t
-                } else {
-                    1. - (-2. * t + 2.).powi(3) / 2.
-                }
-            }
-            Self::Custom(f) => f(t),
-        }
-    }
-}
-
-/// Spring timing parameters stored on [`ThemeMotion`] and [`ThemeMotionTokens`].
+/// Spring timing parameters stored on [`ThemeMotion`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpringSpec {
     pub duration: Duration,
@@ -390,15 +258,15 @@ impl SpringSpec {
     }
 }
 
-/// Mutable motion settings configured on [`Theme`].
+/// Motion timing settings configured on [`Theme`].
 #[derive(Debug, Clone)]
 pub struct ThemeMotion {
     pub duration_fast: Duration,
     pub duration_normal: Duration,
     pub duration_slow: Duration,
-    pub easing_enter: ThemeEasing,
-    pub easing_exit: ThemeEasing,
-    pub easing_move: ThemeEasing,
+    pub easing_enter: Easing,
+    pub easing_exit: Easing,
+    pub easing_move: Easing,
     pub distance_short: Rems,
     pub spring_control: SpringSpec,
 }
@@ -409,69 +277,11 @@ impl Default for ThemeMotion {
             duration_fast: Duration::from_millis(100),
             duration_normal: Duration::from_millis(150),
             duration_slow: Duration::from_millis(250),
-            easing_enter: ThemeEasing::EaseOut,
-            easing_exit: ThemeEasing::EaseOut,
-            easing_move: ThemeEasing::EaseInOut,
+            easing_enter: Easing::EaseOut,
+            easing_exit: Easing::EaseOut,
+            easing_move: Easing::EaseInOut,
             distance_short: rems(4. / BASE_REM),
             spring_control: SpringSpec::new(Duration::from_millis(126)),
-        }
-    }
-}
-
-/// Snapshot of motion tokens exposed by [`Theme::motion_tokens`].
-#[derive(Debug, Clone)]
-pub struct ThemeMotionTokens {
-    pub duration_fast: Duration,
-    pub duration_normal: Duration,
-    pub duration_slow: Duration,
-    pub easing_enter: ThemeEasing,
-    pub easing_exit: ThemeEasing,
-    pub easing_move: ThemeEasing,
-    pub distance_short: Rems,
-    pub spring_control: SpringSpec,
-}
-
-impl From<&ThemeMotion> for ThemeMotionTokens {
-    fn from(motion: &ThemeMotion) -> Self {
-        Self {
-            duration_fast: motion.duration_fast,
-            duration_normal: motion.duration_normal,
-            duration_slow: motion.duration_slow,
-            easing_enter: motion.easing_enter.clone(),
-            easing_exit: motion.easing_exit.clone(),
-            easing_move: motion.easing_move.clone(),
-            distance_short: motion.distance_short,
-            spring_control: motion.spring_control,
-        }
-    }
-}
-
-/// Derived control tokens projected from [`ThemeColor`].
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct ThemeTokens {
-    pub background: ColorToken,
-    pub popover: ColorToken,
-    pub description_list_label: ColorToken,
-    pub slider_bar: ColorToken,
-    pub slider_thumb: ColorToken,
-    pub hover_wash: ColorToken,
-    pub press_wash: ColorToken,
-    pub disabled_surface: ColorToken,
-    pub disabled_foreground: ColorToken,
-}
-
-impl ThemeTokens {
-    fn from_colors(colors: &ThemeColor) -> Self {
-        Self {
-            background: ColorToken(colors.background),
-            popover: ColorToken(colors.popover),
-            description_list_label: ColorToken(colors.description_list_label),
-            slider_bar: ColorToken(colors.slider_bar),
-            slider_thumb: ColorToken(colors.slider_thumb),
-            hover_wash: ColorToken(colors.hover_wash),
-            press_wash: ColorToken(colors.press_wash),
-            disabled_surface: ColorToken(colors.disabled_surface),
-            disabled_foreground: ColorToken(colors.disabled_foreground),
         }
     }
 }
@@ -743,15 +553,6 @@ impl ThemeColor {
             .expect("built-in look.json is valid")
             .colors
     }
-
-    /// Stepped surface fill for `Raised` elevation depth (`0` = page, `1` = overlay, `2+` = inner).
-    pub fn raised_surface(&self, depth: u8) -> Hsla {
-        match depth {
-            0 => self.background,
-            1 => self.popover,
-            _ => self.accent,
-        }
-    }
 }
 
 impl Default for ThemeColor {
@@ -778,8 +579,6 @@ pub struct ThemeConfig {
     pub is_default: bool,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
-    pub mode: ThemeMode,
     #[serde(default)]
     pub colors: BTreeMap<String, String>,
     #[serde(default)]
@@ -890,10 +689,8 @@ impl ThemeConfig {
         let slider_bar = get("slider.bar.background")?.unwrap_or(primary);
         let slider_thumb = get("slider.thumb.background")?.unwrap_or(switch_thumb);
 
-        let hover_alpha = if self.mode.is_dark() { 0.06 } else { 0.05 };
-        let press_alpha = if self.mode.is_dark() { 0.11 } else { 0.09 };
-        let hover_wash = get("hover.wash")?.unwrap_or_else(|| foreground.alpha(hover_alpha));
-        let press_wash = get("press.wash")?.unwrap_or_else(|| foreground.alpha(press_alpha));
+        let hover_wash = get("hover.wash")?.unwrap_or_else(|| foreground.alpha(0.06));
+        let press_wash = get("press.wash")?.unwrap_or_else(|| foreground.alpha(0.11));
         let disabled_surface =
             get("disabled.surface")?.unwrap_or_else(|| muted.mix_oklab(background, 0.5));
         let disabled_foreground = get("disabled.foreground")?
@@ -998,12 +795,8 @@ pub enum ThemeLoadError {
 /// Application-wide active theme stored as a GPUI [`Global`].
 #[derive(Debug, Clone)]
 pub struct Theme {
-    pub mode: ThemeMode,
     pub colors: ThemeColor,
-    pub tokens: ThemeTokens,
     pub highlight_theme: Rc<HighlightTheme>,
-    pub dark_theme: Rc<ThemeConfig>,
-    pub light_theme: Rc<ThemeConfig>,
     pub font_family: SharedString,
     pub font_size: Pixels,
     pub mono_font_family: SharedString,
@@ -1044,37 +837,10 @@ impl Theme {
         cx.global::<Self>()
     }
 
-    pub fn global_mut(cx: &mut App) -> &mut Self {
-        cx.global_mut::<Self>()
-    }
-
-    /// Mutates the global [`Theme`] and keeps derived [`ThemeTokens`] synchronized.
+    /// Mutates the global [`Theme`].
     pub fn update(cx: &mut App, f: impl FnOnce(&mut Self)) {
         Self::init(cx);
-        let theme = cx.global_mut::<Self>();
-        f(theme);
-        theme.tokens = ThemeTokens::from_colors(&theme.colors);
-    }
-
-    /// Switches mode, re-applying the matching `dark_theme` or `light_theme` config.
-    pub fn change(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
-        Self::init(cx);
-        let theme = cx.global_mut::<Self>();
-        theme.mode = mode;
-        let config = match mode {
-            ThemeMode::Dark => Rc::clone(&theme.dark_theme),
-            ThemeMode::Light => Rc::clone(&theme.light_theme),
-        };
-        if let Ok(colors) = config.resolve_colors() {
-            theme.colors = colors;
-            theme.tokens = ThemeTokens::from_colors(&theme.colors);
-        }
-        if let Some(highlight) = &config.highlight {
-            theme.highlight_theme = Rc::new(highlight.clone());
-        }
-        if let Some(window) = window {
-            window.refresh();
-        }
+        f(cx.global_mut::<Self>());
     }
 
     /// Parses a `look.json`-formatted [`ThemeSet`] and builds a ready [`Theme`].
@@ -1088,17 +854,10 @@ impl Theme {
             .cloned()
             .ok_or(ThemeLoadError::EmptyThemeSet)?;
         let colors = config.resolve_colors().map_err(ThemeLoadError::Color)?;
-        let tokens = ThemeTokens::from_colors(&colors);
-        let highlight_theme = Rc::new(config.highlight.clone().unwrap_or_default());
-        let mode = config.mode;
-        let config_rc = Rc::new(config);
+        let highlight_theme = Rc::new(config.highlight.unwrap_or_default());
         Ok(Self {
-            mode,
             colors,
-            tokens,
             highlight_theme,
-            dark_theme: Rc::clone(&config_rc),
-            light_theme: config_rc,
             font_family: SharedString::new_static(".SystemUIFont"),
             font_size: px(BASE_REM), // px: theme base rem size
             mono_font_family: SharedString::new_static(if cfg!(target_os = "windows") {
@@ -1119,7 +878,7 @@ impl Theme {
     }
 
     pub const fn is_dark(&self) -> bool {
-        self.mode.is_dark()
+        true
     }
 
     /// Background fill for text fields and checkboxes: subtly stepped between `background` and
@@ -1131,144 +890,6 @@ impl Theme {
     /// Pill corner radius.
     pub fn radius_full(&self) -> Pixels {
         px(PILL_RADIUS_PX) // px: pill cap
-    }
-
-    /// Snapshot of motion timing tokens for transitions and springs.
-    pub fn motion_tokens(&self) -> ThemeMotionTokens {
-        ThemeMotionTokens::from(&self.motion)
-    }
-
-    /// Surface fill for the given [`Raised`] elevation depth.
-    pub fn surface_at(&self, depth: u8) -> Hsla {
-        self.colors.raised_surface(depth)
-    }
-
-    /// Alias for [`Self::surface_at`].
-    pub fn raised_surface(&self, depth: u8) -> Hsla {
-        self.surface_at(depth)
-    }
-}
-
-/// Window-scoped stack of [`Raised`] elevation depths.
-#[derive(Default)]
-struct ElevationStack(FxHashMap<AnyWindowHandle, u8>);
-
-impl Global for ElevationStack {}
-
-fn push_elevation(window: &Window, cx: &mut App) -> u8 {
-    let handle = window.window_handle();
-    if cx.try_global::<ElevationStack>().is_none() {
-        cx.set_global(ElevationStack::default());
-    }
-    let entry = cx
-        .global_mut::<ElevationStack>()
-        .0
-        .entry(handle)
-        .or_insert(0);
-    let prev = *entry;
-    *entry = prev.saturating_add(1);
-    prev
-}
-
-fn restore_elevation(window: &Window, prev: u8, cx: &mut App) {
-    let handle = window.window_handle();
-    if cx.has_global::<ElevationStack>() {
-        let stack = cx.global_mut::<ElevationStack>();
-        if prev == 0 {
-            stack.0.remove(&handle);
-        } else {
-            stack.0.insert(handle, prev);
-        }
-    }
-}
-
-/// Elevation wrapper that increments the window's surface depth for its subtree during layout,
-/// prepaint, and paint so controls inside dialogs or popovers step up their fills automatically.
-pub struct Raised {
-    child: AnyElement,
-}
-
-impl Raised {
-    pub fn new(child: impl IntoElement) -> Self {
-        Self {
-            child: child.into_any_element(),
-        }
-    }
-
-    /// Current elevation depth in `window` (`0` on the base page, `1` inside one `Raised`, etc.).
-    pub fn depth(window: &Window, cx: &App) -> u8 {
-        cx.try_global::<ElevationStack>()
-            .and_then(|stack| stack.0.get(&window.window_handle()).copied())
-            .unwrap_or(0)
-    }
-
-    /// Runs `f` with the window's elevation depth incremented by one, then restores it. Useful for
-    /// eager builders that read [`Raised::depth`] before returning an element.
-    pub fn scope<R>(
-        window: &mut Window,
-        cx: &mut App,
-        f: impl FnOnce(u8, &mut Window, &mut App) -> R,
-    ) -> R {
-        let prev = push_elevation(window, cx);
-        let depth = prev.saturating_add(1);
-        let result = f(depth, window, cx);
-        restore_elevation(window, prev, cx);
-        result
-    }
-}
-
-impl Element for Raised {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let prev = push_elevation(window, cx);
-        let layout_id = self.child.request_layout(window, cx);
-        restore_elevation(window, prev, cx);
-        (layout_id, ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let prev = push_elevation(window, cx);
-        self.child.prepaint(window, cx);
-        restore_elevation(window, prev, cx);
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let prev = push_elevation(window, cx);
-        self.child.paint(window, cx);
-        restore_elevation(window, prev, cx);
     }
 }
 
@@ -1369,10 +990,6 @@ mod hex_opt {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
-    use gpui::{Context, ParentElement as _, Render, RenderOnce, TestAppContext, div};
-
     use super::*;
 
     fn relative_luminance(rgb: [f64; 3]) -> f64 {
@@ -1398,7 +1015,6 @@ mod tests {
     fn look_json_parses_with_every_color_slot_populated() {
         let theme = Theme::from_look_json(LOOK_JSON).expect("look.json parses");
         assert!(theme.is_dark());
-        assert_eq!(theme.dark_theme.name, "Lobby");
         assert!(!theme.highlight_theme.syntax.is_empty());
         assert!(theme.highlight_theme.style_for("keyword").is_some());
         assert!(theme.highlight_theme.style_for("comment.doc").is_some());
@@ -1421,12 +1037,12 @@ mod tests {
     }
 
     #[test]
-    fn look_json_meets_wcag_aa_on_normal_and_raised_surfaces() {
+    fn look_json_meets_wcag_aa_on_normal_and_overlay_surfaces() {
         let theme = Theme::from_look_json(LOOK_JSON).expect("look.json parses");
         let surfaces = [
-            ("depth 0 (background)", theme.surface_at(0)),
-            ("depth 1 (popover)", theme.surface_at(1)),
-            ("depth 2 (accent)", theme.surface_at(2)),
+            ("background", theme.background),
+            ("popover", theme.popover),
+            ("accent", theme.accent),
             ("disabled_surface", theme.disabled_surface),
             ("input_background", theme.input_background()),
         ];
@@ -1463,9 +1079,11 @@ mod tests {
             }
         }
 
-        // Semantic wash states keep primary foreground legible across every elevation depth.
-        for depth in 0..=2 {
-            let base = theme.surface_at(depth);
+        for (name, base) in [
+            ("background", theme.background),
+            ("popover", theme.popover),
+            ("accent", theme.accent),
+        ] {
             for (wash_name, wash) in [
                 ("hover_wash", theme.hover_wash),
                 ("press_wash", theme.press_wash),
@@ -1474,7 +1092,7 @@ mod tests {
                 let got = contrast_ratio(theme.foreground, washed);
                 assert!(
                     got >= 4.5,
-                    "foreground on depth {depth} + {wash_name} is {got:.2}:1"
+                    "foreground on {name} + {wash_name} is {got:.2}:1"
                 );
             }
         }
@@ -1522,71 +1140,5 @@ mod tests {
         let mid = to.mix_oklab(from, 0.5);
         let (mid_l, _, _) = hsla_to_oklab(mid);
         assert!((mid_l - 0.55).abs() < 0.02, "mid_l={mid_l}");
-    }
-
-    #[derive(IntoElement)]
-    struct DepthProbe {
-        label: &'static str,
-        log: Rc<RefCell<Vec<(&'static str, u8)>>>,
-        child: Option<AnyElement>,
-    }
-
-    impl RenderOnce for DepthProbe {
-        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-            self.log
-                .borrow_mut()
-                .push((self.label, Raised::depth(window, cx)));
-            div().children(self.child)
-        }
-    }
-
-    struct RaisedTestView {
-        log: Rc<RefCell<Vec<(&'static str, u8)>>>,
-    }
-
-    impl Render for RaisedTestView {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let probe = |label, child: Option<AnyElement>| DepthProbe {
-                label,
-                log: Rc::clone(&self.log),
-                child,
-            };
-            div()
-                .child(probe("before", None))
-                .child(Raised::new(probe(
-                    "level-1",
-                    Some(Raised::new(probe("level-2", None)).into_any_element()),
-                )))
-                .child(probe("after", None))
-        }
-    }
-
-    #[gpui::test]
-    fn raised_increments_and_restores_depth_across_nested_elements(cx: &mut TestAppContext) {
-        cx.update(Theme::init);
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let seen = Rc::clone(&log);
-        let (_, visual) = cx.add_window_view(move |_, _| RaisedTestView { log: seen });
-        visual.update(|window, cx| {
-            log.borrow_mut().clear();
-            window.refresh();
-            window.draw(cx).clear(cx);
-            assert_eq!(Raised::depth(window, cx), 0);
-            let scoped = Raised::scope(window, cx, |depth, window, cx| {
-                assert_eq!(depth, 1);
-                assert_eq!(Raised::depth(window, cx), 1);
-                Raised::scope(window, cx, |inner, window, cx| {
-                    assert_eq!(inner, 2);
-                    assert_eq!(Raised::depth(window, cx), 2);
-                    cx.theme().surface_at(inner)
-                })
-            });
-            assert_eq!(Raised::depth(window, cx), 0);
-            assert_eq!(scoped, cx.theme().accent);
-        });
-        assert_eq!(
-            *log.borrow(),
-            vec![("before", 0), ("level-1", 1), ("level-2", 2), ("after", 0)]
-        );
     }
 }

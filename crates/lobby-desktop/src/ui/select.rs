@@ -19,13 +19,13 @@ use crate::{
     ui::{
         focus_visible::is_handle_focus_visible,
         icons::IconName,
-        popover::{Align, Placement, Positioner, popover_surface},
+        popover::{Align, Placement, Positioner},
         scrollbar::Scrollbar,
         size::{BODY_LINE_HEIGHT, BODY_TEXT_SIZE, ICON_SM, PAGE_CONTROL_H},
         style::{ElementExt as _, h_flex, under, v_flex},
-        surface::{nested_radius, overlay_radius},
+        surface::{nested_radius, overlay_radius, popover_surface},
         test_probe::{TestSupportExt as _, TestSupportMetaExt as _},
-        theme::{ActiveTheme as _, Raised},
+        theme::ActiveTheme as _,
     },
 };
 
@@ -660,7 +660,7 @@ impl<T: SelectItem> RenderOnce for Select<T> {
                     .align(Align::Start)
                     .offset(gap)
                     .occlude()
-                    .child(Raised::new(panel))
+                    .child(panel)
                     .into_deferred(self.beyond_window),
             )
         } else {

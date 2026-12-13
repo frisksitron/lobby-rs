@@ -193,11 +193,7 @@ fn design_height(style: &StyleRefinement, window: &Window) -> Option<f32> {
 /// `fill` [`CATCH`] lighter, toward the theme's light end; `None` when it is already that close.
 fn catch_light(fill: Hsla, cx: &App) -> Option<Hsla> {
     let theme = cx.theme();
-    let light = if theme.mode.is_dark() {
-        theme.foreground
-    } else {
-        theme.background
-    };
+    let light = theme.foreground;
     let room = lightness(light) - lightness(fill);
     (room > CATCH).then(|| motion::mix(fill, light.alpha(fill.a), CATCH / room))
 }

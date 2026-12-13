@@ -1,7 +1,7 @@
-//! Self-owned popup menus, right-click context menus, and imperative native-style menus on `gpui`.
+//! Self-owned popup menus and right-click context menus on `gpui`.
 //!
-//! All floating menu surfaces wrap their content in [`Raised`] and position via [`Positioner`]
-//! with `Deferred::beyond_window()` so menus escape Lobby's `480x400` window cleanly.
+//! All floating menu surfaces position via [`Positioner`] with `Deferred::beyond_window()` so
+//! menus escape Lobby's `480x400` window cleanly.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -10,7 +10,7 @@ use gpui::{
     DismissEvent, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, Render, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, WeakEntity, Window,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
     accesskit::Toggled, div, prelude::FluentBuilder as _, px, svg,
 };
 use rustc_hash::FxHashMap;
@@ -19,13 +19,13 @@ use crate::{
     scale::u,
     ui::{
         icons::IconName,
-        popover::{Align, POPUP_PRIORITY, Placement, Positioner, popover_surface},
+        popover::{Align, POPUP_PRIORITY, Placement, Positioner},
         scrollbar::Scrollbar,
         size::{BODY_LINE_HEIGHT, BODY_TEXT_SIZE, ICON_SM},
         style::{ElementExt as _, h_flex, under, v_flex},
-        surface::{nested_radius, overlay_radius},
+        surface::{nested_radius, overlay_radius, popover_surface},
         test_probe::{TestSupportExt as _, TestSupportMetaExt as _},
-        theme::{ActiveTheme as _, Raised},
+        theme::ActiveTheme as _,
     },
 };
 
@@ -844,7 +844,7 @@ impl Render for PopupMenu {
             panel = panel.max_w(max_w);
         }
 
-        Raised::new(panel.test_support())
+        panel.test_support()
     }
 }
 
@@ -855,7 +855,6 @@ pub trait ContextMenuExt: IntoElement + Sized + 'static {
         build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) -> ContextMenu<Self> {
         ContextMenu {
-            id: None,
             child: self,
             build: Rc::new(build),
             occlude: false,
@@ -867,18 +866,9 @@ pub trait ContextMenuExt: IntoElement + Sized + 'static {
 
 impl<E: IntoElement + 'static> ContextMenuExt for E {}
 
-#[derive(Default)]
-struct ContextMenuState {
-    position: Point<Pixels>,
-    menu: Option<Entity<PopupMenu>>,
-    previous_focus: Option<FocusHandle>,
-    _subscription: Option<Subscription>,
-}
-
 /// Wrapper element returned by [`ContextMenuExt::context_menu`].
 #[derive(IntoElement)]
 pub struct ContextMenu<E: IntoElement + 'static> {
-    id: Option<ElementId>,
     child: E,
     build: MenuBuilder,
     occlude: bool,
@@ -887,11 +877,6 @@ pub struct ContextMenu<E: IntoElement + 'static> {
 }
 
 impl<E: IntoElement + 'static> ContextMenu<E> {
-    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
-        self.id = Some(id.into());
-        self
-    }
-
     /// Blocks clicks from passing through the wrapped trigger container.
     pub fn occlude(mut self, occlude: bool) -> Self {
         self.occlude = occlude;
@@ -912,117 +897,31 @@ impl<E: IntoElement + 'static> Styled for ContextMenu<E> {
 }
 
 impl<E: IntoElement + 'static> RenderOnce for ContextMenu<E> {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let has_root = crate::ui::root::Root::read(window, cx).is_some();
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let build = self.build;
         let beyond_window = self.beyond_window;
         let occlude = self.occlude;
-
-        if has_root {
-            let mut wrapper = div()
-                .on_mouse_down(
-                    MouseButton::Right,
-                    move |ev: &MouseDownEvent, window, cx| {
-                        let build = build.clone();
-                        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                            let menu = menu.beyond_window(beyond_window);
-                            build(menu, window, cx)
-                        });
-                        NativeMenu::show_popup(menu, ev.position, occlude, window, cx);
-                        cx.stop_propagation();
-                    },
-                )
-                .child(self.child);
-            *wrapper.style() = self.style;
-            return under(wrapper, StyleRefinement::default().w_full().min_w_0());
-        }
-
-        let key = self
-            .id
-            .unwrap_or_else(|| ElementId::Name("ui-context-menu".into()));
-        let state = window.use_keyed_state(key, cx, |_, _| ContextMenuState::default());
-        let state_open = state.clone();
-
-        let active = {
-            let s = state.read(cx);
-            s.menu.clone().map(|menu| (s.position, menu))
-        };
-
-        let popup = active.map(|(position, menu)| {
-            let state_out = state.clone();
-            let overlay_id = menu.entity_id().as_u64();
-            let panel = div()
-                .id(("context-menu-overlay", overlay_id))
-                .on_mouse_down_out(move |_, window, cx| {
-                    state_out.update(cx, |s, cx| {
-                        s.menu = None;
-                        s._subscription = None;
-                        if let Some(prev) = s.previous_focus.take() {
-                            window.focus(&prev, cx);
-                        }
-                        cx.notify();
-                    });
-                })
-                .child(menu);
-            let mut pos = Positioner::corner(Anchor::TopLeft, position);
-            if occlude {
-                pos = pos.occlude();
-            }
-            pos.child(panel).into_deferred(beyond_window)
-        });
 
         let mut wrapper = div()
             .on_mouse_down(
                 MouseButton::Right,
                 move |ev: &MouseDownEvent, window, cx| {
-                    dismiss_other_context_menus(window, Some(&state_open), cx);
-                    NativeMenu::dismiss(window, cx);
-                    let previous_focus = window.focused(cx);
                     let build = build.clone();
                     let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
                         let menu = menu.beyond_window(beyond_window);
                         build(menu, window, cx)
                     });
-                    let menu_focus = menu.focus_handle(cx);
-                    window.focus(&menu_focus, cx);
-
-                    let state_weak = state_open.downgrade();
-                    let sub_focus = menu_focus.clone();
-                    let sub =
-                        window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-                            let _ = state_weak.update(cx, |s, cx| {
-                                s.menu = None;
-                                s._subscription = None;
-                                let moved_elsewhere = window.focused(cx).is_some()
-                                    && !sub_focus.contains_focused(window, cx);
-                                if !moved_elsewhere && let Some(prev) = s.previous_focus.take() {
-                                    window.focus(&prev, cx);
-                                } else {
-                                    s.previous_focus = None;
-                                }
-                                cx.notify();
-                            });
-                        });
-
-                    state_open.update(cx, |s, cx| {
-                        s.position = ev.position;
-                        s.menu = Some(menu);
-                        s.previous_focus = previous_focus;
-                        s._subscription = Some(sub);
-                        cx.notify();
-                    });
-                    register_context_menu(window, &state_open, cx);
+                    PopupMenu::show_at(menu, ev.position, occlude, window, cx);
                     cx.stop_propagation();
                 },
             )
-            .child(self.child)
-            .children(popup);
+            .child(self.child);
         *wrapper.style() = self.style;
         under(wrapper, StyleRefinement::default().w_full().min_w_0())
     }
 }
 
-struct ActiveNativeMenu {
+struct ActiveMenu {
     position: Point<Pixels>,
     menu: Entity<PopupMenu>,
     occlude: bool,
@@ -1031,147 +930,30 @@ struct ActiveNativeMenu {
 }
 
 #[derive(Default)]
-struct NativeMenuRegistry {
-    native: FxHashMap<AnyWindowHandle, ActiveNativeMenu>,
-    context: FxHashMap<AnyWindowHandle, WeakEntity<ContextMenuState>>,
+struct ActiveMenuRegistry {
+    by_window: FxHashMap<AnyWindowHandle, ActiveMenu>,
 }
 
-impl Global for NativeMenuRegistry {}
+impl Global for ActiveMenuRegistry {}
 
 /// Returns the focus handle that was active before any currently open menu took focus.
 fn prior_focus_for_menu(window: &Window, cx: &App) -> Option<FocusHandle> {
     if let Some(active) = cx
-        .try_global::<NativeMenuRegistry>()
-        .and_then(|reg| reg.native.get(&window.window_handle()))
+        .try_global::<ActiveMenuRegistry>()
+        .and_then(|reg| reg.by_window.get(&window.window_handle()))
     {
         return active.previous_focus.clone();
     }
     window.focused(cx)
 }
 
-fn dismiss_other_context_menus(
-    window: &Window,
-    except: Option<&Entity<ContextMenuState>>,
-    cx: &mut App,
-) {
-    if !cx.has_global::<NativeMenuRegistry>() {
-        return;
-    }
-    let handle = window.window_handle();
-    let prev = cx
-        .global_mut::<NativeMenuRegistry>()
-        .context
-        .remove(&handle);
-    if let Some(weak) = prev
-        && except.is_none_or(|cur| weak.entity_id() != cur.entity_id())
-    {
-        let _ = weak.update(cx, |s, cx| {
-            s.menu = None;
-            s._subscription = None;
-            s.previous_focus = None;
-            cx.notify();
-        });
-    }
-}
-
-fn register_context_menu(window: &Window, state: &Entity<ContextMenuState>, cx: &mut App) {
-    if cx.try_global::<NativeMenuRegistry>().is_none() {
-        cx.set_global(NativeMenuRegistry::default());
-    }
-    cx.global_mut::<NativeMenuRegistry>()
-        .context
-        .insert(window.window_handle(), state.downgrade());
-}
-
-/// Imperative menu builder matching Lobby's text-field edit menu API (`NativeMenu::new()...show`).
-///
-/// Renders as a themed [`PopupMenu`] anchored at the requested window coordinates via
-/// [`NativeMenu::render_active`] so it follows Lobby's palette and escapes small windows.
-#[derive(Default)]
-pub struct NativeMenu {
-    items: Vec<PopupMenuItem>,
-    action_context: Option<FocusHandle>,
-    beyond_window: bool,
-}
-
-impl NativeMenu {
-    pub fn new() -> Self {
-        Self {
-            items: Vec::new(),
-            action_context: None,
-            beyond_window: true,
-        }
-    }
-
-    pub fn menu(self, label: impl Into<SharedString>, action: Box<dyn Action>) -> Self {
-        self.item(PopupMenuItem::new(label).action(action))
-    }
-
-    pub fn menu_with_disabled(
-        self,
-        label: impl Into<SharedString>,
-        disabled: bool,
-        action: Box<dyn Action>,
-    ) -> Self {
-        self.item(PopupMenuItem::new(label).action(action).disabled(disabled))
-    }
-
-    pub fn menu_with_check(
-        self,
-        label: impl Into<SharedString>,
-        checked: bool,
-        action: Box<dyn Action>,
-    ) -> Self {
-        self.item(PopupMenuItem::new(label).checked(checked).action(action))
-    }
-
-    pub fn item(mut self, item: PopupMenuItem) -> Self {
-        self.items.push(item);
-        self
-    }
-
-    pub fn separator(self) -> Self {
-        self.item(PopupMenuItem::separator())
-    }
-
-    pub fn action_context(mut self, focus: FocusHandle) -> Self {
-        self.action_context = Some(focus);
-        self
-    }
-
-    pub fn beyond_window(mut self, beyond_window: bool) -> Self {
-        self.beyond_window = beyond_window;
-        self
-    }
-
-    /// Converts this builder into a [`PopupMenu`] entity bound to the pre-menu focused element.
-    pub fn into_popup_menu(self, window: &mut Window, cx: &mut App) -> Entity<PopupMenu> {
-        let context = self
-            .action_context
-            .or_else(|| prior_focus_for_menu(window, cx));
-        let items = self.items;
-        let beyond_window = self.beyond_window;
-        PopupMenu::build(window, cx, move |mut menu, _, _| {
-            menu = menu.beyond_window(beyond_window);
-            if let Some(ctx) = context {
-                menu = menu.action_context(ctx);
-            }
-            for item in items {
-                menu = menu.item(item);
-            }
-            menu
-        })
-    }
-
-    /// Opens the menu at `position` in `window`. Call [`Self::render_active`] from the window root
-    /// to paint the active menu overlay.
-    pub fn show(self, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
-        let menu = self.into_popup_menu(window, cx);
-        Self::show_popup(menu, position, true, window, cx);
-    }
-
-    /// Shows an already-built [`PopupMenu`] in the window's single active menu slot.
-    pub(crate) fn show_popup(
+impl PopupMenu {
+    /// Shows `menu` at `position` in the window's single active menu slot hosted by [`Root`].
+    ///
+    /// If `menu` has no explicit `action_context`, it inherits the focus handle active before any
+    /// open menu took focus so right-clicking from one menu to another keeps action dispatch and
+    /// Escape focus restoration intact.
+    pub fn show_at(
         menu: Entity<PopupMenu>,
         position: Point<Pixels>,
         occlude: bool,
@@ -1179,21 +961,27 @@ impl NativeMenu {
         cx: &mut App,
     ) {
         let previous_focus = prior_focus_for_menu(window, cx);
+        if let Some(ctx) = previous_focus.clone() {
+            menu.update(cx, |m, _| {
+                if m.action_context.is_none() {
+                    m.action_context = Some(ctx);
+                }
+            });
+        }
         let menu_focus = menu.focus_handle(cx);
         window.focus(&menu_focus, cx);
 
         let handle = window.window_handle();
         let subscription = window.subscribe(&menu, cx, move |_, _: &DismissEvent, window, cx| {
-            Self::dismiss(window, cx);
+            Self::dismiss_active(window, cx);
         });
 
-        dismiss_other_context_menus(window, None, cx);
-        if cx.try_global::<NativeMenuRegistry>().is_none() {
-            cx.set_global(NativeMenuRegistry::default());
+        if cx.try_global::<ActiveMenuRegistry>().is_none() {
+            cx.set_global(ActiveMenuRegistry::default());
         }
-        cx.global_mut::<NativeMenuRegistry>().native.insert(
+        cx.global_mut::<ActiveMenuRegistry>().by_window.insert(
             handle,
-            ActiveNativeMenu {
+            ActiveMenu {
                 position,
                 menu,
                 occlude,
@@ -1204,13 +992,16 @@ impl NativeMenu {
         window.refresh();
     }
 
-    /// Closes any active [`NativeMenu`] in `window` and restores prior keyboard focus.
-    pub fn dismiss(window: &mut Window, cx: &mut App) {
-        if !cx.has_global::<NativeMenuRegistry>() {
+    /// Closes the active overlay menu in `window`, if any, and restores prior keyboard focus.
+    pub fn dismiss_active(window: &mut Window, cx: &mut App) {
+        if !cx.has_global::<ActiveMenuRegistry>() {
             return;
         }
         let handle = window.window_handle();
-        let removed = cx.global_mut::<NativeMenuRegistry>().native.remove(&handle);
+        let removed = cx
+            .global_mut::<ActiveMenuRegistry>()
+            .by_window
+            .remove(&handle);
         if let Some(active) = removed {
             let menu_focus = active.menu.focus_handle(cx);
             let moved_elsewhere =
@@ -1222,16 +1013,16 @@ impl NativeMenu {
         }
     }
 
-    /// Whether a [`NativeMenu`] is currently open in `window`.
-    pub fn is_open(window: &Window, cx: &App) -> bool {
-        cx.try_global::<NativeMenuRegistry>()
-            .is_some_and(|reg| reg.native.contains_key(&window.window_handle()))
+    /// Whether an overlay menu is currently open in `window`.
+    pub fn is_active_open(window: &Window, cx: &App) -> bool {
+        cx.try_global::<ActiveMenuRegistry>()
+            .is_some_and(|reg| reg.by_window.contains_key(&window.window_handle()))
     }
 
-    /// Renders the currently open [`NativeMenu`] for `window`, if any.
+    /// Renders the currently open overlay menu for `window`, if any. Called by [`Root`].
     pub fn render_active(window: &Window, cx: &App) -> Option<AnyElement> {
-        let reg = cx.try_global::<NativeMenuRegistry>()?;
-        let active = reg.native.get(&window.window_handle())?;
+        let reg = cx.try_global::<ActiveMenuRegistry>()?;
+        let active = reg.by_window.get(&window.window_handle())?;
         let position = active.position;
         let menu = active.menu.clone();
         let occlude = active.occlude;
@@ -1239,9 +1030,9 @@ impl NativeMenu {
         let beyond_window = menu.read(cx).beyond_window;
 
         let panel = div()
-            .id(("native-menu-overlay", overlay_id))
+            .id(("active-menu-overlay", overlay_id))
             .on_mouse_down_out(move |_, window, cx| {
-                Self::dismiss(window, cx);
+                Self::dismiss_active(window, cx);
             })
             .child(menu);
 
@@ -1369,23 +1160,27 @@ mod tests {
     }
 
     impl Render for ContextMenuFixture {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let picked = self.picked.clone();
-            div().size_full().p(px(12.)).child(
-                div()
-                    .id("ctx-target")
-                    .w(px(180.))
-                    .h(px(60.))
-                    .test_support()
-                    .context_menu(move |menu, _, _| {
-                        let picked = picked.clone();
-                        menu.item(
-                            PopupMenuItem::new("Copy")
-                                .id("ctx-copy")
-                                .on_click(move |_, _, _| picked.set(picked.get() + 1)),
-                        )
-                    }),
-            )
+            div()
+                .size_full()
+                .p(px(12.))
+                .child(
+                    div()
+                        .id("ctx-target")
+                        .w(px(180.))
+                        .h(px(60.))
+                        .test_support()
+                        .context_menu(move |menu, _, _| {
+                            let picked = picked.clone();
+                            menu.item(
+                                PopupMenuItem::new("Copy")
+                                    .id("ctx-copy")
+                                    .on_click(move |_, _, _| picked.set(picked.get() + 1)),
+                            )
+                        }),
+                )
+                .children(PopupMenu::render_active(window, cx))
         }
     }
 
@@ -1441,12 +1236,12 @@ mod tests {
                 .on_action(move |_: &TestCopyAction, _, _| {
                     copied.set(copied.get() + 1);
                 })
-                .children(NativeMenu::render_active(window, cx))
+                .children(PopupMenu::render_active(window, cx))
         }
     }
 
     #[gpui::test]
-    fn native_menu_dispatches_action_to_focused_context(cx: &mut TestAppContext) {
+    fn active_menu_dispatches_action_to_focused_context(cx: &mut TestAppContext) {
         cx.update(Theme::init);
         let copied = Rc::new(Cell::new(0));
         let (view, mut visual, _) = Probe::render(cx, {
@@ -1461,13 +1256,14 @@ mod tests {
         visual.update(|window, cx| {
             window.focus(&focus, cx);
             window.render_frame(cx);
-            NativeMenu::new()
-                .menu_with_disabled("Cut", true, Box::new(TestCopyAction))
-                .menu("Copy", Box::new(TestCopyAction))
-                .separator()
-                .show(point(px(20.), px(20.)), window, cx);
+            let menu = PopupMenu::build(window, cx, |m, _, _| {
+                m.menu_with_disabled("Cut", Box::new(TestCopyAction), true)
+                    .menu("Copy", Box::new(TestCopyAction))
+                    .separator()
+            });
+            PopupMenu::show_at(menu, point(px(20.), px(20.)), true, window, cx);
             window.render_frame(cx);
-            assert!(NativeMenu::is_open(window, cx));
+            assert!(PopupMenu::is_active_open(window, cx));
         });
 
         // Down skips disabled "Cut" and lands on "Copy", Enter dispatches TestCopyAction.
@@ -1475,7 +1271,7 @@ mod tests {
             window.press("down", cx);
             window.press("enter", cx);
         });
-        assert!(!visual.update(|window, cx| NativeMenu::is_open(window, cx)));
+        assert!(!visual.update(|window, cx| PopupMenu::is_active_open(window, cx)));
         assert_eq!(copied.get(), 1);
     }
 
@@ -1534,7 +1330,7 @@ mod tests {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div()
                     .size_full()
-                    .children(NativeMenu::render_active(window, cx))
+                    .children(PopupMenu::render_active(window, cx))
             }
         }
         let (_, visual) = cx.add_window_view(|_, _| Host);
@@ -1542,7 +1338,7 @@ mod tests {
             let menu = PopupMenu::build(window, cx, |m, _, _| {
                 m.submenu("More", |sub, _, _| sub.item(PopupMenuItem::new("Nested")))
             });
-            NativeMenu::show_popup(menu.clone(), point(px(20.), px(20.)), true, window, cx);
+            PopupMenu::show_at(menu.clone(), point(px(20.), px(20.)), true, window, cx);
             window.render_frame(cx);
             menu
         });
@@ -1558,7 +1354,7 @@ mod tests {
 
         // Left closes only the submenu, keeping parent open and refocused.
         visual.update(|window, cx| window.press("left", cx));
-        assert!(visual.update(|window, cx| NativeMenu::is_open(window, cx)));
+        assert!(visual.update(|window, cx| PopupMenu::is_active_open(window, cx)));
         assert!(
             menu.read_with(visual, |m, _| m.open_submenu.is_none()),
             "left arrow should close submenu"
@@ -1568,7 +1364,7 @@ mod tests {
         visual.update(|window, cx| window.press("right", cx));
         assert!(menu.read_with(visual, |m, _| m.open_submenu.is_some()));
         visual.update(|window, cx| window.press("escape", cx));
-        assert!(visual.update(|window, cx| NativeMenu::is_open(window, cx)));
+        assert!(visual.update(|window, cx| PopupMenu::is_active_open(window, cx)));
         assert!(
             menu.read_with(visual, |m, _| m.open_submenu.is_none()),
             "first escape should close only the submenu"
@@ -1577,7 +1373,7 @@ mod tests {
         // Second Escape closes the parent menu.
         visual.update(|window, cx| window.press("escape", cx));
         assert!(
-            !visual.update(|window, cx| NativeMenu::is_open(window, cx)),
+            !visual.update(|window, cx| PopupMenu::is_active_open(window, cx)),
             "second escape should close the parent menu"
         );
     }

@@ -252,7 +252,6 @@ pub fn post(
             .id1::<OsToastTag>(toast.tag)
             .title(toast.title)
             .message(toast.body)
-            .system()
             .on_click(move |_, window, cx| on_click(window, cx)),
         cx,
     );

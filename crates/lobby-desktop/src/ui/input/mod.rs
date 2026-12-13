@@ -10,7 +10,7 @@ mod state;
 mod text;
 mod tokens;
 
-use gpui::{App, Global, KeyBinding, actions};
+use gpui::{App, KeyBinding, actions};
 
 pub use element::{Input, InputBase, Textarea, TokenRenderer};
 pub use history::DEFAULT_UNDO_GROUP_INTERVAL;
@@ -68,16 +68,11 @@ actions!(
 /// Compatibility alias matching callers that intercept `Up` by its previous name.
 pub type MoveUp = Up;
 
-struct InputKeybindingsInstalled;
-
-impl Global for InputKeybindingsInstalled {}
-
 /// Registers all text-input keybindings scoped to [`TEXT_INPUT_CONTEXT`]. Idempotent.
 pub fn init(cx: &mut App) {
-    if cx.try_global::<InputKeybindingsInstalled>().is_some() {
+    if !crate::ui::mark_keybindings_installed(cx, |k| &mut k.input) {
         return;
     }
-    cx.set_global(InputKeybindingsInstalled);
 
     let ctx = Some(TEXT_INPUT_CONTEXT);
     let mut bindings = vec![

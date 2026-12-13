@@ -76,13 +76,13 @@ impl RenderOnce for Slider {
         let entity_id = self.state.entity_id();
         let end = self.state.read(cx).percentage().end;
         let theme = cx.theme();
-        let bar = theme.tokens.slider_bar;
-        let thumb_face = theme.tokens.slider_thumb;
+        let bar = theme.slider_bar;
+        let thumb_face = theme.slider_thumb;
         let colours = super::contrast::colours(cx);
         let (clear, foreground, ring) = (theme.transparent, theme.foreground, colours.focus);
         let (track, pressed) = (colours.slider_track, colours.slider_pressed);
         let pill = theme.radius_full();
-        let spring_control = Spring::from_response(theme.motion_tokens().spring_control.duration);
+        let spring_control = Spring::from_response(theme.motion.spring_control.duration);
 
         let focus =
             focus_visible::keyed_focus_handle(("slider-focus", entity_id), !disabled, window, cx);

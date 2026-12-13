@@ -90,9 +90,9 @@ impl Sidebar {
         } else {
             (0., 0.)
         };
-        let motion = cx.theme().motion_tokens();
+        let motion = cx.theme().motion.clone();
         let easing = motion.easing_move;
-        let policy = Transition::new(motion.duration_fast).ease(move |t| easing.apply(t));
+        let policy = Transition::new(motion.duration_fast).ease(move |t| easing.eval(t));
         let length = transition("sidebar-edge-length", length, policy.clone(), window, cx);
         let opacity = transition("sidebar-edge-opacity", opacity, policy, window, cx).clamp(0., 1.);
         let pill = div()

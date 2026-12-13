@@ -110,7 +110,7 @@ impl RenderOnce for VoiceStatsList {
             Some(stats) => {
                 let theme = cx.theme();
                 let (edge, label_ink) = (theme.border, theme.description_list_label_foreground);
-                let label_fill = theme.tokens.description_list_label;
+                let label_fill = theme.description_list_label;
                 let lines = stats_lines(stats);
                 let last = lines.len().saturating_sub(1);
                 div()

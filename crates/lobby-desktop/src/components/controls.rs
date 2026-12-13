@@ -93,7 +93,6 @@ pub fn confirm_alert(
                 }),
         );
     alert
-        .confirm()
         .footer(footer)
         .on_cancel(move |_, window, cx| {
             cancel_key(window, cx);

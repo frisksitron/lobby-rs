@@ -49,7 +49,7 @@ impl RenderOnce for HeirRadio {
         );
         let (tick_ink, rest_fill) = (theme.primary_foreground, theme.input_background());
         let round = theme.radius_full();
-        let spring_control = Spring::from_response(theme.motion_tokens().spring_control.duration);
+        let spring_control = Spring::from_response(theme.motion.spring_control.duration);
         let tick = spring(
             (self.id.clone(), "tick"),
             if self.checked { 1. } else { 0. },

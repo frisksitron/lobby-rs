@@ -7,18 +7,15 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, BoxShadow, Context, Deferred, DismissEvent, Edges, ElementId,
-    Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, Size,
-    Styled, Window, anchored, deferred, div, hsla, point, px,
+    Anchor, AnyElement, App, Bounds, Context, Deferred, DismissEvent, Edges, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, Window, anchored,
+    deferred, div, point,
 };
 
 use crate::{
     scale::u,
-    ui::{
-        style::{ElementExt as _, Selectable},
-        theme::{ActiveTheme as _, Raised},
-    },
+    ui::style::{ElementExt as _, Selectable},
 };
 
 /// Deferred draw priority for floating popovers, menus, and selects above app content and dialogs.
@@ -58,13 +55,6 @@ pub enum Align {
     End,
 }
 
-/// Result of [`Positioner::compute`]: the clamped top-left origin and resolved [`Placement`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ComputedPosition {
-    pub origin: Point<Pixels>,
-    pub placement: Placement,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum AnchorKind {
     Side {
@@ -84,33 +74,6 @@ enum DeferMode {
     Inline,
     InWindow,
     BeyondWindow,
-}
-
-/// Hairline outer ring and drop shadow for floating popovers, menus, and select lists.
-pub fn popover_shadow(cx: &App) -> Vec<BoxShadow> {
-    let ring = cx.theme().foreground.opacity(0.10);
-    let ink = hsla(0., 0., 0., 0.10);
-    vec![
-        BoxShadow::new(Pixels::ZERO, Pixels::ZERO, ring)
-            .blur_radius(Pixels::ZERO)
-            .spread_radius(px(1.)), // px: crisp 1px hairline ring
-        BoxShadow::new(Pixels::ZERO, px(4.), ink) // px: elevation shadow offset
-            .blur_radius(px(3.)) // px: elevation shadow blur
-            .spread_radius(px(-1.)), // px: elevation shadow spread
-        BoxShadow::new(Pixels::ZERO, px(2.), ink) // px: ambient shadow offset
-            .blur_radius(px(2.)) // px: ambient shadow blur
-            .spread_radius(px(-2.)), // px: ambient shadow spread
-    ]
-}
-
-/// Applies Lobby's elevated popover fill, text ink, shadow, and corner radius using `ui::theme`.
-pub fn popover_surface<E: Styled>(element: E, radius: f32, cx: &App) -> E {
-    let theme = cx.theme();
-    element
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .shadow(popover_shadow(cx))
-        .rounded(u(radius))
 }
 
 /// Maps a trigger-relative `(Placement, Align)` to `(target_corner, popup_anchor, signed_offset)`.
@@ -310,131 +273,6 @@ impl Positioner {
             layer
         }
     }
-
-    /// Computes the flipped and clamped origin for a popup of `content_size` inside `viewport`.
-    pub fn compute(
-        &self,
-        content_size: Size<Pixels>,
-        viewport: Bounds<Pixels>,
-    ) -> ComputedPosition {
-        let inset = Bounds::new(
-            point(
-                viewport.origin.x + self.margin,
-                viewport.origin.y + self.margin,
-            ),
-            Size {
-                width: (viewport.size.width - self.margin * 2.).max(Pixels::ZERO),
-                height: (viewport.size.height - self.margin * 2.).max(Pixels::ZERO),
-            },
-        );
-
-        match self.kind {
-            AnchorKind::Side {
-                target,
-                placement,
-                align,
-            } => {
-                let initial = raw_side_origin(target, content_size, placement, align, self.offset);
-                let primary_overflow = axis_overflow(initial, content_size, inset, placement);
-
-                let (mut origin, resolved) = if primary_overflow > Pixels::ZERO {
-                    let opposite = placement.opposite();
-                    let flipped =
-                        raw_side_origin(target, content_size, opposite, align, self.offset);
-                    let flipped_overflow = axis_overflow(flipped, content_size, inset, opposite);
-                    if flipped_overflow < primary_overflow {
-                        (flipped, opposite)
-                    } else {
-                        (initial, placement)
-                    }
-                } else {
-                    (initial, placement)
-                };
-
-                origin = clamp_origin(origin, content_size, inset);
-                ComputedPosition {
-                    origin,
-                    placement: resolved,
-                }
-            }
-            AnchorKind::Corner { anchor, position } => {
-                let raw = Bounds::from_anchor_and_size(anchor, position, content_size).origin;
-                let origin = clamp_origin(raw, content_size, inset);
-                ComputedPosition {
-                    origin,
-                    placement: anchor_to_placement(anchor).0,
-                }
-            }
-        }
-    }
-}
-
-fn raw_side_origin(
-    target: Bounds<Pixels>,
-    content: Size<Pixels>,
-    placement: Placement,
-    align: Align,
-    gap: Pixels,
-) -> Point<Pixels> {
-    let x = match placement {
-        Placement::Left => target.left() - gap - content.width,
-        Placement::Right => target.right() + gap,
-        Placement::Top | Placement::Bottom => match align {
-            Align::Start => target.left(),
-            Align::Center => target.center().x - content.width / 2.,
-            Align::End => target.right() - content.width,
-        },
-    };
-    let y = match placement {
-        Placement::Top => target.top() - gap - content.height,
-        Placement::Bottom => target.bottom() + gap,
-        Placement::Left | Placement::Right => match align {
-            Align::Start => target.top(),
-            Align::Center => target.center().y - content.height / 2.,
-            Align::End => target.bottom() - content.height,
-        },
-    };
-    point(x, y)
-}
-
-fn axis_overflow(
-    origin: Point<Pixels>,
-    content: Size<Pixels>,
-    limits: Bounds<Pixels>,
-    placement: Placement,
-) -> Pixels {
-    match placement {
-        Placement::Top | Placement::Bottom => {
-            let top = (limits.top() - origin.y).max(Pixels::ZERO);
-            let bottom = (origin.y + content.height - limits.bottom()).max(Pixels::ZERO);
-            top + bottom
-        }
-        Placement::Left | Placement::Right => {
-            let left = (limits.left() - origin.x).max(Pixels::ZERO);
-            let right = (origin.x + content.width - limits.right()).max(Pixels::ZERO);
-            left + right
-        }
-    }
-}
-
-fn clamp_origin(
-    mut origin: Point<Pixels>,
-    content: Size<Pixels>,
-    limits: Bounds<Pixels>,
-) -> Point<Pixels> {
-    if origin.x + content.width > limits.right() {
-        origin.x = limits.right() - content.width;
-    }
-    if origin.x < limits.left() {
-        origin.x = limits.left();
-    }
-    if origin.y + content.height > limits.bottom() {
-        origin.y = limits.bottom() - content.height;
-    }
-    if origin.y < limits.top() {
-        origin.y = limits.top();
-    }
-    origin
 }
 
 impl ParentElement for Positioner {
@@ -780,7 +618,7 @@ impl RenderOnce for Popover {
                     });
                 }
 
-                let panel = Raised::new(panel.child(inner));
+                let panel = panel.child(inner);
                 Positioner::side(trigger_bounds.get())
                     .placement(self.placement)
                     .align(self.align)
@@ -799,11 +637,9 @@ impl RenderOnce for Popover {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use gpui::{
-        Context, Render, StatefulInteractiveElement as _, TestAppContext, Window, div, point, px,
-        size,
+        Context, Render, StatefulInteractiveElement as _, Styled as _, TestAppContext, Window, div,
+        point, px,
     };
 
     use super::*;
@@ -812,100 +648,10 @@ mod tests {
         theme::Theme,
     };
 
-    #[test]
-    fn positioner_flips_bottom_to_top_near_bottom_edge() {
-        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(400.)));
-        let trigger = Bounds::new(point(px(100.), px(350.)), size(px(80.), px(32.)));
-        let popup = size(px(160.), px(120.));
-
-        let computed = Positioner::side(trigger)
-            .placement(Placement::Bottom)
-            .align(Align::Start)
-            .offset(px(4.))
-            .margin(px(8.))
-            .compute(popup, viewport);
-
-        assert_eq!(computed.placement, Placement::Top);
-        assert_eq!(computed.origin.x, px(100.));
-        // 350 (trigger top) - 4 (offset) - 120 (popup height) = 226.
-        assert_eq!(computed.origin.y, px(226.));
-    }
-
-    #[test]
-    fn positioner_flips_top_to_bottom_near_top_edge() {
-        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(400.)));
-        let trigger = Bounds::new(point(px(120.), px(20.)), size(px(80.), px(28.)));
-        let popup = size(px(140.), px(100.));
-
-        let computed = Positioner::side(trigger)
-            .placement(Placement::Top)
-            .align(Align::Center)
-            .offset(px(6.))
-            .margin(px(8.))
-            .compute(popup, viewport);
-
-        assert_eq!(computed.placement, Placement::Bottom);
-        // Trigger center x = 160 -> 160 - 70 = 90.
-        assert_eq!(computed.origin.x, px(90.));
-        // 48 (trigger bottom) + 6 (offset) = 54.
-        assert_eq!(computed.origin.y, px(54.));
-    }
-
-    #[test]
-    fn positioner_clamps_left_and_right_edges_with_margin() {
-        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(400.)));
-        let popup = size(px(200.), px(80.));
-
-        // Near the right edge with Align::Start overflows right and clamps to 480 - 8 - 200 = 272.
-        let right_trigger = Bounds::new(point(px(400.), px(100.)), size(px(60.), px(28.)));
-        let clamped_right = Positioner::side(right_trigger)
-            .placement(Placement::Bottom)
-            .align(Align::Start)
-            .margin(px(8.))
-            .compute(popup, viewport);
-        assert_eq!(clamped_right.placement, Placement::Bottom);
-        assert_eq!(clamped_right.origin.x, px(272.));
-
-        // Near the left edge with Align::End overflows left and clamps to margin (8).
-        let left_trigger = Bounds::new(point(px(10.), px(100.)), size(px(40.), px(28.)));
-        let clamped_left = Positioner::side(left_trigger)
-            .placement(Placement::Bottom)
-            .align(Align::End)
-            .margin(px(8.))
-            .compute(popup, viewport);
-        assert_eq!(clamped_left.origin.x, px(8.));
-    }
-
-    #[test]
-    fn positioner_flips_horizontal_and_clamps_corner() {
-        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(400.)));
-        let trigger = Bounds::new(point(px(420.), px(150.)), size(px(40.), px(32.)));
-        let popup = size(px(120.), px(80.));
-
-        let flipped = Positioner::side(trigger)
-            .placement(Placement::Right)
-            .align(Align::Start)
-            .offset(px(4.))
-            .margin(px(8.))
-            .compute(popup, viewport);
-        assert_eq!(flipped.placement, Placement::Left);
-        assert_eq!(flipped.origin.x, px(296.));
-        assert_eq!(flipped.origin.y, px(150.));
-
-        let corner = Positioner::corner(Anchor::TopLeft, point(px(460.), px(390.)))
-            .margin(px(8.))
-            .compute(popup, viewport);
-        assert_eq!(corner.origin.x, px(352.));
-        assert_eq!(corner.origin.y, px(312.));
-    }
-
-    struct PopoverFixture {
-        raised_depth: Rc<Cell<u8>>,
-    }
+    struct PopoverFixture;
 
     impl Render for PopoverFixture {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            let depth_out = self.raised_depth.clone();
             div().size_full().p(px(16.)).child(
                 Popover::new("demo-popover")
                     .trigger_with(|open| {
@@ -920,19 +666,12 @@ mod tests {
                             .into_any_element()
                     })
                     .content(move |_, _, _| {
-                        let depth_out = depth_out.clone();
                         div()
                             .id("pop-content")
                             .w(px(140.))
                             .h(px(60.))
                             .role(gpui::Role::Dialog)
                             .aria_label("Popover panel")
-                            .child(gpui::canvas(
-                                move |_, window, cx| {
-                                    depth_out.set(Raised::depth(window, cx));
-                                },
-                                |_, _, _, _| {},
-                            ))
                             .test_support()
                     }),
             )
@@ -942,22 +681,14 @@ mod tests {
     #[gpui::test]
     fn popover_opens_on_click_and_dismisses_on_escape_and_outside_click(cx: &mut TestAppContext) {
         cx.update(Theme::init);
-        let depth = Rc::new(Cell::new(0));
-        let (view, mut visual, probe) = Probe::render(cx, {
-            let depth = depth.clone();
-            move |_, _| PopoverFixture {
-                raised_depth: depth,
-            }
-        });
-        let _ = view;
+        let (_view, mut visual, probe) = Probe::render(cx, |_, _| PopoverFixture);
 
         assert!(probe.snapshot("pop-content").is_none());
 
-        // Clicking trigger opens the popover inside a Raised elevation context.
+        // Clicking trigger opens the popover.
         visual.update(|window, cx| window.click("pop-trigger", cx));
         let probe = Probe::capture(&mut visual);
         assert!(probe.snapshot("pop-content").is_some());
-        assert_eq!(depth.get(), 1);
 
         // Clicking outside dismisses it.
         visual.update(|window, cx| {

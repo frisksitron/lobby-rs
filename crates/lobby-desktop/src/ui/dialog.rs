@@ -4,8 +4,7 @@
 //! [`crate::ui::focus_trap::FocusTrap`] immediately, pushing a non-interactive 120 ms [`Leaving`]
 //! ghost (skipped under reduced motion) so clicks underneath succeed on the very next frame. The
 //! backdrop respects [`crate::ui::title_bar::window_paddings`] so Linux client-side decoration
-//! shadow margins are never dimmed, and dialog content is wrapped in [`Raised`] so nested controls
-//! step up their surface fills automatically.
+//! shadow margins are never dimmed.
 
 use std::{
     cell::{Cell, RefCell},
@@ -28,7 +27,7 @@ use crate::ui::root::WindowExt as _;
 use crate::ui::style::under;
 use crate::ui::surface::{BORDER, overlay_radius};
 use crate::ui::test_probe::TestSupportExt as _;
-use crate::ui::theme::{ActiveTheme as _, Raised, Theme};
+use crate::ui::theme::Theme;
 use crate::ui::title_bar::{window_corner_radii, window_paddings};
 
 const DIALOG_RADIUS: f32 = overlay_radius(BORDER + 16.);
@@ -231,7 +230,6 @@ pub struct AlertDialog {
     footer: Option<AnyElement>,
     style: StyleRefinement,
     entrance: DialogEntrance,
-    confirm: bool,
     on_ok: Option<DecisionCallback>,
     on_cancel: Option<DecisionCallback>,
     on_close: Option<CloseCallback>,
@@ -253,7 +251,6 @@ impl AlertDialog {
             footer: None,
             style: StyleRefinement::default(),
             entrance: DialogEntrance::FadeSlide,
-            confirm: false,
             on_ok: None,
             on_cancel: None,
             on_close: None,
@@ -272,12 +269,6 @@ impl AlertDialog {
 
     pub fn icon(mut self, icon: impl IntoElement) -> Self {
         self.icon = Some(icon.into_any_element());
-        self
-    }
-
-    /// Marks this alert as a confirmation dialog accepting Enter/Escape decisions.
-    pub fn confirm(mut self) -> Self {
-        self.confirm = true;
         self
     }
 
@@ -351,16 +342,7 @@ pub fn open(
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 ) -> DialogId {
     window.open_dialog(cx, move |dialog, window, cx| {
-        let theme = cx.theme();
-        build(
-            dialog
-                .entrance(DialogEntrance::FadeSlide)
-                .bg(theme.popover)
-                .text_color(theme.popover_foreground)
-                .rounded(u(DIALOG_RADIUS)),
-            window,
-            cx,
-        )
+        build(dialog.entrance(DialogEntrance::FadeSlide), window, cx)
     })
 }
 
@@ -371,16 +353,7 @@ pub fn open_alert(
     build: impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static,
 ) -> DialogId {
     window.open_alert_dialog(cx, move |alert, window, cx| {
-        let theme = cx.theme();
-        build(
-            alert
-                .entrance(DialogEntrance::FadeSlide)
-                .bg(theme.popover)
-                .text_color(theme.popover_foreground)
-                .rounded(u(DIALOG_RADIUS)),
-            window,
-            cx,
-        )
+        build(alert.entrance(DialogEntrance::FadeSlide), window, cx)
     })
 }
 
@@ -495,7 +468,66 @@ fn entrance_progress(
     }
     window.request_animation_frame();
     let raw = elapsed.as_secs_f32() / duration.as_secs_f32();
-    theme.motion.easing_enter.apply(raw)
+    theme.motion.easing_enter.eval(raw)
+}
+
+fn dialog_slide_y(
+    entrance: DialogEntrance,
+    progress: f32,
+    theme: &Theme,
+    window: &Window,
+) -> Pixels {
+    match entrance {
+        DialogEntrance::FadeSlide => built_slide_distance(theme, window) * (1.0 - progress),
+        DialogEntrance::None | DialogEntrance::Fade => Pixels::ZERO,
+    }
+}
+
+fn dialog_card_defaults(is_alert: bool, theme: &Theme) -> StyleRefinement {
+    let default_w = if is_alert {
+        DEFAULT_ALERT_W
+    } else {
+        DEFAULT_DIALOG_W
+    };
+    StyleRefinement::default()
+        .relative()
+        .flex()
+        .flex_col()
+        .w(u(default_w))
+        .max_w_full()
+        .p(u(DIALOG_PAD))
+        .gap(u(16.))
+        .rounded(u(DIALOG_RADIUS))
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .shadow(dialog_shadow(theme))
+}
+
+fn dialog_backdrop(
+    id: (&'static str, u64),
+    alpha: f32,
+    theme: &Theme,
+    window: &Window,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let pad = window_paddings(window);
+    let corners = window_corner_radii(window, cx);
+    div()
+        .id(id)
+        .absolute()
+        .top(pad.top)
+        .right(pad.right)
+        .bottom(pad.bottom)
+        .left(pad.left)
+        .rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .rounded_bl(corners.bottom_left)
+        .rounded_br(corners.bottom_right)
+        .bg(theme.overlay.opacity(alpha))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(u(16.))
 }
 
 /// Renders one active, interactive modal dialog with client-bounds backdrop, focus trap, and
@@ -526,17 +558,7 @@ pub(crate) fn render_active_dialog(
 
     let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
     let progress = entrance_progress(active.opened_at, built.entrance, &theme, window, cx);
-    let slide_y = match built.entrance {
-        DialogEntrance::FadeSlide => {
-            let dist = built_slide_distance(&theme, window);
-            dist * (1.0 - progress)
-        }
-        DialogEntrance::None | DialogEntrance::Fade => Pixels::ZERO,
-    };
-
-    let pad = window_paddings(window);
-    let corners = window_corner_radii(window, cx);
-    let scrim = theme.overlay.opacity(progress);
+    let slide_y = dialog_slide_y(built.entrance, progress, &theme, window);
     let id = active.id;
 
     let cancel_for_backdrop = built.on_cancel.clone();
@@ -640,23 +662,7 @@ pub(crate) fn render_active_dialog(
         )
     };
 
-    let default_w = if built.is_alert {
-        DEFAULT_ALERT_W
-    } else {
-        DEFAULT_DIALOG_W
-    };
-    let card_defaults = StyleRefinement::default()
-        .relative()
-        .flex()
-        .flex_col()
-        .w(u(default_w))
-        .max_w_full()
-        .p(u(DIALOG_PAD))
-        .gap(u(16.))
-        .rounded(u(DIALOG_RADIUS))
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .shadow(dialog_shadow(&theme));
+    let card_defaults = dialog_card_defaults(built.is_alert, &theme);
 
     let role = if built.is_alert {
         Role::AlertDialog
@@ -671,17 +677,15 @@ pub(crate) fn render_active_dialog(
         }
     });
 
-    let inner_content = Raised::new(
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .min_w_0()
-            .gap(u(16.))
-            .children(header)
-            .children(body)
-            .children(built.footer),
-    );
+    let inner_content = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .gap(u(16.))
+        .children(header)
+        .children(body)
+        .children(built.footer);
 
     let mut card = div()
         .id("dialog")
@@ -739,22 +743,7 @@ pub(crate) fn render_active_dialog(
         .mt(slide_y)
         .focus_trap(("dialog-focus-trap", id.0), &active.focus_handle);
 
-    div()
-        .id(("dialog-instance", id.0))
-        .absolute()
-        .top(pad.top)
-        .right(pad.right)
-        .bottom(pad.bottom)
-        .left(pad.left)
-        .rounded_tl(corners.top_left)
-        .rounded_tr(corners.top_right)
-        .rounded_bl(corners.bottom_left)
-        .rounded_br(corners.bottom_right)
-        .bg(scrim)
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(u(16.))
+    dialog_backdrop(("dialog-instance", id.0), progress, &theme, window, cx)
         .occlude()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
@@ -786,30 +775,8 @@ pub(crate) fn render_leaving_dialog(
     let alpha = ghost.opacity(now)?;
     let snap = ghost.value();
     let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
-    let pad = window_paddings(window);
-    let corners = window_corner_radii(window, cx);
-    let slide_y = match snap.entrance {
-        DialogEntrance::FadeSlide => built_slide_distance(&theme, window) * (1.0 - alpha),
-        DialogEntrance::None | DialogEntrance::Fade => Pixels::ZERO,
-    };
-
-    let default_w = if snap.is_alert {
-        DEFAULT_ALERT_W
-    } else {
-        DEFAULT_DIALOG_W
-    };
-    let card_defaults = StyleRefinement::default()
-        .relative()
-        .flex()
-        .flex_col()
-        .w(u(default_w))
-        .max_w_full()
-        .p(u(DIALOG_PAD))
-        .gap(u(12.))
-        .rounded(u(DIALOG_RADIUS))
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
-        .shadow(dialog_shadow(&theme));
+    let slide_y = dialog_slide_y(snap.entrance, alpha, &theme, window);
+    let card_defaults = dialog_card_defaults(snap.is_alert, &theme);
 
     let mut card = div()
         .when_some(snap.title.clone(), |d, title| {
@@ -833,22 +800,7 @@ pub(crate) fn render_leaving_dialog(
     let card = under(card, card_defaults).opacity(alpha).mt(slide_y);
 
     Some(
-        div()
-            .id(("dialog-leaving", snap.id.0))
-            .absolute()
-            .top(pad.top)
-            .right(pad.right)
-            .bottom(pad.bottom)
-            .left(pad.left)
-            .rounded_tl(corners.top_left)
-            .rounded_tr(corners.top_right)
-            .rounded_bl(corners.bottom_left)
-            .rounded_br(corners.bottom_right)
-            .bg(theme.overlay.opacity(alpha))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p(u(16.))
+        dialog_backdrop(("dialog-leaving", snap.id.0), alpha, &theme, window, cx)
             .child(card)
             .into_any_element(),
     )
@@ -899,16 +851,6 @@ mod tests {
         }
     }
 
-    #[derive(IntoElement)]
-    struct DepthReader(Rc<Cell<u8>>);
-
-    impl RenderOnce for DepthReader {
-        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-            self.0.set(Raised::depth(window, cx));
-            div().child("Inside dialog")
-        }
-    }
-
     #[gpui::test]
     fn dialog_close_immediately_clears_active_state_restores_focus_and_allows_clicks_under_ghost(
         cx: &mut TestAppContext,
@@ -918,7 +860,6 @@ mod tests {
             cx.set_reduce_motion(false);
         });
         let under_clicks = Rc::new(Cell::new(0));
-        let depth = Rc::new(Cell::new(0));
         let clicks_ref = Rc::clone(&under_clicks);
 
         let win = cx.add_window(|window, cx| {
@@ -939,17 +880,15 @@ mod tests {
         });
         assert!(visual.update(|window, _| button_focus.is_focused(window)));
 
-        // Open dialog and verify AccessKit Role::Dialog and Raised depth.
+        // Open dialog and verify AccessKit Role::Dialog.
         let closed_count = Rc::new(Cell::new(0));
         let closed_cb = Rc::clone(&closed_count);
-        let dialog_depth = Rc::clone(&depth);
         visual.update(|window, cx| {
             open(window, cx, move |dialog, _, _| {
                 let closed_cb = Rc::clone(&closed_cb);
-                let dialog_depth = Rc::clone(&dialog_depth);
                 dialog
                     .title("Confirm Action")
-                    .child(DepthReader(dialog_depth))
+                    .child(div().child("Inside dialog"))
                     .on_close(move |_, _, _| closed_cb.set(closed_cb.get() + 1))
             });
         });
@@ -958,7 +897,6 @@ mod tests {
         assert!(visual.update(|window, cx| window.has_active_dialog(cx)));
         probe.assert_role_label("Dialog", "Confirm Action");
         assert!(probe.snapshot("dialog").is_some());
-        assert_eq!(depth.get(), 1, "dialog content runs inside Raised");
 
         // Close dialog: active state clears immediately, ghost runs, focus restores, click passes
         // straight through to the button underneath while the 120 ms ghost is still fading.
@@ -1022,7 +960,6 @@ mod tests {
                 alert
                     .title("Leave Lobby")
                     .description("You are currently in Voice.")
-                    .confirm()
                     .on_cancel(move |_, _, _| {
                         flag.set(true);
                         true

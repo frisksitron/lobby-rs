@@ -172,13 +172,13 @@ impl Colours {
             theme.primary_foreground
         };
         let slider_track = |alpha| {
-            let ink = theme.tokens.slider_bar.opacity(alpha);
+            let ink = theme.slider_bar.opacity(alpha);
             colour(raised_where(bytes(ink), MARK, |candidate| {
                 pages
                     .iter()
                     .map(|page| {
                         let track = colour(*page).blend(colour(candidate));
-                        ratio(bytes(*theme.tokens.slider_bar), bytes(track))
+                        ratio(bytes(theme.slider_bar), bytes(track))
                     })
                     .fold(f64::INFINITY, f64::min)
             }))

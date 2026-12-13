@@ -17,11 +17,10 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, DefiniteLength, DispatchPhase, ElementId, FocusHandle,
-    Font, FontStyle, FontWeight, Global, HighlightStyle, Hsla, ImageSource,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Rems, RenderOnce, SharedString, StrikethroughStyle,
-    StyleRefinement, Styled, TextRun, UnderlineStyle, Window, WindowId, canvas, div, font,
-    prelude::FluentBuilder as _, px, rems,
+    Font, FontStyle, FontWeight, Global, HighlightStyle, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Rems,
+    RenderOnce, SharedString, StrikethroughStyle, StyleRefinement, Styled, TextRun, UnderlineStyle,
+    Window, WindowId, canvas, div, font, prelude::FluentBuilder as _, px, rems,
 };
 use rustc_hash::{FxHashMap, FxHasher};
 
@@ -49,7 +48,6 @@ use selection::SelectionStore;
 pub type TextView = MarkdownView;
 
 type HeadingStyleFn = Rc<dyn Fn(u8) -> StyleRefinement>;
-type ImageSourceFn = Rc<dyn Fn(&str) -> ImageSource>;
 
 const CODE_BLOCK_PAD_X: f32 = 10.;
 /// Bounded per-window parsed Markdown + shaped-text cache so scrolling past thousands of messages
@@ -370,7 +368,6 @@ pub struct MarkdownView {
     text_style: Option<TextViewStyle>,
     style: StyleRefinement,
     on_link_click: Option<LinkClickCallback>,
-    image_source: Option<ImageSourceFn>,
     layout_caches: Option<LayoutCaches>,
 }
 
@@ -385,7 +382,6 @@ impl MarkdownView {
             text_style: None,
             style: StyleRefinement::default(),
             on_link_click: None,
-            image_source: None,
             layout_caches: None,
         }
     }
@@ -420,11 +416,6 @@ impl MarkdownView {
         callback: impl Fn(&str, &ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_link_click = Some(Rc::new(callback));
-        self
-    }
-
-    pub fn image_source(mut self, resolver: impl Fn(&str) -> ImageSource + 'static) -> Self {
-        self.image_source = Some(Rc::new(resolver));
         self
     }
 

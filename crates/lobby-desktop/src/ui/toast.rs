@@ -27,7 +27,7 @@ use crate::ui::root::Root;
 use crate::ui::style::under;
 use crate::ui::surface::{BORDER, overlay_radius};
 use crate::ui::test_probe::TestSupportExt as _;
-use crate::ui::theme::{Raised, Theme};
+use crate::ui::theme::Theme;
 use crate::ui::title_bar::window_paddings;
 
 /// Default auto-dismiss delay for autohiding toasts.
@@ -125,7 +125,6 @@ pub struct Notification {
     autohide: bool,
     autohide_duration: Duration,
     closeable: bool,
-    is_system: bool,
     on_click: Option<ClickCallback>,
     on_close: Option<ClickCallback>,
     style: StyleRefinement,
@@ -148,7 +147,6 @@ impl Notification {
             autohide: true,
             autohide_duration: DEFAULT_AUTOHIDE_DURATION,
             closeable: true,
-            is_system: false,
             on_click: None,
             on_close: None,
             style: StyleRefinement::default(),
@@ -218,12 +216,6 @@ impl Notification {
 
     pub fn closeable(mut self, closeable: bool) -> Self {
         self.closeable = closeable;
-        self
-    }
-
-    /// Marks this toast as a desktop/system notification fallback.
-    pub fn system(mut self) -> Self {
-        self.is_system = true;
         self
     }
 
@@ -487,7 +479,7 @@ impl ToastLayer {
             .gap(u(TOAST_GAP))
             .children(items);
 
-        Some(Raised::new(stack).into_any_element())
+        Some(stack.into_any_element())
     }
 }
 

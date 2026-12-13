@@ -59,7 +59,7 @@ impl RenderOnce for Separator {
             .when(self.axis == Axis::Vertical, |bar| bar.h_full());
         bar.style().refine(&self.style);
         bar.child(line).when_some(self.label, |bar, label| {
-            bar.child(label_chip(label, cx).mx_auto().bg(theme.tokens.background))
+            bar.child(label_chip(label, cx).mx_auto().bg(theme.background))
         })
     }
 }

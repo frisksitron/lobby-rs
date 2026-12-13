@@ -725,8 +725,7 @@ impl Feed {
             }
         })
         .with_row_style(StyleRefinement::default().px_0().pb_0())
-        .with_list_style(StyleRefinement::default().py_0())
-        .jump_button(false);
+        .with_list_style(StyleRefinement::default().py_0());
         let scroller = div()
             .id("feed-scroll")
             .absolute()

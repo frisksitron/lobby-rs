@@ -17,8 +17,8 @@ use crate::{
     scale::{CONTROL_RADIUS, u},
     ui::{
         self, ActiveTheme as _, Avatar, AvatarFallback, ContextMenuExt as _, DialogFooter,
-        IconName, OtpInput, OtpState, Popover, PopupMenuItem, Radio, RadioGroup, RadioSwitch, Room,
-        Root, Scrollbar, Select, SelectOption, SelectState, Skeleton, Slider, SliderState, Spinner,
+        IconName, OtpInput, OtpState, Popover, PopupMenuItem, Radio, RadioGroup, RadioSwitch, Root,
+        Scrollbar, Select, SelectOption, SelectState, Skeleton, Slider, SliderState, Spinner,
         Surface, TestSupportExt as _, WindowExt as _,
         input::{InputAccessibility, InputState, TextareaState},
         markdown::MarkdownView,
@@ -160,7 +160,6 @@ impl GalleryView {
             alert
                 .title("Sample Alert")
                 .description("Confirms destructive actions with initial focus on Cancel.")
-                .confirm()
                 .footer(
                     DialogFooter::new()
                         .child(
@@ -203,8 +202,13 @@ impl GalleryView {
 impl Render for GalleryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let room = Room::for_window(window);
-        let room_label: SharedString = format!("{room:?}").into();
+        let viewport = window.viewport_size();
+        let size_label: SharedString = format!(
+            "{:.0}x{:.0}",
+            f32::from(viewport.width),
+            f32::from(viewport.height)
+        )
+        .into();
         let slider_val = self.slider.read(cx).value().end() as i32;
 
         let weak_preset = cx.weak_entity();
@@ -240,7 +244,7 @@ impl Render for GalleryView {
                                 .id("gallery-room")
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(room_label)
+                                .child(size_label)
                                 .test_support(),
                         )
                         .child(preset_switch),
@@ -535,7 +539,6 @@ impl Render for GalleryView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(title_bar)
-            .when(room == Room::Compact, |d| d)
             .child(body)
     }
 }

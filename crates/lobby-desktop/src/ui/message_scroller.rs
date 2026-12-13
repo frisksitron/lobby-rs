@@ -627,7 +627,6 @@ pub struct MessageScroller {
     style: StyleRefinement,
     row_style: StyleRefinement,
     list_style: StyleRefinement,
-    show_jump_button: bool,
     scrollbar_mode: ScrollbarMode,
     near_top_threshold: usize,
     on_scroll: Option<ScrollCallback>,
@@ -647,7 +646,6 @@ impl MessageScroller {
             style: StyleRefinement::default().size_full(),
             row_style: StyleRefinement::default(),
             list_style: StyleRefinement::default(),
-            show_jump_button: false,
             scrollbar_mode: ScrollbarMode::Hover,
             near_top_threshold: DEFAULT_NEAR_TOP_ITEMS,
             on_scroll: None,
@@ -662,11 +660,6 @@ impl MessageScroller {
 
     pub fn with_list_style(mut self, style: StyleRefinement) -> Self {
         self.list_style = style;
-        self
-    }
-
-    pub fn jump_button(mut self, show: bool) -> Self {
-        self.show_jump_button = show;
         self
     }
 

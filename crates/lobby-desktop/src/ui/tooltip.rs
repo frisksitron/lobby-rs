@@ -212,7 +212,7 @@ impl Render for TooltipText {
                 .px_2()
                 .gap_3()
                 .justify_between()
-                .bg(theme.tokens.popover)
+                .bg(theme.popover)
                 .text_color(theme.popover_foreground)
                 .text_sm()
                 .border_1()

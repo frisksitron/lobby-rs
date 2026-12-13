@@ -744,9 +744,9 @@ fn ring(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let motion = cx.theme().motion_tokens();
+    let motion = cx.theme().motion.clone();
     let easing = motion.easing_move;
-    let policy = Transition::new(motion.duration_normal).ease(move |t| easing.apply(t));
+    let policy = Transition::new(motion.duration_normal).ease(move |t| easing.eval(t));
     let key = ElementId::from((id.clone(), "value"));
     let shown = transition(key, percent, policy, window, cx).clamp(0., 100.);
     div()

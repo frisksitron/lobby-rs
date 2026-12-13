@@ -1299,8 +1299,10 @@ impl Render for LobbyView {
         let margins = &cx.theme().notification.margins;
         if margins.top != top || margins.right != right {
             cx.defer(move |cx| {
-                let margins = &mut Theme::global_mut(cx).notification.margins;
-                (margins.top, margins.right) = (top, right);
+                Theme::update(cx, |theme| {
+                    let margins = &mut theme.notification.margins;
+                    (margins.top, margins.right) = (top, right);
+                });
                 cx.refresh_windows();
             });
         }

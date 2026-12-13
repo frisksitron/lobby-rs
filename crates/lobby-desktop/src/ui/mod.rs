@@ -16,7 +16,6 @@ mod icon;
 pub mod icons;
 pub mod input;
 mod key;
-pub mod layout;
 pub mod markdown;
 pub mod menu;
 pub mod message_scroller;
@@ -46,7 +45,31 @@ pub mod toast;
 mod tooltip;
 pub mod tooltip_core;
 
-use gpui::App;
+use gpui::{App, Global};
+
+#[derive(Default)]
+pub(crate) struct KeybindingsInstalled {
+    pub(crate) root: bool,
+    pub(crate) focus_trap: bool,
+    pub(crate) input: bool,
+}
+
+impl Global for KeybindingsInstalled {}
+
+pub(crate) fn mark_keybindings_installed(
+    cx: &mut App,
+    slot: impl FnOnce(&mut KeybindingsInstalled) -> &mut bool,
+) -> bool {
+    if cx.try_global::<KeybindingsInstalled>().is_none() {
+        cx.set_global(KeybindingsInstalled::default());
+    }
+    let flag = slot(cx.global_mut::<KeybindingsInstalled>());
+    if *flag {
+        return false;
+    }
+    *flag = true;
+    true
+}
 
 pub use avatar::{Avatar, AvatarFallback, AvatarImage};
 pub use button::{Button, ClickHandler, PRESSABLE, PressLink, Variant};
@@ -57,8 +80,7 @@ pub use focus::ring as focus_ring;
 pub use focus_trap::FocusTrapElement;
 pub use icon::Icon;
 pub use icons::{IconName, LucideAssets};
-pub use layout::{Room, Steady};
-pub use menu::{ContextMenuExt, NativeMenu, PopupMenu, PopupMenuItem};
+pub use menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 pub use otp::{OtpEvent, OtpInput, OtpState};
 pub use popover::{Align, POPUP_PRIORITY, Placement, Popover, Positioner};
 pub use press_guard::HeldButtons;
@@ -92,7 +114,7 @@ pub use switch::Switch;
 pub use test_probe::TestSupportExt;
 #[cfg(any(feature = "automation", test))]
 pub use test_probe::{ElementSnapshot, snapshots};
-pub use theme::{ActiveTheme, Colorize, Raised, Theme, ThemeColor, ThemeMode, ThemeSet, oklch};
+pub use theme::{ActiveTheme, Colorize, Theme, ThemeColor, ThemeSet, oklch};
 pub use title_bar::{TitleBar, window_corner_radii, window_paddings};
 pub use toast::Notification;
 pub use tooltip::tooltip;

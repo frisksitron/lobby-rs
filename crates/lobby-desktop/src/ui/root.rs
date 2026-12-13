@@ -33,15 +33,10 @@ use crate::ui::toast::{Notification, NotificationId, ToastLayer};
 
 actions!(ui_root, [Tab, TabPrev]);
 
-struct RootKeyBindings;
-
-impl Global for RootKeyBindings {}
-
 fn ensure_root_keybindings(cx: &mut App) {
-    if cx.try_global::<RootKeyBindings>().is_some() {
+    if !crate::ui::mark_keybindings_installed(cx, |k| &mut k.root) {
         return;
     }
-    cx.set_global(RootKeyBindings);
     cx.bind_keys([
         KeyBinding::new("tab", Tab, Some("Root")),
         KeyBinding::new("shift-tab", TabPrev, Some("Root")),
@@ -427,7 +422,7 @@ impl Render for Root {
         }
 
         let toast_layer = self.toasts.render(weak_root, window, cx);
-        let native_menu_layer = crate::ui::menu::NativeMenu::render_active(window, cx);
+        let native_menu_layer = crate::ui::menu::PopupMenu::render_active(window, cx);
 
         // Keep `root_focus` mounted above `surface` so plugin `style()` hooks (which may attach
         // their own focus handle to `surface`) never unmount the restoration floor.

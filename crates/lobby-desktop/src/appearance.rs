@@ -1,6 +1,6 @@
 //! The built-in appearance.
 
-use std::{rc::Rc, time::Duration};
+use std::time::Duration;
 
 use gpui::{App, Hsla, px};
 use lobby_client::Settings;
@@ -8,7 +8,7 @@ use lobby_client::Settings;
 use crate::scale::{BASE_MONO, BASE_REM, CONTROL_RADIUS, u};
 use crate::ui::{
     self,
-    theme::{ActiveTheme as _, CursorBlink, Theme, ThemeEasing, ThemeMode, ThemeSet},
+    theme::{ActiveTheme as _, CursorBlink, Theme},
 };
 
 #[cfg(target_os = "linux")]
@@ -16,7 +16,6 @@ const WINDOW_RADIUS: usize = 12;
 const DIALOG_FOR: Duration = Duration::from_millis(150);
 /// Stop blinking the caret after a quiet pause so an active, idle window redraws nothing.
 const CARET_BLINK_IDLE: Duration = Duration::from_secs(10);
-const LOOK: &str = include_str!("../themes/look.json");
 
 pub fn set_window_active(active: bool, cx: &mut App) {
     Theme::update(cx, |theme| {
@@ -29,15 +28,7 @@ pub fn set_window_active(active: bool, cx: &mut App) {
 }
 
 pub fn apply(settings: &Settings, cx: &mut App) {
-    let file: ThemeSet = serde_json::from_str(LOOK).expect("Lobby's look is valid");
-    let config = file
-        .themes
-        .into_iter()
-        .next()
-        .expect("Lobby's look is present");
     Theme::init(cx);
-    Theme::global_mut(cx).dark_theme = Rc::new(config);
-    Theme::change(ThemeMode::Dark, None, cx);
     let colours = ui::contrast::Colours::new(cx.theme());
     cx.set_global(colours);
     let scale = f32::from(settings.ui_scale) / 100.;
@@ -64,7 +55,6 @@ pub fn apply(settings: &Settings, cx: &mut App) {
         // Dialogs fade in and settle 4 px, easing out on the same 150 ms beat as popups.
         let motion = &mut theme.motion;
         motion.duration_normal = DIALOG_FOR;
-        motion.easing_enter = ThemeEasing::Custom(Rc::new(ui::motion::ease_out));
         motion.distance_short = u(4.);
     });
 }
@@ -85,7 +75,7 @@ mod tests {
         cx.update(|cx| {
             ui::init(cx);
             apply(&Settings::default(), cx);
-            assert_eq!(Theme::global(cx).mode, ThemeMode::Dark);
+            assert!(Theme::global(cx).is_dark());
             assert_eq!(Theme::global(cx).colors, ThemeColor::dark());
             assert_eq!(Theme::global(cx).font_size, px(BASE_REM));
             assert_eq!(overlay(cx), Theme::global(cx).overlay);

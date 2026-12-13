@@ -23,7 +23,7 @@ use super::{
         self, InlineTokenContext, InputAccessibility, InputBaseState, InputContextMenuCapabilities,
         InputEditorStyle, InputModeKind, InputState, TextareaState,
     },
-    menu::NativeMenu,
+    menu::PopupMenu,
     style::v_flex,
     theme::{ActiveTheme as _, Colorize as _},
 };
@@ -249,13 +249,14 @@ fn edit_menu(
 ) {
     let editable = capabilities.is_editable();
     let copyable = capabilities.is_copyable();
-    NativeMenu::new()
-        .menu_with_disabled("Cut", !(editable && copyable), Box::new(input::Cut))
-        .menu_with_disabled("Copy", !copyable, Box::new(input::Copy))
-        .menu_with_disabled("Paste", !editable, Box::new(input::Paste))
-        .separator()
-        .menu("Select All", Box::new(input::SelectAll))
-        .show(position, window, cx);
+    let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+        menu.menu_with_disabled("Cut", Box::new(input::Cut), !(editable && copyable))
+            .menu_with_disabled("Copy", Box::new(input::Copy), !copyable)
+            .menu_with_disabled("Paste", Box::new(input::Paste), !editable)
+            .separator()
+            .menu("Select All", Box::new(input::SelectAll))
+    });
+    PopupMenu::show_at(menu, position, true, window, cx);
 }
 
 /// A selection made with the mouse is offered as the primary selection, and a middle click in a

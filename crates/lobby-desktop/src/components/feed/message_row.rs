@@ -1,15 +1,15 @@
 //! Rendering for a single chat Message row: author banner pill, reply quote, Markdown bubble,
 //! attachment cards, reactions strip, hover action bar and right-click context menu.
 
-use std::{panic::Location, sync::Arc, time::Duration};
+use std::{panic::Location, time::Duration};
 
 use gpui::{
     AlignItems, Animation, AnimationExt as _, AnyElement, App, AvailableSpace, Bounds, Context,
     Corners, Display, Div, Element, ElementId, FlexDirection, FontWeight, GlobalElementId,
-    HighlightStyle, Hsla, ImageSource, InspectorElementId, InteractiveElement as _, IntoElement,
-    JustifyContent, LayoutId, MouseButton, Overflow, ParentElement as _, Pixels, Role,
-    SharedString, StatefulInteractiveElement as _, Style, StyleRefinement, Styled as _, Window,
-    div, point, prelude::FluentBuilder as _, relative, rems, size, white,
+    HighlightStyle, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, JustifyContent,
+    LayoutId, MouseButton, Overflow, ParentElement as _, Pixels, Role, SharedString,
+    StatefulInteractiveElement as _, Style, StyleRefinement, Styled as _, Window, div, point,
+    prelude::FluentBuilder as _, relative, rems, size, white,
 };
 use lobby_client::copy;
 use lobby_protocol::MessageId;
@@ -311,10 +311,7 @@ fn message_bubble(
             .text_size(u(BODY_TEXT_SIZE))
             .line_height(u(BODY_LINE_HEIGHT))
             .font_weight(FontWeight::NORMAL)
-            // The content never holds an image; should one get through, it is not fetched.
-            .image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-            // The kit reports a link on the right button's release too, after the row's menu has
-            // opened; only the left and middle buttons follow it.
+            // Only left and middle clicks follow links; right-click opens the row's menu.
             .on_link_click(move |url, click, _, cx| {
                 if !click.is_right_click() {
                     on_link(url, cx)
