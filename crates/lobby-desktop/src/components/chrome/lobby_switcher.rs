@@ -34,7 +34,7 @@ use crate::scale::{CONTROL_RADIUS, design_viewport, device, u};
 use crate::ui::{
     self, ActiveTheme as _, ElementExt as _, IconName, POPUP_PRIORITY, Positioner,
     TestSupportExt as _,
-    menu::PopupMenuItem,
+    menu::{ITEM_PAD_X, ITEM_PAD_Y, ITEM_RADIUS, MENU_PAD, PopupMenuItem},
     motion::{Reveal, Side},
 };
 /// Keeps the connection label near the name; narrower windows shrink it further.
@@ -49,17 +49,10 @@ const ROW_MARK: AvatarSize = AvatarSize::Menu;
 const MENU_WIDTH: f32 = 288.;
 /// In a window too narrow for the menu and a Lobby's menu side by side at full width.
 const MENU_WIDTH_NARROW: f32 = 252.;
-/// What a row leaves of the menu's width: the kit menu's 4 px padding and each item's 8 px, on
-/// both sides. The kit's item does not constrain its content, so the row says its width itself.
-const ROW_INSET: f32 = 2. * 4. + 2. * 8.;
-/// Matches `PopupMenuItem`'s horizontal inner padding (`rems(0.5)` = 8 px) so the current
-/// Lobby's selection fill shares the exact bounds of the menu item's hover highlight.
-const CURRENT_ROW_REACH: f32 = 8.;
 const MORE_SIZE: f32 = 24.;
 const LOBBY_MENU_WIDTH: f32 = 196.;
-/// From a row's right edge to its Lobby menu's left edge: the rest of the kit menu (its item
-/// padding, its own padding and border) and a gap.
-const LOBBY_MENU_OFFSET: f32 = 8. + 4. + 1. + 2.;
+/// From a flush row's right edge to its Lobby menu's left edge: menu padding, border and gap.
+const LOBBY_MENU_OFFSET: f32 = MENU_PAD + 1. + 2.;
 const WINDOW_MARGIN: f32 = 8.;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -324,15 +317,14 @@ impl RenderOnce for LobbySwitcher {
                 for (ix, entry) in entries.iter().enumerate() {
                     let pick = on_pick.clone();
                     let origin = entry.origin.clone();
-                    let row = lobby_row(ix, entry.clone(), width, icons.clone(), &rows_state);
+                    let row = lobby_row(ix, entry.clone(), icons.clone(), &rows_state);
                     menu = menu.item(row.on_click(move |_, window, cx| {
                         pick(SwitcherPick::Lobby(origin.clone()), window, cx)
                     }));
                 }
                 let pick = on_pick.clone();
                 menu.separator().item(
-                    add_row(width)
-                        .on_click(move |_, window, cx| pick(SwitcherPick::Add, window, cx)),
+                    add_row().on_click(move |_, window, cx| pick(SwitcherPick::Add, window, cx)),
                 )
             },
         )
@@ -465,7 +457,6 @@ fn lobby_menu_at(row: Bounds<Pixels>, window: &Window) -> Point<Pixels> {
 fn lobby_row(
     ix: usize,
     entry: SwitcherEntry,
-    menu_width: f32,
     icons: IconOf,
     state: &Entity<LobbyMenu>,
 ) -> PopupMenuItem {
@@ -535,39 +526,32 @@ fn lobby_row(
             .aria_selected(entry.current)
             .aria_label(name.clone())
             .relative()
-            .w(u(menu_width - ROW_INSET))
+            .w_full()
+            .min_w_0()
+            .px(u(ITEM_PAD_X))
+            .rounded(u(ITEM_RADIUS))
             .when(has_banner, |d| d.h(u(LOBBY_ROW_H)))
+            .when(!has_banner, |d| d.py(u(ITEM_PAD_Y)))
             .flex()
             .items_center()
             .gap_2p5()
-            .when(!has_banner, |d| d.py(u(3.)))
             .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                 right_click(window, cx)
             })
             .on_prepaint(move |bounds, _, _| drawn.set(bounds))
             .when(entry.current && !has_banner, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .left(u(-CURRENT_ROW_REACH))
-                        .right(u(-CURRENT_ROW_REACH))
-                        .rounded(u(CONTROL_RADIUS))
-                        .bg(theme.foreground.opacity(0.06)),
-                )
+                d.bg(theme.foreground.opacity(0.06))
             })
             .when_some(icon, |d, img| {
                 d.child(
                     div()
                         .absolute()
                         .inset_0()
-                        .left(u(-CURRENT_ROW_REACH))
-                        .right(u(-CURRENT_ROW_REACH))
-                        .rounded(u(CONTROL_RADIUS))
+                        .rounded(u(ITEM_RADIUS))
                         .overflow_hidden()
-                        .child(banner_backdrop(img, popover_bg, CONTROL_RADIUS, false))
+                        .child(banner_backdrop(img, popover_bg, ITEM_RADIUS, false))
                         .child(banner_rim(
-                            CONTROL_RADIUS,
+                            ITEM_RADIUS,
                             white().opacity(if entry.current {
                                 0.20
                             } else {
@@ -632,17 +616,19 @@ fn lobby_row(
             .child(div().relative().child(more))
             .test_support()
     })
+    .flush(true)
     .accessibility_label(accessible)
 }
 
-fn add_row(menu_width: f32) -> PopupMenuItem {
+fn add_row() -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
         let theme = cx.theme();
         let (fg, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
         div()
             .id("switcher-add")
             .debug_selector(|| "switcher-add".into())
-            .w(u(menu_width - ROW_INSET))
+            .w_full()
+            .min_w_0()
             .flex()
             .items_center()
             .gap_2p5()

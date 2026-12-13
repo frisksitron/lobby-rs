@@ -29,11 +29,11 @@ use crate::{
     },
 };
 
-const MENU_PAD: f32 = 4.;
+pub const MENU_PAD: f32 = 4.;
 const MENU_RADIUS: f32 = overlay_radius(MENU_PAD);
-const ITEM_RADIUS: f32 = nested_radius(MENU_RADIUS, MENU_PAD);
-const ITEM_PAD_X: f32 = 8.;
-const ITEM_PAD_Y: f32 = 5.;
+pub const ITEM_RADIUS: f32 = nested_radius(MENU_RADIUS, MENU_PAD);
+pub const ITEM_PAD_X: f32 = 8.;
+pub const ITEM_PAD_Y: f32 = 5.;
 const ITEM_MIN_H: f32 = 28.;
 const DEFAULT_MIN_W: f32 = 140.;
 const SUBMENU_GAP: f32 = 4.;
@@ -67,6 +67,7 @@ pub struct PopupMenuItem {
     kind: ItemKind,
     disabled: bool,
     keep_open: bool,
+    flush: bool,
     accessibility_label: Option<SharedString>,
     action: Option<Box<dyn Action>>,
     on_click: Option<ClickCallback>,
@@ -86,6 +87,7 @@ impl PopupMenuItem {
             },
             disabled: false,
             keep_open: false,
+            flush: false,
             accessibility_label: None,
             action: None,
             on_click: None,
@@ -99,6 +101,7 @@ impl PopupMenuItem {
             kind: ItemKind::Separator,
             disabled: true,
             keep_open: true,
+            flush: false,
             accessibility_label: None,
             action: None,
             on_click: None,
@@ -114,6 +117,7 @@ impl PopupMenuItem {
             },
             disabled: false,
             keep_open: false,
+            flush: false,
             accessibility_label: None,
             action: None,
             on_click: None,
@@ -134,6 +138,7 @@ impl PopupMenuItem {
             },
             disabled: false,
             keep_open: true,
+            flush: false,
             accessibility_label: None,
             action: None,
             on_click: None,
@@ -200,6 +205,13 @@ impl PopupMenuItem {
     /// Keeps the menu open after activating this item (default is to dismiss).
     pub fn keep_open(mut self, keep_open: bool) -> Self {
         self.keep_open = keep_open;
+        self
+    }
+
+    /// Omits the default item padding and minimum height so a custom element fills the row's
+    /// hover highlight bounds edge to edge.
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
         self
     }
 
@@ -718,9 +730,9 @@ impl Render for PopupMenu {
             let mut row = h_flex()
                 .id(row_id)
                 .w_full()
-                .min_h(u(ITEM_MIN_H))
-                .px(u(ITEM_PAD_X))
-                .py(u(ITEM_PAD_Y))
+                .when(!item.flush, |el| {
+                    el.min_h(u(ITEM_MIN_H)).px(u(ITEM_PAD_X)).py(u(ITEM_PAD_Y))
+                })
                 .rounded(u(ITEM_RADIUS))
                 .text_size(u(BODY_TEXT_SIZE))
                 .line_height(u(BODY_LINE_HEIGHT))
