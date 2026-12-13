@@ -500,7 +500,9 @@ mod tests {
     use gpui::{Context, IntoElement, Render, TestAppContext, div, px};
 
     use super::*;
-    use crate::ui::test_probe::{Probe, TestWindowExt as _};
+    use crate::ui::test_probe::Probe;
+    #[cfg(target_os = "windows")]
+    use crate::ui::test_probe::TestWindowExt as _;
 
     struct TitleBarFixture {
         close_clicks: Rc<Cell<usize>>,
