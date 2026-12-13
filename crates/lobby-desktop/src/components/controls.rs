@@ -61,9 +61,9 @@ pub fn step_input(state: &Entity<InputState>, id: &'static str) -> ui::Field {
 }
 
 /// An alert that asks before something that cannot be undone: Cancel, then the action in the danger
-/// colour, both at the page control height. The kit's own alert footer takes no size, so this one
-/// brings its own buttons. Cancel takes focus on open so Tab reaches the confirming button and
-/// Enter activates the focused button; Esc cancels.
+/// colour, both at the page control height. This builds its own footer buttons so Cancel takes
+/// focus on open, Tab reaches the confirming button, Enter activates the focused button, and Esc
+/// cancels.
 pub fn confirm_alert(
     alert: AlertDialog,
     cancel_label: &'static str,

@@ -19,7 +19,7 @@ use gpui::{
 
 use super::{
     PRESSABLE, contrast, focus, focus_visible, key, motion,
-    motion_core::transition,
+    motion::transition,
     test_probe::{TestSupportExt as _, TestSupportMetaExt as _},
     theme::ActiveTheme as _,
 };

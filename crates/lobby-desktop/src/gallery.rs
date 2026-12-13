@@ -6,8 +6,7 @@ use std::rc::Rc;
 use gpui::{
     App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, QuitMode, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, div,
-    prelude::FluentBuilder as _, size,
+    StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, div, size,
 };
 
 use crate::{
@@ -17,9 +16,9 @@ use crate::{
     scale::{CONTROL_RADIUS, u},
     ui::{
         self, ActiveTheme as _, Avatar, AvatarFallback, ContextMenuExt as _, DialogFooter,
-        IconName, OtpInput, OtpState, Popover, PopupMenuItem, Radio, RadioGroup, RadioSwitch, Root,
-        Scrollbar, Select, SelectOption, SelectState, Skeleton, Slider, SliderState, Spinner,
-        Surface, TestSupportExt as _, WindowExt as _,
+        IconName, OtpInput, OtpState, Popover, PopupMenuItem, RadioSwitch, Root, Scrollbar, Select,
+        SelectOption, SelectState, Skeleton, Slider, SliderState, Spinner, Surface,
+        TestSupportExt as _, WindowExt as _,
         input::{InputAccessibility, InputState, TextareaState},
         markdown::MarkdownView,
         message_scroller::{MessageScroller, MessageScrollerState},
@@ -209,7 +208,7 @@ impl Render for GalleryView {
             f32::from(viewport.height)
         )
         .into();
-        let slider_val = self.slider.read(cx).value().end() as i32;
+        let slider_val = self.slider.read(cx).value() as i32;
 
         let weak_preset = cx.weak_entity();
         let preset_switch = RadioSwitch::new("gallery-size", self.preset)
@@ -317,52 +316,19 @@ impl Render for GalleryView {
                                 });
                             })
                     })
-                    .child(
-                        RadioGroup::new("gallery-radio-group")
+                    .child({
+                        let weak_radio = cx.weak_entity();
+                        RadioSwitch::new("gallery-radio-group", self.radio_pick)
                             .accessibility_label("Sample choices")
-                            .flex()
-                            .items_center()
-                            .gap(u(10.))
-                            .children((0..2).map(|ix| {
-                                let label = if ix == 0 { "First" } else { "Second" };
-                                let checked = self.radio_pick == ix;
-                                let weak_radio = cx.weak_entity();
-                                let ring_color = if checked { theme.primary } else { theme.input };
-                                Radio::new(("gallery-radio", ix))
-                                    .checked(checked)
-                                    .accessibility_label(label)
-                                    .set_position(ix + 1, 2)
-                                    .flex()
-                                    .items_center()
-                                    .gap(u(6.))
-                                    .cursor_pointer()
-                                    .on_change(move |_, _, _, cx| {
-                                        let _ = weak_radio.update(cx, |this, cx| {
-                                            this.radio_pick = ix;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(
-                                        div()
-                                            .size(u(16.))
-                                            .rounded_full()
-                                            .border_1()
-                                            .border_color(ring_color)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(checked, |d| {
-                                                d.child(
-                                                    div()
-                                                        .size(u(8.))
-                                                        .rounded_full()
-                                                        .bg(theme.primary),
-                                                )
-                                            }),
-                                    )
-                                    .child(div().text_sm().child(label))
-                            })),
-                    ),
+                            .option("gallery-radio-0", "First", 0)
+                            .option("gallery-radio-1", "Second", 1)
+                            .on_change(move |ix, _, cx| {
+                                let _ = weak_radio.update(cx, |this, cx| {
+                                    this.radio_pick = ix;
+                                    cx.notify();
+                                });
+                            })
+                    }),
             )
             .child(
                 div()

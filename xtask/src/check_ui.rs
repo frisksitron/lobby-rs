@@ -26,8 +26,6 @@ const COLOR_ALLOWLIST: &[&str] = &[
     "src/ui/icons.rs",
     "src/ui/dialog.rs",
     "src/ui/toast.rs",
-    "src/ui/scrollbar.rs",
-    "src/ui/otp.rs",
     "src/ui/input/state.rs",
     "src/ui/markdown/rich_text.rs",
     "src/components/share/ink.rs",

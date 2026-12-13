@@ -406,7 +406,7 @@ impl LobbyView {
                 &share_volume,
                 |this, _, event: &SliderEvent, cx| match event {
                     SliderEvent::Change(value) => {
-                        this.set_share_volume(Volume::new(value.start().round() as u16), cx);
+                        this.set_share_volume(Volume::new(value.round() as u16), cx);
                     }
                     SliderEvent::Release(_) => {}
                 },
@@ -1265,7 +1265,7 @@ impl LobbyView {
             // Who is typing floats over the foot, of the rows or of an empty feed, so nothing
             // moves. Here, outside the cached feed, its dots render this view and not the rows.
             .child(TypingLine::new(typing, column))
-            // The kit's text selection starts from a press anywhere in the window. Only the chat
+            // Markdown text selection starts from a press anywhere in the window. Only the chat
             // has text to select, and when Windows moves or resizes the window the mouse-up never
             // reaches the app, so a selection started on the frame would follow the pointer.
             .child(

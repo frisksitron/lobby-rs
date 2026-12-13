@@ -20,11 +20,9 @@ pub mod markdown;
 pub mod menu;
 pub mod message_scroller;
 pub mod motion;
-pub mod motion_core;
 pub mod otp;
 pub mod popover;
 mod press_guard;
-pub mod radio;
 pub mod radio_switch;
 pub mod root;
 pub mod scrollbar;
@@ -33,7 +31,6 @@ mod separator;
 mod size;
 mod skeleton;
 mod slider;
-pub mod slider_core;
 mod spinner;
 pub mod style;
 mod surface;
@@ -43,7 +40,6 @@ pub mod theme;
 pub mod title_bar;
 pub mod toast;
 mod tooltip;
-pub mod tooltip_core;
 
 use gpui::{App, Global};
 
@@ -84,7 +80,6 @@ pub use menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 pub use otp::{OtpEvent, OtpInput, OtpState};
 pub use popover::{Align, POPUP_PRIORITY, Placement, Popover, Positioner};
 pub use press_guard::HeldButtons;
-pub use radio::{Radio, RadioGroup};
 pub use radio_switch::RadioSwitch;
 pub use root::{Root, RootPlugin, WindowExt};
 pub use scrollbar::{ScrollableMask, Scrollbar, ScrollbarAxis};
@@ -95,8 +90,7 @@ pub use size::{
     ICON_XS, INLINE_H, PAGE_CONTROL_H, ROW_HEIGHT, Size,
 };
 pub use skeleton::Skeleton;
-pub use slider::Slider;
-pub use slider_core::{SliderEvent, SliderState, SliderValue};
+pub use slider::{Slider, SliderEvent, SliderState};
 pub use spinner::Spinner;
 pub use style::{
     ElementExt, GlobalState, InteractiveElementExt, Selectable, StyledExt, h_flex, under, v_flex,
@@ -131,5 +125,5 @@ pub fn init(cx: &mut App) {
     button::init(cx);
     press_guard::init(cx);
     tooltip::init(cx);
-    motion_core::start_os_probe(cx);
+    motion::start_os_probe(cx);
 }

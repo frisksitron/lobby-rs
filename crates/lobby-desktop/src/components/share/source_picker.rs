@@ -1,4 +1,4 @@
-//! The Screen Share source picker: the kit dialog's body. The header holds the title, the quality
+//! The Screen Share source picker: the dialog's body. The header holds the title, the quality
 //! select and Close (the dialog's own is off, so the three share one line), under it the screens,
 //! other apps' windows and the test patterns are each a grid of 16:9 tiles: the picture over one
 //! line of name.

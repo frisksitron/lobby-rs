@@ -1,5 +1,4 @@
-//! Built on the kit's unstyled `base::Avatar`: the kit's styled Avatar sizes the initials' box
-//! instead of their text, leaving them in the top-left of a half-size box.
+//! Built on `ui::Avatar`: renders a Lobby or Member mark with initials fallback and size tiers.
 
 use gpui::{
     App, FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _,

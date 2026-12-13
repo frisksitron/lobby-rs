@@ -4,8 +4,8 @@
 //!
 //! Every Lobby's row has its own menu, from its ⋯ or a right-click: Change icon… (with Remove
 //! while there is one) and Leave Lobby…, for that Lobby whichever one is open. It is drawn beside
-//! the kit's menu, not in it: the kit's submenus open on hover, and its rows switch on a click. A
-//! press in it is outside the kit's menu, which closes under it, so it stays for its own click.
+//! the switcher menu, not in it: submenus open on hover, and switcher rows switch on a click. A
+//! press in it is outside the switcher menu, which closes under it, so it stays for its own click.
 //!
 //! Long names never push the title bar's other controls away. The trigger shrinks and ellipsizes up
 //! to [`TRIGGER_MAX`], and in the menu every row has the menu's inner width.
@@ -308,8 +308,8 @@ impl RenderOnce for LobbySwitcher {
             Anchor::TopLeft,
             trigger,
             move |menu, window, _| {
-                // No heading row: the kit's first Down selects index 0 even when it is a label, so
-                // a heading would swallow it.
+                // No heading row: the first Down selects index 0 even when it is a label, so a
+                // heading would swallow it.
                 let width = menu_width(window);
                 let mut menu = menu
                     .min_w(device(width, window))
@@ -446,7 +446,7 @@ fn lobby_menu(
     .into_any_element()
 }
 
-/// Where a row's Lobby menu goes: beside the kit's menu, its first line level with the row.
+/// Where a row's Lobby menu goes: beside the switcher menu, its first line level with the row.
 fn lobby_menu_at(row: Bounds<Pixels>, window: &Window) -> Point<Pixels> {
     point(
         row.right() + device(LOBBY_MENU_OFFSET, window),

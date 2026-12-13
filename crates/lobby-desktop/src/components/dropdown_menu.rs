@@ -1,6 +1,6 @@
-//! Dropdown menus that open and close with Lobby's [`Reveal`] motion. Built on `base::Popover` and
-//! the kit's `PopupMenu` so keyboard navigation, Escape and focus return stay identical while the
-//! panel shares the same 150 ms / 100 ms rhythm as the rest of Lobby's popovers.
+//! Dropdown menus that open and close with Lobby's [`Reveal`] motion. Built on `ui::Popover` and
+//! `ui::PopupMenu` so keyboard navigation, Escape and focus return stay identical while the panel
+//! shares the same 150 ms / 100 ms rhythm as the rest of Lobby's popovers.
 
 use std::{cell::Cell, rc::Rc};
 

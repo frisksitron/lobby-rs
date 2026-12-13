@@ -623,8 +623,7 @@ fn hover_action_bar(m: &MessageRow, cards: &Cards, cx: &App) -> Option<impl Into
     )
 }
 
-/// Passed to every view rather than installed as the default, which the kit's theme rewrites on
-/// each change.
+/// Passed to every view so chat bubbles share Lobby's bubble radii and code-block styling.
 fn chat_text_style(cx: &App, bubble_pad_x: f32) -> TextViewStyle {
     const INLINE_CODE_PAD: f32 = 4.;
     let theme = cx.theme();
@@ -680,8 +679,7 @@ fn message_meta(m: &MessageRow, muted: Hsla) -> Div {
 }
 
 /// Copy takes what is selected, which the menu reads as it opens: a click on the menu clears it.
-/// The kit tells a link only when the right button is released, after the menu is built, so
-/// there is no link item. Edit and Delete are for `mine`, one of this Member's sent Messages.
+/// Edit and Delete are for `mine`, one of this Member's sent Messages.
 fn message_menu(
     text: SharedString,
     msg_id: Option<MessageId>,

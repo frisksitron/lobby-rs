@@ -1,4 +1,4 @@
-//! The sizes and colours the Lobby UI shares, by name. The kit theme has the rest.
+//! The sizes and colours the Lobby UI shares, by name. `ui::Theme` has the rest.
 
 use crate::ui::Theme;
 use gpui::Hsla;

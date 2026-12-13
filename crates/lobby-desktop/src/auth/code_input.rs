@@ -203,7 +203,7 @@ impl EntityInputHandler for CodeTyping {
     }
 }
 
-/// One cell's side and the gaps: the kit's large OTP cells, as tall as the step's other controls.
+/// One cell's side and the gaps: large OTP cells, as tall as the step's other controls.
 /// Eight cells and their gaps (396) fit the small window's column (448).
 const CELL: f32 = FIELD_H;
 const CELL_GAP: f32 = 4.;

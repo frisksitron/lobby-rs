@@ -15,8 +15,8 @@ pub const TITLE_LINE: f32 = 20.;
 const LEAD_GAP: f32 = 10.;
 const DETAIL_GAP: f32 = 2.;
 const ACTIONS_GAP: f32 = 8.;
-/// The kit draws a toast's close button over its top right on hover (an extra-small 20 px button
-/// 4 px in, past the toast's own 12 px padding), so the title keeps that corner free.
+/// `ui::toast` draws a toast's close button over its top right on hover (an extra-small 20 px
+/// button 4 px in, past the toast's own 12 px padding), so the title keeps that corner free.
 const CLOSE_ROOM: f32 = 4. + 20. - 12. + 4.;
 
 pub enum Lead {

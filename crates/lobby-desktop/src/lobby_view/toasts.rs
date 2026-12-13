@@ -27,7 +27,7 @@ pub(super) struct DecisionToast;
 
 const CONNECTION_TOAST: &str = "connection";
 
-/// A toast's frame. The kit clips its content at the padding, so half the bottom padding is
+/// A toast's frame. The toast clips its content at the padding, so half the bottom padding is
 /// [`toast_body`]'s: room under a button for its focus ring.
 fn toast() -> Notification {
     const RADIUS: f32 = ui::overlay_radius(ui::BORDER + 12.);

@@ -1,4 +1,4 @@
-//! The window's title bar, drawn by gpui-kit's `TitleBar`, which also moves the window. Every
+//! The window's title bar, built on `crate::ui::TitleBar`, which also moves the window. Every
 //! interactive child occludes, so a click on it is a click and not the start of a window drag.
 
 use gpui::{
@@ -7,16 +7,11 @@ use gpui::{
     transparent_black,
 };
 
-#[cfg(target_os = "linux")]
-use super::linux_bar::LinuxBar as TitleBar;
 use crate::components::{SURFACE_PAD, avatar::stable_hash, tokens::MARK_COLORS};
 use crate::scale::u;
-use crate::ui::ActiveTheme as _;
-#[cfg(not(target_os = "linux"))]
-use crate::ui::TitleBar;
+use crate::ui::{ActiveTheme as _, TitleBar};
 
-/// Taller than the kit's 34 px, so the Lobby's name and the label breathe;
-/// toasts start below it.
+/// Tall enough that the Lobby's name and label breathe; toasts start below it.
 pub const TITLE_BAR_HEIGHT: f32 = 40.;
 
 actions!(
@@ -102,9 +97,8 @@ impl RenderOnce for AppTitleBar {
         } else {
             cx.theme().title_bar
         };
-        // The kit's bar never shrinks below its content, so a long Lobby name pushed the bell and
-        // the window controls off the window. Laid out absolutely, our row adds nothing to the
-        // bar's width: it gets the space left of the window controls.
+        // Laid out in a flex row that shrinks to fit, our content never pushes the bell or window
+        // controls off the window: it gets the space left of the window controls.
         let left = div()
             .debug_selector(|| "title-bar-left".into())
             .flex_1()
@@ -133,7 +127,7 @@ impl RenderOnce for AppTitleBar {
             .child(left)
             .child(right);
         TitleBar::new()
-            // Without this the kit closes the window outright on Linux, past the Shell's hook.
+            // Forward Linux title-bar close clicks through the Shell's close hook.
             .on_close_window(|_, window, cx| {
                 window.dispatch_action(CloseRequested.boxed_clone(), cx);
             })

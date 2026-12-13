@@ -3,8 +3,8 @@
 //! latest" and "New Messages" pill floating over the foot, so nothing moves when they come and
 //! go. Each text Message stands on its own surface; attachments stand beside it on the same side.
 //!
-//! The list is gpui-kit's `MessageScroller`, bottom-aligned so a short chat sits above the
-//! composer. Rows are diffed against the last frame's (common prefix and suffix), so a Message
+//! The list is `ui::message_scroller::MessageScroller`, bottom-aligned so a short chat sits above
+//! the composer. Rows are diffed against the last frame's (common prefix and suffix), so a Message
 //! arriving, a pending one confirmed or a page prepended re-measures only what changed.
 
 mod highlight;
@@ -503,7 +503,7 @@ impl Feed {
             }
         }
         // What the Member is reading stays in sight: the Message at the top of the view, or,
-        // above the first Message (at the History row), the first Message in view. The kit
+        // above the first Message (at the History row), the first Message in view. The list
         // scrolls to a row's top only, and a splice over the top row drops its offset.
         let (mut held, mut to) = (None, None);
         if !to_end
@@ -532,7 +532,7 @@ impl Feed {
         }
         match held {
             // The rows above and below the one at the top are spliced apart, so the list keeps
-            // it and its offset. The kit measures it again as the second splice's neighbour.
+            // it and its offset, measuring it again as the second splice's neighbour.
             Some((ix, at)) => {
                 let below = old.len() - suffix - ix - 1;
                 let (above, after) = (at - prefix, new.len() - suffix - at - 1);

@@ -1184,8 +1184,8 @@ impl Render for ShareView {
                     .child(picture)
                     .into_any_element()
             }
-            // Explicit pixels: the kit's image takes its intrinsic aspect ratio, so a percentage
-            // size would grow past the tile and crop the picture.
+            // Explicit pixels: `img` takes its intrinsic aspect ratio, so a percentage size would
+            // grow past the tile and crop the picture.
             Some(PaintedFrame::Fallback(image)) => {
                 let picture = img(image)
                     .object_fit(ObjectFit::Contain)

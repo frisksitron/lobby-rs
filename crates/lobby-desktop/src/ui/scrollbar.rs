@@ -8,10 +8,13 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Corners, ElementId, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderOnce, ScrollDelta,
-    ScrollEvent, ScrollHandle, Size, Styled as _, Window, canvas, fill, hsla, point, px, size,
+    App, Bounds, Corners, DispatchPhase, ElementId, Hitbox, HitboxBehavior, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderOnce,
+    ScrollDelta, ScrollEvent, ScrollHandle, Size, Styled as _, Window, canvas, fill, point, px,
+    size,
 };
+
+use super::theme::{Colorize as _, Theme};
 
 /// Default track lane width in logical pixels (scaled by the window rem size at paint time).
 const DEFAULT_TRACK_W: f32 = 10.;
@@ -192,6 +195,209 @@ pub fn offset_from_thumb_pos(
     -progress * max_offset
 }
 
+/// Persistent drag/activity state for a vertical overlay scrollbar hosted outside [`Scrollbar`]
+/// (such as [`crate::ui::message_scroller::MessageScroller`]).
+#[derive(Default)]
+pub(crate) struct VerticalOverlayState {
+    dragging: bool,
+    grab_offset: f32,
+    last_offset_y: Option<f32>,
+    last_activity: Option<Instant>,
+    hide_scheduled_for: Option<Instant>,
+}
+
+/// Callbacks connecting [`paint_vertical_overlay`] to an arbitrary vertical scroll backend.
+pub(crate) struct VerticalOverlayTarget {
+    pub viewport_h: f32,
+    pub offset_y: f32,
+    pub max_y: f32,
+    pub get_max_y: Rc<dyn Fn() -> f32>,
+    pub set_offset_y: Rc<dyn Fn(f32)>,
+    pub on_drag_start: Rc<dyn Fn()>,
+    pub on_drag_end: Rc<dyn Fn(&mut App)>,
+}
+
+/// Inserts the vertical overlay scrollbar track hitbox at prepaint time when `max_y` overflows.
+pub(crate) fn prepaint_vertical_track(
+    bounds: Bounds<Pixels>,
+    max_y: f32,
+    window: &mut Window,
+) -> Option<(Bounds<Pixels>, Hitbox)> {
+    let scale = f32::from(window.rem_size()) / crate::scale::BASE_REM;
+    let track_w = px(DEFAULT_TRACK_W * scale); // px: overlay scrollbar track lane
+    (max_y > 0.5).then(|| {
+        let rect = Bounds::new(
+            point(bounds.right() - track_w, bounds.top()),
+            size(track_w, bounds.size.height),
+        );
+        let hitbox = window.insert_hitbox(rect, HitboxBehavior::Normal);
+        (rect, hitbox)
+    })
+}
+
+/// Paints a vertical overlay scrollbar thumb and wires drag listeners using Lobby's theme colors
+/// and coalesced fade-out timer.
+pub(crate) fn paint_vertical_overlay(
+    track: Bounds<Pixels>,
+    hitbox: &Hitbox,
+    mode: ScrollbarMode,
+    state: Rc<RefCell<VerticalOverlayState>>,
+    target: VerticalOverlayTarget,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = f32::from(window.rem_size()) / crate::scale::BASE_REM;
+    let thumb_w = px(DEFAULT_THUMB_W * scale); // px: scrollbar thumb thickness
+    let thumb_inset = px(DEFAULT_THUMB_INSET * scale); // px: scrollbar edge inset
+    let thumb_radius = thumb_w / 2.;
+    let min_thumb = DEFAULT_MIN_THUMB * scale;
+
+    let Some(geom) = thumb_geometry(
+        target.viewport_h,
+        target.max_y,
+        target.offset_y,
+        f32::from(track.size.height),
+        min_thumb,
+    ) else {
+        return;
+    };
+
+    let now = cx.background_executor().now();
+    let (dragging, recent, hide_delay) = {
+        let mut st = state.borrow_mut();
+        if st
+            .last_offset_y
+            .is_some_and(|prev| (prev - target.offset_y).abs() > 0.5)
+        {
+            st.last_activity = Some(now);
+        }
+        st.last_offset_y = Some(target.offset_y);
+        let elapsed = st.last_activity.map(|at| now.saturating_duration_since(at));
+        let recent = elapsed.is_some_and(|d| d < REVEAL_FOR);
+        let delay = if mode != ScrollbarMode::Always
+            && recent
+            && !st.dragging
+            && st.hide_scheduled_for != st.last_activity
+        {
+            st.hide_scheduled_for = st.last_activity;
+            elapsed.map(|d| REVEAL_FOR.saturating_sub(d))
+        } else {
+            None
+        };
+        (st.dragging, recent, delay)
+    };
+    if let Some(delay) = hide_delay {
+        let handle = window.window_handle();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = handle.update(cx, |_, window, _| window.refresh());
+        })
+        .detach();
+    }
+
+    let hovered = hitbox.is_hovered(window);
+    let show = match mode {
+        ScrollbarMode::Always => true,
+        ScrollbarMode::Hover | ScrollbarMode::Scrolling => hovered || dragging || recent,
+    };
+    let thumb_bounds = Bounds::new(
+        point(
+            track.right() - thumb_inset - thumb_w,
+            track.top() + px(geom.offset), // px: computed thumb pixel offset
+        ),
+        size(thumb_w, px(geom.length)), // px: computed thumb pixel length
+    );
+
+    if show {
+        let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
+        let color = if dragging || hovered {
+            theme.scrollbar_thumb_hover
+        } else {
+            theme.scrollbar_thumb
+        };
+        window.paint_quad(fill(thumb_bounds, color).corner_radii(Corners::all(thumb_radius)));
+    }
+
+    let sb_down = Rc::clone(&state);
+    let get_max_down = Rc::clone(&target.get_max_y);
+    let set_down = Rc::clone(&target.set_offset_y);
+    let on_start = Rc::clone(&target.on_drag_start);
+    window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble
+            || ev.button != MouseButton::Left
+            || !track.contains(&ev.position)
+        {
+            return;
+        }
+        on_start();
+        let grab_offset = if thumb_bounds.contains(&ev.position) {
+            f32::from(ev.position.y - thumb_bounds.top())
+        } else {
+            let pos = f32::from(ev.position.y - track.top()) - geom.length / 2.;
+            let next_y = offset_from_thumb_pos(
+                pos,
+                f32::from(track.size.height),
+                geom.length,
+                get_max_down(),
+            );
+            set_down(next_y);
+            geom.length / 2.
+        };
+        let mut st = sb_down.borrow_mut();
+        st.dragging = true;
+        st.grab_offset = grab_offset;
+        window.refresh();
+        cx.stop_propagation();
+    });
+
+    let sb_move = Rc::clone(&state);
+    let get_max_move = target.get_max_y;
+    let set_move = target.set_offset_y;
+    let end_move = Rc::clone(&target.on_drag_end);
+    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        let (dragging, grab) = {
+            let st = sb_move.borrow();
+            (st.dragging, st.grab_offset)
+        };
+        if !dragging {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            sb_move.borrow_mut().dragging = false;
+            end_move(cx);
+            return;
+        }
+        let pos = f32::from(ev.position.y - track.top()) - grab;
+        let next_y = offset_from_thumb_pos(
+            pos,
+            f32::from(track.size.height),
+            geom.length,
+            get_max_move(),
+        );
+        set_move(next_y);
+        window.refresh();
+    });
+
+    let sb_up = state;
+    let end_up = target.on_drag_end;
+    window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+            return;
+        }
+        let was_dragging = {
+            let mut st = sb_up.borrow_mut();
+            std::mem::replace(&mut st.dragging, false)
+        };
+        if was_dragging {
+            end_up(cx);
+            window.refresh();
+        }
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragAxis {
     Vertical,
@@ -302,18 +508,19 @@ impl RenderOnce for Scrollbar {
                 .min_length
                 .unwrap_or_else(|| px(DEFAULT_MIN_THUMB * scale)), // px: canvas quad metrics
         );
-        let track_color = self.style.track.color.unwrap_or(hsla(0., 0., 1., 0.04));
-        let thumb_color = self.style.thumb.color.unwrap_or(hsla(0., 0., 1., 0.28));
+        let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
+        let track_color = self.style.track.color.unwrap_or(theme.hover_wash);
+        let thumb_color = self.style.thumb.color.unwrap_or(theme.scrollbar_thumb);
         let thumb_hover = self
             .style
             .thumb
             .hover_color
-            .unwrap_or(hsla(0., 0., 1., 0.44));
+            .unwrap_or(theme.scrollbar_thumb_hover);
         let thumb_active = self
             .style
             .thumb
             .active_color
-            .unwrap_or(hsla(0., 0., 1., 0.58));
+            .unwrap_or_else(|| theme.scrollbar_thumb_hover.lighten(0.12));
 
         let axis = self.axis;
         let mode = self.mode;
@@ -482,7 +689,7 @@ impl RenderOnce for Scrollbar {
                 let scroll_down = scroll_paint.clone();
                 let state_down = state.clone();
                 window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-                    if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                    if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
                         return;
                     }
                     if let Some((track, thumb, geom)) = v_thumb
@@ -542,7 +749,7 @@ impl RenderOnce for Scrollbar {
                 let scroll_move = scroll_paint.clone();
                 let state_move = state.clone();
                 window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, _cx| {
-                    if phase != gpui::DispatchPhase::Bubble {
+                    if phase != DispatchPhase::Bubble {
                         return;
                     }
                     let drag = {
@@ -594,7 +801,7 @@ impl RenderOnce for Scrollbar {
 
                 let state_up = state.clone();
                 window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, _cx| {
-                    if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                    if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
                         return;
                     }
                     if state_up.borrow_mut().drag.take().is_some() {
@@ -623,7 +830,7 @@ impl ScrollableMask {
             scroll: scroll.clone(),
             translate_vertical_wheel: false,
             fade_width: None,
-            fade_color: hsla(0., 0., 0., 0.24),
+            fade_color: gpui::black().opacity(0.24),
         }
     }
 
@@ -702,7 +909,7 @@ impl RenderOnce for ScrollableMask {
                 if translate_wheel {
                     let scroll_wheel = scroll.clone();
                     window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
-                        if phase != gpui::DispatchPhase::Bubble || !bounds.contains(&ev.position) {
+                        if phase != DispatchPhase::Bubble || !bounds.contains(&ev.position) {
                             return;
                         }
                         let max_x = f32::from(scroll_wheel.max_offset().x);

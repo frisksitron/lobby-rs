@@ -183,7 +183,7 @@ impl MemberList {
         let subscriptions = vec![
             cx.subscribe(&volume, |this, _, ev: &SliderEvent, cx| {
                 if let SliderEvent::Change(value) = ev {
-                    this.set_open_member_volume(Volume::new(value.start().round() as u16), cx);
+                    this.set_open_member_volume(Volume::new(value.round() as u16), cx);
                 }
             }),
             cx.observe(&volume, |_, _, cx| cx.notify()),

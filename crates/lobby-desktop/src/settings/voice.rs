@@ -323,7 +323,7 @@ impl VoiceSettingsView {
             ),
             cx.subscribe(&controls.gain, |this, _, ev: &SliderEvent, cx| {
                 if let SliderEvent::Change(value) = ev {
-                    this.change(VoiceChange::Gain(value.start() / PERCENT_MAX), cx);
+                    this.change(VoiceChange::Gain(value / PERCENT_MAX), cx);
                 }
             }),
             cx.subscribe(
@@ -843,7 +843,7 @@ impl VoiceSection {
             MicGain::Level(_) => true,
             MicGain::Reading => false,
         };
-        let percent = self.controls.gain.read(cx).value().start().round() as u16;
+        let percent = self.controls.gain.read(cx).value().round() as u16;
         div()
             .flex()
             .items_center()

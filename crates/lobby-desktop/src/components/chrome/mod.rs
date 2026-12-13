@@ -1,8 +1,6 @@
-//! Window chrome: title bar, Lobby switcher, update pill and Linux window decorations.
+//! Window chrome: title bar, Lobby switcher, and update pill.
 
 pub mod bar_button;
-#[cfg(target_os = "linux")]
-pub(crate) mod linux_bar;
 pub mod lobby_switcher;
 pub mod title_bar;
 pub mod update_pill;

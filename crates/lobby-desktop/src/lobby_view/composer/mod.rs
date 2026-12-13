@@ -381,9 +381,9 @@ impl ComposerView {
         }
     }
 
-    /// The field's text goes to the Lobbies. The kit's `set_value` raises no change event, so
-    /// typing and [`Self::set_text`] both call this. During an edit the field holds the Message,
-    /// so the draft it set aside is what is kept.
+    /// The field's text goes to the Lobbies. `set_value` raises no change event, so typing and
+    /// [`Self::set_text`] both call this. During an edit the field holds the Message, so the draft
+    /// it set aside is what is kept.
     fn remember_text(&self, cx: &mut Context<Self>) {
         let Some(origin) = self.session.read(cx).origin().cloned() else {
             return;

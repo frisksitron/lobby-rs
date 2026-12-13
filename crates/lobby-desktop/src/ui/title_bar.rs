@@ -5,7 +5,7 @@
 //! spacing, and [`window_paddings`] / [`window_corner_radii`] so backdrops and pages fit inside
 //! client-side decoration shadow margins.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::OnceLock};
 
 use gpui::{
     AnyElement, App, ClickEvent, Corners, Decorations, Edges, InteractiveElement as _, IntoElement,
@@ -17,6 +17,7 @@ use gpui::{
 use crate::scale::u;
 use crate::ui::icons::IconName;
 use crate::ui::style::{InteractiveElementExt as _, under};
+use crate::ui::surface::SURFACE_PAD;
 use crate::ui::test_probe::TestSupportExt as _;
 use crate::ui::theme::Theme;
 
@@ -171,6 +172,32 @@ impl ParentElement for TitleBar {
     }
 }
 
+/// The portal's `button-layout` is GNOME's own setting: beside KDE's portal a GTK one is often
+/// installed and answers with the schema default (`appmenu:close`), leaving a Plasma window with
+/// no minimize or maximize. Only query the portal layout on GNOME; other desktops use GPUI's
+/// default layout.
+fn linux_button_layout(cx: &App) -> WindowButtonLayout {
+    static GNOME: OnceLock<bool> = OnceLock::new();
+    let gnome = *GNOME.get_or_init(|| {
+        std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| {
+            desktops
+                .split(':')
+                .any(|desktop| desktop.eq_ignore_ascii_case("GNOME"))
+        })
+    });
+    match cx.button_layout() {
+        Some(layout) if gnome => layout,
+        _ => WindowButtonLayout {
+            left: [None; 3],
+            right: [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close),
+            ],
+        },
+    }
+}
+
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
@@ -187,14 +214,7 @@ impl RenderOnce for TitleBar {
             && !fullscreen;
 
         let (linux_left, linux_right) = if show_linux_controls {
-            let layout = cx.button_layout().unwrap_or(WindowButtonLayout {
-                left: [None; 3],
-                right: [
-                    Some(WindowButton::Minimize),
-                    Some(WindowButton::Maximize),
-                    Some(WindowButton::Close),
-                ],
-            });
+            let layout = linux_button_layout(cx);
             let offered = window.window_controls();
             let build_side = |buttons: [Option<WindowButton>; 3]| -> Vec<AnyElement> {
                 buttons
@@ -261,7 +281,10 @@ impl RenderOnce for TitleBar {
             .when(macos_left_pad, |d| d.pl(u(MACOS_TRAFFIC_LIGHT_PAD)))
             .children(self.children);
 
-        bar.when(has_linux_left, |b| {
+        bar.when(cfg!(target_os = "linux") && !has_linux_left, |b| {
+            b.pl(u(SURFACE_PAD))
+        })
+        .when(has_linux_left, |b| {
             b.child(
                 div()
                     .flex()

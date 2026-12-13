@@ -389,7 +389,7 @@ fn watch_block(
 /// and disabled at 100, over the slider.
 fn volume_block(slider: &Entity<SliderState>, reset: Option<Press>, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let percent = slider.read(cx).value().start().round() as u16;
+    let percent = slider.read(cx).value().round() as u16;
     let off_default = percent != Volume::DEFAULT.percent();
     div()
         .id("member-volume")

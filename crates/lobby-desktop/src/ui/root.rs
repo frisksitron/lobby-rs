@@ -26,7 +26,7 @@ use crate::ui::dialog::{
 use crate::ui::focus::{restore_window_focus, set_window_root};
 use crate::ui::focus_trap;
 use crate::ui::focus_visible::FocusVisible;
-use crate::ui::motion_core::{Leaving, reduced_motion};
+use crate::ui::motion::{Leaving, reduced_motion};
 use crate::ui::style::under;
 use crate::ui::theme::Theme;
 use crate::ui::toast::{Notification, NotificationId, ToastLayer};

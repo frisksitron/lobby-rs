@@ -525,7 +525,7 @@ impl MemberList {
 
     /// Where the card's slider stands, in percent, for the automation model.
     pub fn open_panel_volume(&self, cx: &App) -> u16 {
-        self.volume.read(cx).value().start().round() as u16
+        self.volume.read(cx).value().round() as u16
     }
 
     /// The open Member Card, drawn at the pointer and above everything, whether the list is on

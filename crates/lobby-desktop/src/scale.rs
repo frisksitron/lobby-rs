@@ -11,7 +11,7 @@ use crate::ui::{theme::ActiveTheme as _, title_bar::window_paddings};
 
 /// The rem size at 100%.
 pub const BASE_REM: f32 = 16.;
-/// The kit's monospace size at 100%.
+/// Monospace font size at 100%.
 pub const BASE_MONO: f32 = 13.;
 /// The one control corner, in design pixels. Surface corners add their inset to this.
 pub const CONTROL_RADIUS: f32 = 8.;

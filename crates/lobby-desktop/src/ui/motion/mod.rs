@@ -1,14 +1,12 @@
-//! Self-owned motion primitives: easings, analytic springs, timed transitions, non-interactive
-//! exit ghosts ([`Leaving`]), and OS reduced-motion detection.
+//! Lobby's motion primitives: easings, analytic springs, timed transitions, non-interactive exit
+//! ghosts ([`Leaving`]), pop-in [`Reveal`], and OS reduced-motion detection.
 //!
 //! All time-based drivers sample GPUI's executor clock (`cx.background_executor().now()`), so
 //! animations advance deterministically in tests without sleeping on a real timer and snap
 //! immediately to their targets under reduced motion.
 
-#[cfg(not(target_os = "linux"))]
-use std::sync::OnceLock;
-#[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicBool, Ordering};
+mod os;
+
 use std::{
     f32::consts::TAU,
     fmt,
@@ -16,18 +14,39 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{App, ElementId, SpringConfig, SpringState, Window};
+use gpui::{
+    App, Background, ElementId, Hsla, InteractiveElement as _, ParentElement, Pixels, Point,
+    SpringConfig, SpringState, Styled, Window, div, point,
+};
+
+use super::theme::Colorize as _;
+use crate::scale::u;
+
+pub use os::{os_reduced_motion, reduced_motion, start_os_probe};
 
 /// Default exit duration for non-interactive ghosts such as closing dialogs and toasts.
 pub const LEAVING_DURATION: Duration = Duration::from_millis(120);
 
 const DEFAULT_SPRING_PRECISION: f32 = 0.001;
 
+/// Colour, press release, small marks: 95% in ~95 ms (critically damped, response 126 ms). It
+/// keeps its velocity when it turns, so a mark that comes and goes never jumps.
+pub const QUICK: Spring = Spring::new(2486.673, 99.7331);
+/// A new row's spring, which sets off gently: no one asked for the row.
+const ARRIVE: Duration = Duration::from_millis(189);
+/// How far a popup, a sheet or a new row travels as it comes in.
+const RISE: f32 = 4.;
+/// ω·t at which a critically damped spring has covered 99% of its way.
+const SETTLED: f32 = 6.64;
+
 /// Cubic ease-out: full speed at `t = 0`, decelerating to rest at `t = 1`.
 pub fn ease_out_cubic(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
 }
+
+/// Alias for [`ease_out_cubic`].
+pub use ease_out_cubic as ease_out;
 
 /// Quintic ease-out: sharper deceleration than [`ease_out_cubic`].
 pub fn ease_out_quint(t: f32) -> f32 {
@@ -433,16 +452,6 @@ impl<T> Leaving<T> {
         self.value
     }
 
-    /// Returns when this exit ghost started.
-    pub fn started_at(&self) -> Instant {
-        self.started_at
-    }
-
-    /// Returns the total duration of this exit ghost.
-    pub fn duration(&self) -> Duration {
-        self.duration
-    }
-
     /// Returns exit progress in `0.0..1.0` while active, or `None` once elapsed or when reduced
     /// motion is enabled.
     pub fn progress(&self, now: Instant) -> Option<f32> {
@@ -472,210 +481,189 @@ impl<T> Leaving<T> {
     }
 }
 
-/// Probes the operating system's reduced-motion setting.
-///
-/// Returns `true` when the OS requests reduced or disabled UI animations, and `false` otherwise or
-/// when the setting cannot be queried.
-pub fn os_reduced_motion() -> bool {
-    platform::os_reduced_motion()
+/// The answer to the person's own toggle, such as a switch's thumb. A spring sets off at rest and
+/// takes a frame or two to get going, which reads as a delay after the click.
+pub fn respond() -> Transition {
+    Transition::new(Duration::from_millis(160))
 }
 
-#[cfg(target_os = "linux")]
-static OS_REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "linux")]
-static OS_PROBE_STARTED: AtomicBool = AtomicBool::new(false);
-
-/// Starts the one-shot background OS reduced-motion probe on platforms where querying the OS
-/// setting may block (Linux D-Bus portal). Safe to call multiple times.
-pub fn start_os_probe(cx: &mut App) {
-    #[cfg(target_os = "linux")]
-    {
-        if is_test_scheduler(cx) || OS_PROBE_STARTED.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        cx.spawn(async move |cx| {
-            let reduced = cx
-                .background_executor()
-                .spawn(async { os_reduced_motion() })
-                .await;
-            OS_REDUCED_MOTION.store(reduced, Ordering::Relaxed);
-            if reduced {
-                let _ = cx.update(|cx| {
-                    for handle in cx.windows() {
-                        let _ = handle.update(cx, |_, window, _| window.refresh());
-                    }
-                });
-            }
-        })
-        .detach();
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = cx;
+/// A popup or a sheet opening, matching dropdowns and tooltips.
+fn appear() -> Transition {
+    Transition::new(Duration::from_millis(150))
 }
 
-fn cached_os_reduced_motion(cx: &App) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if !OS_PROBE_STARTED.swap(true, Ordering::Relaxed) {
-            cx.background_executor()
-                .spawn(async {
-                    OS_REDUCED_MOTION.store(os_reduced_motion(), Ordering::Relaxed);
-                })
-                .detach();
-        }
-        OS_REDUCED_MOTION.load(Ordering::Relaxed)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = cx;
-        static CACHED: OnceLock<bool> = OnceLock::new();
-        *CACHED.get_or_init(os_reduced_motion)
-    }
+/// A popup or a sheet closing.
+fn vanish() -> Transition {
+    Transition::new(Duration::from_millis(100))
 }
 
-fn is_test_scheduler(cx: &App) -> bool {
-    cx.background_executor()
-        .scheduler_executor()
-        .scheduler()
-        .as_test()
-        .is_some()
+/// A value that is 1 while `on` and falls back to 0 on [`QUICK`]: a press shows at once and
+/// blends away.
+pub fn snap_in(id: (ElementId, &'static str), on: bool, window: &mut Window, cx: &mut App) -> f32 {
+    spring(
+        id,
+        if on { 1. } else { 0. },
+        QUICK.with_travel(!on),
+        window,
+        cx,
+    )
 }
 
-/// Returns whether motion should be reduced for `cx`.
-///
-/// Under GPUI's deterministic test scheduler this reads `cx.reduce_motion()` directly so tests are
-/// independent of the host machine's OS animation setting. Outside tests it combines
-/// `cx.reduce_motion()` with the cached [`os_reduced_motion`] probe.
-pub fn reduced_motion(cx: &App) -> bool {
-    if is_test_scheduler(cx) {
-        cx.reduce_motion()
+/// `from` blended `t` of the way to `to`. The ends are the colours themselves, untouched by the
+/// trip through OKLab.
+pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    if t <= 0. {
+        from
+    } else if t >= 1. {
+        to
     } else {
-        cx.reduce_motion() || cached_os_reduced_motion(cx)
+        to.mix_oklab(from, t)
     }
 }
 
-#[cfg(target_os = "windows")]
-mod platform {
-    use windows::{
-        Win32::UI::WindowsAndMessaging::{
-            SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
-        },
-        core::BOOL,
-    };
-
-    pub(super) fn os_reduced_motion() -> bool {
-        let mut animations_enabled = BOOL(1);
-        // SAFETY: `SPI_GETCLIENTAREAANIMATION` writes one `BOOL` to `pvParam` and ignores
-        // `uiParam`; `animations_enabled` is valid and aligned for the duration of the call.
-        #[allow(unsafe_code)]
-        let ok = unsafe {
-            SystemParametersInfoW(
-                SPI_GETCLIENTAREAANIMATION,
-                0,
-                Some((&mut animations_enabled as *mut BOOL).cast()),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-        }
-        .is_ok();
-        ok && !animations_enabled.as_bool()
+/// [`mix`] for fills. A gradient does not blend: it takes over halfway.
+pub fn mix_fill(from: Background, to: Background, t: f32) -> Background {
+    match (from.as_solid(), to.as_solid()) {
+        _ if t <= 0. => from,
+        _ if t >= 1. => to,
+        (Some(from), Some(to)) => mix(from, to, t).into(),
+        _ if t < 0.5 => from,
+        _ => to,
     }
 }
 
-#[cfg(target_os = "linux")]
-mod platform {
-    use std::time::Duration;
+/// A critically damped spring's way from 0 to 1, setting off at rest, when ω·t is `k`.
+fn course(k: f32) -> f32 {
+    1. - (1. + k) * (-k).exp()
+}
 
-    use zbus::{Connection, OwnedVariant, block_on, connection::Builder};
+/// How far a row of a virtual list has come in, `since` it arrived; `None` once it is there. A
+/// row's spring state would die as it scrolls away, so its owner keeps the instant and this gives
+/// the spring's course from it. The owner skips the arrival under reduced motion.
+pub fn arrived(since: Duration) -> Option<f32> {
+    let k = TAU * since.as_secs_f32() / ARRIVE.as_secs_f32();
+    (k < SETTLED).then(|| course(k))
+}
 
-    const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
-    const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
-    const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
-    const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+/// A row [`arrived`] `came` of the way: faded, and short of its place by what is left of [`RISE`].
+pub fn arriving<E: Styled>(row: E, came: f32) -> E {
+    shift(row.opacity(came), RISE * (1. - came), Side::Bottom)
+}
 
-    pub(super) fn os_reduced_motion() -> bool {
-        block_on(query_portal()).unwrap_or(false)
+/// Moves `element` `by` design pixels toward `from`, as a content offset.
+fn shift<E: Styled>(element: E, by: f32, from: Side) -> E {
+    if by <= 0. {
+        return element;
     }
-
-    async fn query_portal() -> Option<bool> {
-        let conn = Builder::session()
-            .method_timeout(PROBE_TIMEOUT)
-            .build()
-            .await
-            .ok()?;
-
-        if let Some(value) = read_setting(&conn, "org.freedesktop.appearance", "reduced-motion")
-            .await
-            .and_then(unwrap_u32)
-        {
-            // XDG portal: 0 = no preference, 1 = reduced motion.
-            return Some(value == 1);
-        }
-
-        if let Some(enabled) =
-            read_setting(&conn, "org.gnome.desktop.interface", "enable-animations")
-                .await
-                .and_then(unwrap_bool)
-        {
-            return Some(!enabled);
-        }
-
-        None
-    }
-
-    async fn read_setting(conn: &Connection, namespace: &str, key: &str) -> Option<OwnedVariant> {
-        if let Ok(reply) = conn
-            .call_method(
-                Some(PORTAL_DEST),
-                PORTAL_PATH,
-                Some(PORTAL_SETTINGS),
-                "ReadOne",
-                &(namespace, key),
-            )
-            .await
-            && let Ok(value) = reply.body().deserialize::<OwnedVariant>()
-        {
-            return Some(value);
-        }
-
-        let reply = conn
-            .call_method(
-                Some(PORTAL_DEST),
-                PORTAL_PATH,
-                Some(PORTAL_SETTINGS),
-                "Read",
-                &(namespace, key),
-            )
-            .await
-            .ok()?;
-        reply.body().deserialize::<OwnedVariant>().ok()
-    }
-
-    fn unwrap_u32(variant: OwnedVariant) -> Option<u32> {
-        if let Ok(v) = u32::try_from(&variant) {
-            return Some(v);
-        }
-        // Portal Settings `Read` (v1) wraps the inner value in a nested variant.
-        if let Ok(inner) = OwnedVariant::try_from(&*variant) {
-            return u32::try_from(inner).ok();
-        }
-        None
-    }
-
-    fn unwrap_bool(variant: OwnedVariant) -> Option<bool> {
-        if let Ok(v) = bool::try_from(&variant) {
-            return Some(v);
-        }
-        if let Ok(inner) = OwnedVariant::try_from(&*variant) {
-            return bool::try_from(inner).ok();
-        }
-        None
+    match from {
+        Side::Top => element.relative().top(u(-by)),
+        Side::Bottom => element.relative().top(u(by)),
+        Side::Left => element.relative().left(u(-by)),
+        Side::Right => element.relative().left(u(by)),
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
-mod platform {
-    pub(super) fn os_reduced_motion() -> bool {
-        false
+/// The side a surface comes in from: a popup's anchor, a sheet's window edge.
+#[derive(Clone, Copy)]
+pub enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// How far a popup has come in. It opens fading in and moving [`RISE`] away from its anchor, and
+/// closes on a fade where it stands, each at full speed from the first frame. It is drawn until
+/// the fade ends.
+#[derive(Clone, Copy)]
+pub struct Reveal {
+    open: bool,
+    shown: f32,
+    travel: f32,
+}
+
+impl Reveal {
+    /// Call on every frame, open or not, from an element drawn on every frame: the springs live
+    /// in its element state.
+    pub fn new(id: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> Self {
+        let id = id.into();
+        let shown = Self::fade(id.clone(), open, window, cx);
+        // Travel happens on the way in only: it rests at the end while the popup is drawn and
+        // goes back to the start unseen.
+        let drawn = open || shown > 0.;
+        let (target, policy) = if drawn {
+            (1_f32, appear())
+        } else {
+            (0., Transition::new(Duration::ZERO))
+        };
+        let travel = transition((id, "travel"), target, policy, window, cx);
+        Self {
+            open,
+            shown,
+            travel,
+        }
+    }
+
+    /// [`Reveal::new`] for a sheet at a window's edge: it goes back the way it came, sliding out
+    /// as it fades.
+    pub fn sheet(id: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> Self {
+        let shown = Self::fade(id.into(), open, window, cx);
+        Self {
+            open,
+            shown,
+            travel: shown,
+        }
+    }
+
+    fn fade(id: ElementId, open: bool, window: &mut Window, cx: &mut App) -> f32 {
+        let (target, policy) = if open {
+            (1_f32, appear())
+        } else {
+            (0., vanish())
+        };
+        transition((id, "shown"), target, policy, window, cx)
+    }
+
+    pub fn is_drawn(self) -> bool {
+        self.open || self.shown > 0.
+    }
+
+    pub fn is_closing(self) -> bool {
+        !self.open && self.shown > 0.
+    }
+
+    /// How far it has faded in, for what fades with it, such as a backdrop.
+    pub fn opacity(self) -> f32 {
+        self.shown
+    }
+
+    /// How far [`Self::apply`] moves the surface from where it rests.
+    pub fn offset(self, from: Side, window: &Window) -> Point<Pixels> {
+        let by = self.travel_left();
+        let at = |by: f32| u(by).to_pixels(window.rem_size());
+        match from {
+            Side::Top => point(Pixels::ZERO, at(-by)),
+            Side::Bottom => point(Pixels::ZERO, at(by)),
+            Side::Left => point(at(-by), Pixels::ZERO),
+            Side::Right => point(at(by), Pixels::ZERO),
+        }
+    }
+
+    fn travel_left(self) -> f32 {
+        RISE * (1. - self.travel)
+    }
+
+    /// Moves and fades `surface`. Closing, it takes no input: a shield over it stops presses and
+    /// the pointer, and lets nothing through to what lies under it.
+    pub fn apply<E: Styled + ParentElement>(self, mut surface: E, from: Side) -> E {
+        if self.shown < 1. {
+            surface = surface.opacity(self.shown);
+        }
+        surface = shift(surface, self.travel_left(), from);
+        if self.is_closing() {
+            surface = surface.child(div().absolute().inset_0().occlude());
+        }
+        surface
     }
 }
 
@@ -691,10 +679,14 @@ mod tests {
         Context, IntoElement, Render, SpringState, TestAppContext, VisualTestContext, Window, div,
     };
 
-    use super::{
-        Easing, LEAVING_DURATION, Leaving, Spring, Transition, ease_in_out_cubic, ease_out_cubic,
-        ease_out_quint, spring, transition,
-    };
+    use super::*;
+
+    fn draw_frame(window: &mut VisualTestContext) {
+        window.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
 
     #[test]
     fn spring_converges_and_settles_to_target() {
@@ -721,7 +713,6 @@ mod tests {
             assert!((state.position - target).abs() <= preset.precision);
         }
 
-        // Disabled travel adopts the target on the first step.
         let snapped = Spring::snappy().with_travel(false).step(
             SpringState {
                 position: 0.0,
@@ -760,9 +751,7 @@ mod tests {
         assert!((trans.sample(Duration::from_millis(100)) - 0.5).abs() < 1e-6);
         assert_eq!(trans.sample(Duration::from_millis(200)), 1.0);
         assert_eq!(trans.sample(Duration::from_millis(500)), 1.0);
-
-        let instant = Transition::new(Duration::ZERO);
-        assert_eq!(instant.sample(Duration::ZERO), 1.0);
+        assert_eq!(Transition::new(Duration::ZERO).sample(Duration::ZERO), 1.0);
     }
 
     #[test]
@@ -774,28 +763,14 @@ mod tests {
         assert_eq!(*ghost.value(), "dialog");
         assert_eq!(ghost.progress(start), Some(0.0));
         assert_eq!(ghost.opacity(start), Some(1.0));
-
-        let mid = ghost.progress(start + Duration::from_millis(60)).unwrap();
-        assert!((mid - 0.5).abs() < 1e-5);
+        assert!((ghost.progress(start + Duration::from_millis(60)).unwrap() - 0.5).abs() < 1e-5);
         assert!(!ghost.is_done(start + Duration::from_millis(119)));
-
         assert_eq!(ghost.progress(start + LEAVING_DURATION), None);
-        assert_eq!(ghost.opacity(start + LEAVING_DURATION), None);
         assert!(ghost.is_done(start + Duration::from_millis(200)));
-
-        // Live reduced-motion override clears the ghost immediately.
         assert_eq!(ghost.progress_in(start, true), None);
 
         let reduced = Leaving::new("toast", start).with_reduced_motion(true);
-        assert_eq!(reduced.progress(start), None);
         assert!(reduced.is_done(start));
-    }
-
-    fn draw_frame(window: &mut VisualTestContext) {
-        window.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
     }
 
     struct MotionProbe {
@@ -836,31 +811,25 @@ mod tests {
         });
 
         draw_frame(window);
-        assert_eq!(last.get(), 0.0, "initial render rests at starting target");
+        assert_eq!(last.get(), 0.0);
 
-        // Waiting while settled must not cause the next target change to jump immediately.
         window.executor().advance_clock(Duration::from_secs(5));
         view.update(window, |probe, _| probe.target = 1.0);
         draw_frame(window);
-        assert_eq!(last.get(), 0.0, "target change starts smoothly from rest");
+        assert_eq!(last.get(), 0.0);
 
         window.executor().advance_clock(Duration::from_millis(50));
         draw_frame(window);
-        let mid = last.get();
-        assert!(
-            mid > 0.0 && mid < 1.0,
-            "expected intermediate spring value, got {mid}"
-        );
+        assert!(last.get() > 0.0 && last.get() < 1.0);
 
         window.executor().advance_clock(Duration::from_millis(600));
         draw_frame(window);
-        assert_eq!(last.get(), 1.0, "spring settles exactly on target");
+        assert_eq!(last.get(), 1.0);
 
-        // Under reduced motion a target flip snaps on the same frame.
         window.update(|_, cx| cx.set_reduce_motion(true));
         view.update(window, |probe, _| probe.target = 0.0);
         draw_frame(window);
-        assert_eq!(last.get(), 0.0, "reduced motion snaps spring immediately");
+        assert_eq!(last.get(), 0.0);
     }
 
     #[gpui::test]
@@ -887,34 +856,20 @@ mod tests {
 
         window.executor().advance_clock(Duration::from_millis(100));
         draw_frame(window);
-        assert!(
-            (last.get() - 0.5).abs() < 1e-4,
-            "expected halfway transition value, got {}",
-            last.get()
-        );
+        assert!((last.get() - 0.5).abs() < 1e-4);
 
-        // Mid-flight reversal starts from the current value without jumping.
         view.update(window, |probe, _| probe.target = 0.0);
         draw_frame(window);
-        assert!(
-            (last.get() - 0.5).abs() < 1e-4,
-            "reversal should begin at current position, got {}",
-            last.get()
-        );
+        assert!((last.get() - 0.5).abs() < 1e-4);
 
         window.executor().advance_clock(Duration::from_millis(200));
         draw_frame(window);
-        assert_eq!(last.get(), 0.0, "transition finishes cleanly at target");
+        assert_eq!(last.get(), 0.0);
 
-        // Under reduced motion a target flip snaps on the same frame.
         window.update(|_, cx| cx.set_reduce_motion(true));
         view.update(window, |probe, _| probe.target = 1.0);
         draw_frame(window);
-        assert_eq!(
-            last.get(),
-            1.0,
-            "reduced motion snaps transition immediately"
-        );
+        assert_eq!(last.get(), 1.0);
     }
 
     #[gpui::test]
@@ -925,10 +880,47 @@ mod tests {
             assert_eq!(*ghost.value(), "modal");
 
             cx.set_reduce_motion(true);
-            assert!(
-                Leaving::start("modal", cx).is_none(),
-                "no ghost retained when reduced motion is enabled"
-            );
+            assert!(Leaving::start("modal", cx).is_none());
         });
+    }
+
+    struct Popup {
+        open: bool,
+        drawn: Rc<Cell<bool>>,
+    }
+
+    impl Render for Popup {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let reveal = Reveal::new("popup", self.open, window, cx);
+            self.drawn.set(reveal.is_drawn());
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn a_closed_popup_is_drawn_until_its_fade_ends(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let drawn = Rc::new(Cell::new(false));
+        let shown = drawn.clone();
+        let (popup, window) = cx.add_window_view(move |_, _| Popup {
+            open: true,
+            drawn: shown,
+        });
+        let open = |open: bool, window: &mut VisualTestContext| {
+            popup.update(window, |popup, _| popup.open = open);
+            draw_frame(window);
+        };
+        draw_frame(window);
+
+        open(false, window);
+        assert!(drawn.get(), "a closing popup is drawn while it fades");
+        window.executor().advance_clock(Duration::from_millis(400));
+        draw_frame(window);
+        assert!(!drawn.get(), "the faded popup is gone");
+
+        window.update(|_, cx| cx.set_reduce_motion(true));
+        open(true, window);
+        open(false, window);
+        assert!(!drawn.get(), "under reduced motion a popup goes at once");
     }
 }

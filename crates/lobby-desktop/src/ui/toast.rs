@@ -22,7 +22,7 @@ use gpui::{
 
 use crate::scale::u;
 use crate::ui::icons::IconName;
-use crate::ui::motion_core::{Leaving, reduced_motion};
+use crate::ui::motion::{Leaving, reduced_motion};
 use crate::ui::root::Root;
 use crate::ui::style::under;
 use crate::ui::surface::{BORDER, overlay_radius};
@@ -673,7 +673,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::ui::motion_core::LEAVING_DURATION;
+    use crate::ui::motion::LEAVING_DURATION;
     use crate::ui::root::{Root, WindowExt as _};
     use crate::ui::test_probe::{Probe, TestWindowExt as _};
 

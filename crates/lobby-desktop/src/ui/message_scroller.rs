@@ -1,27 +1,19 @@
 //! Bottom-anchored chat list built directly on `gpui::list` with same-frame `Hold` / `Held`
 //! scroll anchoring and a paint-time overlay scrollbar.
 
-use std::{
-    cell::RefCell,
-    ops::Range,
-    panic::Location,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, ops::Range, panic::Location, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Context, Corners, DispatchPhase, Element, ElementId,
-    Entity, FollowMode, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
-    LayoutId, List, ListAlignment, ListOffset, ListScrollEvent, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Refineable as _,
-    Role, Style, StyleRefinement, Styled, WeakEntity, Window, div, fill, list, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, FollowMode,
+    GlobalElementId, Hitbox, InspectorElementId, IntoElement, LayoutId, List, ListAlignment,
+    ListOffset, ListScrollEvent, ListState, ParentElement as _, Pixels, Refineable as _, Role,
+    Style, StyleRefinement, Styled, WeakEntity, Window, div, list, point, px, size,
 };
 use rustc_hash::FxHashMap;
 
-use crate::scale::BASE_REM;
-use crate::ui::{
-    scrollbar::{ScrollbarMode, offset_from_thumb_pos, thumb_geometry},
-    theme::Theme,
+use crate::ui::scrollbar::{
+    ScrollbarMode, VerticalOverlayState, VerticalOverlayTarget, paint_vertical_overlay,
+    prepaint_vertical_track,
 };
 
 /// Default overdraw above and below the viewport so scrolling stays smooth.
@@ -32,12 +24,6 @@ const WIDTH_CHANGE_EPSILON: f32 = 0.5;
 const AT_BOTTOM_EPSILON: f32 = 2.0;
 /// Default item distance from index 0 that fires `on_near_top`.
 const DEFAULT_NEAR_TOP_ITEMS: usize = 3;
-
-const TRACK_W: f32 = 10.;
-const THUMB_W: f32 = 6.;
-const THUMB_INSET: f32 = 2.;
-const MIN_THUMB: f32 = 24.;
-const REVEAL_FOR: Duration = Duration::from_millis(900);
 
 type ScrollCallback = Rc<dyn Fn(&MessageScrollEvent, &mut Window, &mut App)>;
 type NearTopCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -86,15 +72,6 @@ impl Held {
     }
 }
 
-#[derive(Default)]
-struct ScrollbarInteraction {
-    dragging: bool,
-    grab_offset: f32,
-    last_offset_y: Option<f32>,
-    last_activity: Option<Instant>,
-    hide_scheduled_for: Option<Instant>,
-}
-
 /// Persistent state entity for [`MessageScroller`].
 pub struct MessageScrollerState {
     weak: WeakEntity<Self>,
@@ -111,7 +88,7 @@ pub struct MessageScrollerState {
     near_top_armed: bool,
     on_scroll: Option<ScrollCallback>,
     on_near_top: Option<NearTopCallback>,
-    scrollbar: Rc<RefCell<ScrollbarInteraction>>,
+    scrollbar: Rc<RefCell<VerticalOverlayState>>,
 }
 
 impl MessageScrollerState {
@@ -135,7 +112,7 @@ impl MessageScrollerState {
             near_top_armed: true,
             on_scroll: None,
             on_near_top: None,
-            scrollbar: Rc::new(RefCell::new(ScrollbarInteraction::default())),
+            scrollbar: Rc::new(RefCell::new(VerticalOverlayState::default())),
         };
         this.install_scroll_handler();
         this
@@ -782,7 +759,7 @@ pub struct MessageScrollerLayoutState {
     inner: AnyElement,
     list_state: ListState,
     rendered_bounds: Rc<RefCell<FxHashMap<usize, Bounds<Pixels>>>>,
-    scrollbar_state: Rc<RefCell<ScrollbarInteraction>>,
+    scrollbar_state: Rc<RefCell<VerticalOverlayState>>,
 }
 
 pub struct MessageScrollerPrepaintState {
@@ -924,17 +901,8 @@ impl Element for MessageScroller {
             s.sync_after_prepaint(bounds);
         });
 
-        let scale = f32::from(window.rem_size()) / BASE_REM;
-        let track_w = px(TRACK_W * scale); // px: overlay scrollbar track lane
         let max_y = f32::from(layout.list_state.max_offset_for_scrollbar().y);
-        let track = (max_y > 0.5).then(|| {
-            let rect = Bounds::new(
-                point(bounds.right() - track_w, bounds.top()),
-                size(track_w, bounds.size.height),
-            );
-            let hitbox = window.insert_hitbox(rect, HitboxBehavior::Normal);
-            (rect, hitbox)
-        });
+        let track = prepaint_vertical_track(bounds, max_y, window);
 
         MessageScrollerPrepaintState { track }
     }
@@ -956,165 +924,23 @@ impl Element for MessageScroller {
         };
 
         let list_state = layout.list_state.clone();
-        let sb_state = Rc::clone(&layout.scrollbar_state);
-        let scale = f32::from(window.rem_size()) / BASE_REM;
-        let thumb_w = px(THUMB_W * scale); // px: scrollbar thumb thickness
-        let thumb_inset = px(THUMB_INSET * scale); // px: scrollbar edge inset
-        let thumb_radius = thumb_w / 2.;
-        let min_thumb = MIN_THUMB * scale;
-
-        let offset_y = f32::from(list_state.scroll_px_offset_for_scrollbar().y);
-        let max_y = f32::from(list_state.max_offset_for_scrollbar().y);
-        let viewport_h = f32::from(bounds.size.height);
-
-        let Some(geom) = thumb_geometry(
-            viewport_h,
-            max_y,
-            offset_y,
-            f32::from(track.size.height),
-            min_thumb,
-        ) else {
-            return;
-        };
-
-        let now = cx.background_executor().now();
-        let (dragging, recent, hide_delay) = {
-            let mut st = sb_state.borrow_mut();
-            if st
-                .last_offset_y
-                .is_some_and(|prev| (prev - offset_y).abs() > 0.5)
-            {
-                st.last_activity = Some(now);
-            }
-            st.last_offset_y = Some(offset_y);
-            let elapsed = st.last_activity.map(|at| now.saturating_duration_since(at));
-            let recent = elapsed.is_some_and(|d| d < REVEAL_FOR);
-            let delay = if self.scrollbar_mode != ScrollbarMode::Always
-                && recent
-                && !st.dragging
-                && st.hide_scheduled_for != st.last_activity
-            {
-                st.hide_scheduled_for = st.last_activity;
-                elapsed.map(|d| REVEAL_FOR.saturating_sub(d))
-            } else {
-                None
-            };
-            (st.dragging, recent, delay)
-        };
-        if let Some(delay) = hide_delay {
-            let handle = window.window_handle();
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(delay).await;
-                let _ = handle.update(cx, |_, window, _| window.refresh());
-            })
-            .detach();
-        }
-
-        let hovered = hitbox.is_hovered(window);
-        let show = match self.scrollbar_mode {
-            ScrollbarMode::Always => true,
-            ScrollbarMode::Hover | ScrollbarMode::Scrolling => hovered || dragging || recent,
-        };
-
-        let thumb_bounds = Bounds::new(
-            point(
-                track.right() - thumb_inset - thumb_w,
-                track.top() + px(geom.offset), // px: computed thumb pixel offset
-            ),
-            size(thumb_w, px(geom.length)), // px: computed thumb pixel length
-        );
-
-        if show {
-            let (thumb_color, thumb_hover) = cx
-                .try_global::<Theme>()
-                .map(|t| (t.scrollbar_thumb, t.scrollbar_thumb_hover))
-                .unwrap_or_else(|| {
-                    let t = Theme::default();
-                    (t.scrollbar_thumb, t.scrollbar_thumb_hover)
-                });
-            let color = if dragging || hovered {
-                thumb_hover
-            } else {
-                thumb_color
-            };
-            window.paint_quad(fill(thumb_bounds, color).corner_radii(Corners::all(thumb_radius)));
-        }
-
-        // Paint-time scrollbar drag listeners (zero cx.notify during drag unless state changes).
-        let track_rect = *track;
-        let list_down = list_state.clone();
-        let sb_down = Rc::clone(&sb_state);
-        window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble
-                || ev.button != MouseButton::Left
-                || !track_rect.contains(&ev.position)
-            {
-                return;
-            }
-            list_down.scrollbar_drag_started();
-            let grab_offset = if thumb_bounds.contains(&ev.position) {
-                f32::from(ev.position.y - thumb_bounds.top())
-            } else {
-                let target = f32::from(ev.position.y - track_rect.top()) - geom.length / 2.;
-                let next_y = offset_from_thumb_pos(
-                    target,
-                    f32::from(track_rect.size.height),
-                    geom.length,
-                    f32::from(list_down.max_offset_for_scrollbar().y),
-                );
-                list_down.set_offset_from_scrollbar(point(Pixels::ZERO, px(next_y))); // px: drag
-                geom.length / 2.
-            };
-            let mut st = sb_down.borrow_mut();
-            st.dragging = true;
-            st.grab_offset = grab_offset;
-            window.refresh();
-            cx.stop_propagation();
-        });
-
-        let list_move = list_state.clone();
-        let sb_move = Rc::clone(&sb_state);
-        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, _cx| {
-            if phase != DispatchPhase::Bubble {
-                return;
-            }
-            let (dragging, grab) = {
-                let st = sb_move.borrow();
-                (st.dragging, st.grab_offset)
-            };
-            if !dragging {
-                return;
-            }
-            if ev.pressed_button != Some(MouseButton::Left) {
-                sb_move.borrow_mut().dragging = false;
-                list_move.scrollbar_drag_ended();
-                return;
-            }
-            let pos = f32::from(ev.position.y - track_rect.top()) - grab;
-            let next_y = offset_from_thumb_pos(
-                pos,
-                f32::from(track_rect.size.height),
-                geom.length,
-                f32::from(list_move.max_offset_for_scrollbar().y),
-            );
-            list_move.set_offset_from_scrollbar(point(Pixels::ZERO, px(next_y))); // px: drag
-            window.refresh();
-        });
-
-        let list_up = list_state;
-        let sb_up = sb_state;
-        let entity_up = self.state.clone();
-        window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
-                return;
-            }
-            let was_dragging = {
-                let mut st = sb_up.borrow_mut();
-                std::mem::replace(&mut st.dragging, false)
-            };
-            if was_dragging {
-                list_up.scrollbar_drag_ended();
-                entity_up.update(cx, |s, cx| {
+        let list_max = list_state.clone();
+        let list_set = list_state.clone();
+        let list_start = list_state.clone();
+        let list_end = list_state.clone();
+        let entity_end = self.state.clone();
+        let target = VerticalOverlayTarget {
+            viewport_h: f32::from(bounds.size.height),
+            offset_y: f32::from(list_state.scroll_px_offset_for_scrollbar().y),
+            max_y: f32::from(list_state.max_offset_for_scrollbar().y),
+            get_max_y: Rc::new(move || f32::from(list_max.max_offset_for_scrollbar().y)),
+            set_offset_y: Rc::new(move |next_y| {
+                list_set.set_offset_from_scrollbar(point(Pixels::ZERO, px(next_y))); // px: drag
+            }),
+            on_drag_start: Rc::new(move || list_start.scrollbar_drag_started()),
+            on_drag_end: Rc::new(move |cx| {
+                list_end.scrollbar_drag_ended();
+                entity_end.update(cx, |s, cx| {
                     let at_bottom = s.compute_at_bottom();
                     s.scrolled_up = !at_bottom;
                     if at_bottom && s.alignment == ListAlignment::Bottom {
@@ -1124,16 +950,28 @@ impl Element for MessageScroller {
                     }
                     cx.notify();
                 });
-                window.refresh();
-            }
-        });
+            }),
+        };
+
+        paint_vertical_overlay(
+            *track,
+            hitbox,
+            self.scrollbar_mode,
+            Rc::clone(&layout.scrollbar_state),
+            target,
+            window,
+            cx,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::test_probe::{Probe, TestSupportExt as _, TestWindowExt as _};
+    use crate::ui::{
+        Theme,
+        test_probe::{Probe, TestSupportExt as _, TestWindowExt as _},
+    };
     use gpui::{AppContext as _, Render, TestAppContext, px};
 
     struct FeedHarness {

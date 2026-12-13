@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, ops::Deref, rc::Rc, time::Duration};
 use gpui::{App, FontWeight, Global, Hsla, Pixels, Rems, Rgba, SharedString, hsla, px, rems};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::ui::motion_core::Easing;
+use crate::ui::motion::Easing;
 
 const BASE_REM: f32 = 16.;
 const LOOK_JSON: &str = include_str!("../../themes/look.json");

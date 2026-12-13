@@ -1,4 +1,4 @@
-//! Right-click menus. They are the kit's `PopupMenu`, drawn like the Lobby switcher's, so they stay
+//! Right-click menus. They use `ui::PopupMenu`, drawn like the Lobby switcher's, so they stay
 //! inside the window (the OS's own menus do not follow the theme). Every item has an id for the
 //! scenarios to click by.
 

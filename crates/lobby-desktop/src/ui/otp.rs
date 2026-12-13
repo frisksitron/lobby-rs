@@ -11,11 +11,14 @@ use gpui::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement,
     Refineable as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Subscription, Task, Window, div, hsla, prelude::FluentBuilder as _,
+    StyleRefinement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::scale::{CONTROL_RADIUS, u};
-use crate::ui::test_probe::{TestSupportExt as _, TestSupportMetaExt as _};
+use crate::ui::{
+    test_probe::{TestSupportExt as _, TestSupportMetaExt as _},
+    theme::Theme,
+};
 
 /// Default number of cells when constructed via [`OtpState::default_len`].
 pub const DEFAULT_OTP_LEN: usize = 6;
@@ -426,17 +429,18 @@ impl RenderOnce for OtpInput {
         let disabled = self.disabled;
 
         let content: Vec<AnyElement> = if self.children.is_empty() {
+            let theme = cx.try_global::<Theme>().cloned().unwrap_or_default();
             let cell_bg = if disabled {
-                hsla(0., 0., 1., 0.04)
+                theme.disabled_surface
             } else {
-                hsla(0., 0., 1., 0.07)
+                theme.input_background()
             };
-            let border_rest = hsla(0., 0., 1., 0.18);
-            let border_focus = hsla(220. / 360., 0.85, 0.62, 1.0);
+            let border_rest = theme.input;
+            let border_focus = theme.ring;
             let fg = if disabled {
-                hsla(0., 0., 1., 0.45)
+                theme.disabled_foreground
             } else {
-                hsla(0., 0., 1., 0.95)
+                theme.foreground
             };
             let cell_radius = u(CONTROL_RADIUS);
             let cells = (0..len).map(|ix| {
