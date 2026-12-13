@@ -1,6 +1,7 @@
 # Reusable verification gate called by both CI and Release workflows.
-# Every check, lint, test suite, and Android build verification fans out in parallel; downstream
-# release builds wait for `gate` and run no further tests.
+# Every check, lint, test suite, and Android build verification fans out in parallel under one
+# fail-fast matrix: if any leg fails, GitHub Actions cancels the remaining legs immediately and
+# downstream release builds never start.
 name: Verify
 
 on:
@@ -12,34 +13,79 @@ env:
   NEXTEST_PROFILE: ci
 
 jobs:
-  checks:
-    name: Static checks & licenses
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  verify:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: Static checks & licenses
+            os: ubuntu-24.04
+            kind: checks
+            fetch-depth: 0
+            linux-deps: true
+            cache-prefix: verify-checks
+          - name: Clippy (Windows)
+            os: windows-latest
+            kind: clippy
+            fetch-depth: 1
+            linux-deps: false
+            cache-prefix: verify-clippy-win
+          - name: Clippy (Linux)
+            os: ubuntu-24.04
+            kind: clippy
+            fetch-depth: 1
+            linux-deps: true
+            cache-prefix: verify-clippy-linux
+          - name: Tests (Windows)
+            os: windows-latest
+            kind: test
+            fetch-depth: 1
+            linux-deps: false
+            cache-prefix: verify-test-win
+          - name: Tests (Linux)
+            os: ubuntu-24.04
+            kind: test
+            fetch-depth: 1
+            linux-deps: true
+            cache-prefix: verify-test-linux
+          - name: Android compile (FFI + Kotlin)
+            os: ubuntu-24.04
+            kind: android
+            fetch-depth: 1
+            linux-deps: false
+            cache-prefix: verify-android
     steps:
-      # Full history + tags so check-commits inspects subjects since the last tag.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.fetch-depth }}
 
-      - uses: ./.github/actions/setup-linux-deps
+      - if: matrix.linux-deps
+        uses: ./.github/actions/setup-linux-deps
 
-      - name: Toolchain
+      - if: matrix.kind != 'android'
+        name: Toolchain
         run: rustup show active-toolchain
 
-      - uses: Swatinem/rust-cache@v2
+      - if: matrix.kind != 'android'
+        uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: verify-checks
+          prefix-key: ${{ matrix.cache-prefix }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: taiki-e/install-action@v2
+      - if: matrix.kind == 'checks'
+        uses: taiki-e/install-action@v2
         with:
           tool: cargo-about
 
-      - name: Format
+      - if: matrix.kind == 'checks'
+        name: Format
         run: cargo fmt --all --check
 
-      - name: Repository checks
+      - if: matrix.kind == 'checks'
+        name: Repository checks
         run: |
           cargo xtask check-toolchain
           cargo xtask check-lockfile
@@ -53,135 +99,47 @@ jobs:
           cargo xtask check-api
           cargo xtask check-notices
 
-  clippy-windows:
-    name: Clippy (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: verify-clippy-win
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Clippy all-targets
+      - if: matrix.kind == 'clippy'
+        name: Clippy all-targets
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Clippy shipped
+      - if: matrix.kind == 'clippy'
+        name: Clippy shipped
         run: cargo clippy --workspace -- -D warnings
 
-      - name: Clippy drive
+      - if: matrix.kind == 'clippy'
+        name: Clippy drive
         run: cargo clippy -p xtask --features drive --all-targets -- -D warnings
 
-  clippy-linux:
-    name: Clippy (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/setup-linux-deps
-
-      - name: Toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: verify-clippy-linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Clippy all-targets
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Clippy shipped
-        run: cargo clippy --workspace -- -D warnings
-
-      - name: Clippy drive
-        run: cargo clippy -p xtask --features drive --all-targets -- -D warnings
-
-  test-windows:
-    name: Tests (Windows)
-    runs-on: windows-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: verify-test-win
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - uses: taiki-e/install-action@v2
+      - if: matrix.kind == 'test'
+        uses: taiki-e/install-action@v2
         with:
           tool: nextest
 
-      - name: Nextest
+      - if: matrix.kind == 'test'
+        name: Nextest
         run: cargo nextest run --workspace --lib --tests
 
-      - name: Doc tests
+      - if: matrix.kind == 'test'
+        name: Doc tests
         run: cargo test --workspace --doc
 
-  test-linux:
-    name: Tests (Linux)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/setup-linux-deps
-
-      - name: Toolchain
-        run: rustup show active-toolchain
-
-      - uses: Swatinem/rust-cache@v2
+      - if: matrix.kind == 'android'
+        uses: ./.github/actions/setup-android
         with:
-          prefix-key: verify-test-linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
-
-      - name: Nextest
-        run: cargo nextest run --workspace --lib --tests
-
-      - name: Doc tests
-        run: cargo test --workspace --doc
-
-  android:
-    name: Android compile (FFI + Kotlin)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/setup-android
-        with:
-          cache-prefix: verify-android
+          cache-prefix: ${{ matrix.cache-prefix }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Compile Android FFI, UniFFI bindings, Kotlin, and Lint
+      - if: matrix.kind == 'android'
+        name: Compile Android FFI, UniFFI bindings, Kotlin, and Lint
         working-directory: mobile
         run: ./gradlew :androidApp:compileDebugKotlin :androidApp:lintDebug -PlobbyAbis=arm64-v8a -PlobbyRustProfile=debug --no-daemon
 
-  # Single merge/release gate requiring every verification job above to pass.
+  # Single merge/release gate requiring the entire fail-fast matrix to pass.
   gate:
     name: Verification gate
     runs-on: ubuntu-24.04
-    needs:
-      - checks
-      - clippy-windows
-      - clippy-linux
-      - test-windows
-      - test-linux
-      - android
+    needs: [verify]
     steps:
       - name: All verification jobs passed
         run: echo "All verification checks, clippy passes, tests, and Android compile succeeded."

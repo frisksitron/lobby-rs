@@ -33,15 +33,15 @@ runs:
       with:
         accept-android-sdk-licenses: true
         log-accepted-android-sdk-licenses: false
-        packages: |
-          platform-tools
-          platforms;android-37.2
-          build-tools;37.0.0
-          ndk;28.2.13676358
 
-    - name: Export Android NDK path
+    - name: Install Android SDK platform, build-tools, and NDK
       shell: bash
       run: |
+        sdkmanager --install \
+          "platform-tools" \
+          "platforms;android-37.2" \
+          "build-tools;37.0.0" \
+          "ndk;28.2.13676358"
         echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
     - uses: gradle/actions/setup-gradle@v6
