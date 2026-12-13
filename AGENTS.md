@@ -98,15 +98,35 @@ format, and `cargo xtask changelog` previews the entry.
   to no one.
 - A `Revert "..."` subject is valid and never shown.
 
+## Rule enforcement
+
+| Rule | Enforced by |
+|---|---|
+| Format & comment hygiene (<=100 cols, no mangled comments) | `cargo fmt --all --check`, `cargo xtask check-comments` |
+| Toolchain & Dockerfile Rust channel parity | `cargo xtask check-toolchain` |
+| `Cargo.lock` stays in sync with `Cargo.toml` (`--locked`) | `cargo xtask check-lockfile` |
+| Layout sizes use `u(..)` and corners use named tiers/insets | `cargo xtask check-px`, `cargo xtask check-corners` |
+| `src/ui/` boundary, no `gpui_kit`, no raw colors, audited `Global`s | `cargo xtask check-ui` |
+| No platform-only unconditional imports; integration waits >=10 s | `cargo xtask check-cfg` |
+| Conventional commit subjects for `CHANGELOG.md` | `cargo xtask check-commits` |
+| Crate dependency graph & `rustls-graviola` only | `cargo xtask check-deps` |
+| No `pub async fn` on `lobby-client` outside `testing` | `cargo xtask check-api` |
+| No `unsafe`, `MutexGuard` across `.await`, `dbg!`, `todo!`, etc. | `[workspace.lints]` + `cargo clippy -- -D warnings` |
+| Linux-only `#[cfg(target_os = "linux")]` compile & clippy parity | `cargo xtask check-linux` (WSL on Windows; CI Linux) |
+| Third-party crate licenses accepted in `packaging/notices/about.toml` | `cargo xtask check-notices` |
+| No unverified or unsigned release tags pushed | `cargo xtask release <ver>` preflight + `dist` fail-closed signing |
+
 ## Commands
 
 ```sh
 cargo fmt --all --check
 cargo xtask check-toolchain
+cargo xtask check-lockfile
 cargo xtask check-comments
 cargo xtask check-px
 cargo xtask check-corners
 cargo xtask check-ui
+cargo xtask check-cfg
 cargo xtask check-commits  # the subjects since the last tag
 cargo xtask check-deps
 cargo xtask check-api
@@ -115,9 +135,13 @@ cargo clippy --workspace -- -D warnings  # the shipped build: no tests, no autom
 cargo clippy -p xtask --features drive --all-targets -- -D warnings  # scenario driver behind xtask/drive
 cargo nextest run --workspace --lib --tests  # not the examples: clippy checks they build
 cargo test --workspace --doc  # nextest skips doctests
+cargo xtask check-linux   # Linux clippy via WSL on Windows (mandatory in `release` preflight)
+cargo xtask check-notices # cargo-about license check (mandatory in `release` preflight)
 ```
 
-All of them must pass with no warnings before a change is done. `cargo xtask gates` runs them in
-this order, prints each step's time and stops at the first failure. The checks that take seconds
-come first, so a long comment line is reported before the minutes of clippy and tests. Use the single workspace
-target directory (`./target`).
+All of the checks in `cargo xtask gates` must pass with no warnings before a change is done.
+`cargo xtask gates` runs the first 16 commands above in order, prints each step's time and stops
+at the first failure. Before pushing a cross-platform desktop/UI change or cutting a release, also
+run `cargo xtask check-linux` (`cargo xtask release` runs `gates`, `check-linux`, `check-notices`,
+and the GitHub signing secret check automatically). Use the single workspace target directory
+(`./target`).
