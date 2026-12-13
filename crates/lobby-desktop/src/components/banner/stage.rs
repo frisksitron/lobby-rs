@@ -19,11 +19,15 @@ use lobby_client::banner::{BANNER_MAX_ZOOM, BannerError, BannerFraming, BannerSo
 
 use super::{banner_backdrop, banner_rim, banner_shadowed};
 use crate::scale::u;
-use crate::ui::{ActiveTheme as _, HeldButtons, Icon, IconName, Surface, TestSupportExt as _};
+use crate::ui::{
+    ActiveTheme as _, BORDER, HeldButtons, Icon, IconName, Surface, TestSupportExt as _,
+};
 
-/// Exact 6:1 preview stage (2x of a 240 x 40 Member row inner box).
-pub const STAGE_W: f32 = 480.;
-pub const STAGE_H: f32 = 80.;
+/// Exact 6:1 preview stage (2x of a 240 x 40 Member row inner box), plus `BORDER` on each side so
+/// the inset `banner_backdrop` keeps an exact 6:1 ratio.
+const STAGE_INNER_W: f32 = 480.;
+const STAGE_INNER_H: f32 = 80.;
+pub const STAGE_W: f32 = STAGE_INNER_W + 2. * BORDER;
 pub const STAGE_RADIUS: f32 = 12.;
 const WHEEL_ZOOM_STEP: f32 = 0.10;
 const FRAMING_EPS: f32 = 0.001;
@@ -265,6 +269,7 @@ pub struct BannerStage {
     width: f32,
     overlay: BannerOverlay,
     fallback_preview: Option<ImageSource>,
+    prefer_fallback: bool,
     loading: bool,
     interactive: bool,
     require_arm: bool,
@@ -286,6 +291,7 @@ impl BannerStage {
             width,
             overlay,
             fallback_preview: None,
+            prefer_fallback: false,
             loading: false,
             interactive: true,
             require_arm: false,
@@ -298,6 +304,13 @@ impl BannerStage {
     /// Preview shown before the editable source finishes loading (e.g. cached server banner).
     pub fn fallback_preview(mut self, preview: Option<ImageSource>) -> Self {
         self.fallback_preview = preview;
+        self
+    }
+
+    /// Keeps displaying `fallback_preview` even once the editable source finishes loading, so the
+    /// rendered banner never swaps or shifts until the user starts adjusting it.
+    pub fn prefer_fallback(mut self, prefer: bool) -> Self {
+        self.prefer_fallback = prefer;
         self
     }
 
@@ -350,8 +363,10 @@ impl RenderOnce for BannerStage {
         let surface = Surface::Sheet.ink(cx);
 
         let stage_w = self.width;
-        let stage_h = stage_w * (STAGE_H / STAGE_W);
-        let scale_ratio = stage_w / STAGE_W;
+        let inner_w = (stage_w - 2. * BORDER).max(1.);
+        let inner_h = inner_w * (STAGE_INNER_H / STAGE_INNER_W);
+        let stage_h = inner_h + 2. * BORDER;
+        let scale_ratio = inner_w / STAGE_INNER_W;
 
         let (preview, can_adjust, is_dragging, zoom_armed) = {
             let state = self.state.read(cx);
@@ -363,10 +378,15 @@ impl RenderOnce for BannerStage {
                 editable && (!self.require_arm || state.zoom_armed),
             )
         };
-        let display_preview = if self.interactive {
-            preview.map(ImageSource::Render).or(self.fallback_preview)
+        let rendered_preview = self
+            .interactive
+            .then_some(preview)
+            .flatten()
+            .map(ImageSource::Render);
+        let display_preview = if self.prefer_fallback {
+            self.fallback_preview.or(rendered_preview)
         } else {
-            self.fallback_preview
+            rendered_preview.or(self.fallback_preview)
         };
         let has_banner = display_preview.is_some() || self.loading;
         let rim_color = if is_dragging || (self.require_arm && zoom_armed) {
@@ -510,7 +530,7 @@ impl RenderOnce for BannerStage {
                                     }),
                             ),
                     )
-                    .when(!can_adjust, |d| {
+                    .when(!can_adjust && !self.loading, |d| {
                         d.when_some(empty_hint, |d, hint| {
                             d.child(
                                 div()
@@ -582,7 +602,7 @@ impl RenderOnce for BannerStage {
                     }
                 })
             })
-            .when(!can_adjust, |d| {
+            .when(!can_adjust && !self.loading, |d| {
                 d.when_some(self.on_empty_click, |d, on_empty_click| {
                     d.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         on_empty_click(window, cx);
