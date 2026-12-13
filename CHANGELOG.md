@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0 (2026-12-13)
+
+### New
+
+- Standardize 6:1 banners and seed a default banner for members
+- Unify emoji and 7TV picker and refine banner and gpui-kit UI
+
+### Fixed
+
+- Enable platform render_to_image and beyond-window probe visibility
+- Fix Select trigger layout, Dialog close placement, and Toast fade
+- Scope PopupMenu a11y ids per entity and close prior context menus
+- Clamp message hover actions inside narrow chat rows
+- Match Lobby switcher selected and hover row bounds
+- Prevent banner layout and image shift when opening Settings
+- Prevent dragging the sidebar resize handle from moving the window
+
+### Improved
+
+- Use dynamic textures for Screen Share, sign updates, and isolate live UI work
+- Shrink release binary with hybrid opt-level profile
+- Cache parsed markdown, highlighting, and text layout across frames
+- Virtualize large member lists across Voice and online groups
+
 ## 0.4.2 (2026-12-11)
 
 ### New
