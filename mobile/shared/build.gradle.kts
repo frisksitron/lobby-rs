@@ -128,8 +128,8 @@ kotlin {
     }
 }
 
-fun registerRustAndroidBuildTask(target: AndroidRustTarget) =
-    tasks.register<Exec>(target.taskName) {
+fun registerRustAndroidBuildTask(target: AndroidRustTarget, release: Boolean) =
+    tasks.register<Exec>(if (release) "${target.taskName}Release" else target.taskName) {
         workingDir = repoRoot
         doFirst {
             val ndkDir = resolveAndroidNdkDir()
@@ -157,10 +157,19 @@ fun registerRustAndroidBuildTask(target: AndroidRustTarget) =
             environment("ANDROID_ABI", target.abi)
             environment("ANDROID_PLATFORM", "android-28")
         }
-        commandLine("cargo", "build", "-p", "lobby-ffi", "--target", target.rustTriple)
+        val args = mutableListOf("cargo", "build", "-p", "lobby-ffi", "--target", target.rustTriple)
+        if (release) {
+            args += "--release"
+        }
+        commandLine(args)
     }
 
-val rustBuildTasks = supportedTargets.values.associate { it.abi to registerRustAndroidBuildTask(it) }
+val rustBuildTasks = supportedTargets.values.associate {
+    it.abi to registerRustAndroidBuildTask(it, release = false)
+}
+val rustReleaseBuildTasks = supportedTargets.values.associate {
+    it.abi to registerRustAndroidBuildTask(it, release = true)
+}
 
 val generateUniFfiBindings = tasks.register<Exec>("generateUniFfiBindings") {
     dependsOn(rustBuildTasks.getValue(primaryTarget.abi))

@@ -43,9 +43,41 @@ val requestedAbis: List<String> = (findProperty("lobbyAbis") as? String)
     ?.ifEmpty { null }
     ?: listOf("arm64-v8a")
 
-val abiSpecs = mapOf(
+val workspaceCargoToml = rootProject.layout.projectDirectory.file("../Cargo.toml").asFile
+val workspaceVersion: String = run {
+    val lines = workspaceCargoToml.readLines()
+    var inWorkspacePackage = false
+    for (line in lines) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("[")) {
+            inWorkspacePackage = trimmed == "[workspace.package]"
+            continue
+        }
+        if (inWorkspacePackage) {
+            val match = Regex("""^version\s*=\s*"([^"]+)"""").find(trimmed)
+            if (match != null) return@run match.groupValues[1]
+        }
+    }
+    error("Could not find [workspace.package] version in ${workspaceCargoToml.absolutePath}")
+}
+
+val workspaceVersionCode: Int = run {
+    val core = workspaceVersion.substringBefore('-')
+    val parts = core.split('.').mapNotNull { it.toIntOrNull() }
+    val major = parts.getOrElse(0) { 0 }
+    val minor = parts.getOrElse(1) { 0 }
+    val patch = parts.getOrElse(2) { 0 }
+    (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
+}
+
+val abiDebugSpecs = mapOf(
     "arm64-v8a" to (":shared:buildRustAndroidArm64" to "../target/aarch64-linux-android/debug/liblobby_ffi.so"),
     "x86_64" to (":shared:buildRustAndroidX86_64" to "../target/x86_64-linux-android/debug/liblobby_ffi.so"),
+)
+
+val abiReleaseSpecs = mapOf(
+    "arm64-v8a" to (":shared:buildRustAndroidArm64Release" to "../target/aarch64-linux-android/release/liblobby_ffi.so"),
+    "x86_64" to (":shared:buildRustAndroidX86_64Release" to "../target/x86_64-linux-android/release/liblobby_ffi.so"),
 )
 
 val pushRelayUrl: String = (findProperty("lobbyPushRelayUrl") as? String)
@@ -66,8 +98,8 @@ android {
         applicationId = "io.github.frisksitron.lobby"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.3.2"
+        versionCode = workspaceVersionCode
+        versionName = workspaceVersion
 
         ndk {
             abiFilters += requestedAbis
@@ -96,10 +128,11 @@ android {
 androidComponents {
     onVariants { variant ->
         val capName = variant.name.replaceFirstChar(Char::uppercase)
+        val specs = if (variant.buildType == "release") abiReleaseSpecs else abiDebugSpecs
         val copyTask = tasks.register<CopyRustJniLibsTask>("copyRustJniLibs$capName") {
             val mapping = linkedMapOf<String, String>()
             requestedAbis.forEach { abi ->
-                val (taskPath, relSoPath) = abiSpecs[abi]
+                val (taskPath, relSoPath) = specs[abi]
                     ?: error("Unsupported Android ABI in -PlobbyAbis: $abi")
                 dependsOn(taskPath)
                 mapping[abi] = rootProject.layout.projectDirectory.file(relSoPath).asFile.absolutePath
