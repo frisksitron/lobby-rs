@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1 (2026-12-13)
+
+### New
+
+- Match desktop banners, emoji and 7TV picker, settings, and owner controls on Android
+
+### Fixed
+
+- Enable Voice audio processing and per-Member volume on Android
+- Match spacing between author banner and messages
+
 ## 0.5.0 (2026-12-13)
 
 ### New
