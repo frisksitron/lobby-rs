@@ -443,6 +443,13 @@ fn lobby_info_sample() -> LobbyInfo {
         owner: Some(alice().id),
         protocol_version: PROTOCOL_VERSION,
         server_version: "0.1.0".into(),
+        capabilities: vec![
+            "emotes_7tv".into(),
+            "ink".into(),
+            "push".into(),
+            "screen_share".into(),
+            "voice".into(),
+        ],
     }
 }
 

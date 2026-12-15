@@ -4507,6 +4507,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "lobby-conformance"
+version = "0.5.2"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "lobby-protocol",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "lobby-desktop"
 version = "0.5.2"
 dependencies = [
@@ -4617,6 +4634,7 @@ dependencies = [
  "image",
  "ipnet",
  "lettre",
+ "lobby-conformance",
  "lobby-protocol",
  "lobby-server",
  "proptest",

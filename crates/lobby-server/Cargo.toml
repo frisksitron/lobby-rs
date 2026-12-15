@@ -55,6 +55,7 @@ tempfile.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "gif", "webp"] }
 
 [dev-dependencies]
+lobby-conformance.workspace = true
 lobby-server = { path = ".", features = ["test-support"] }
 figment = { workspace = true, features = ["test"] }
 tokio = { workspace = true, features = ["test-util"] }

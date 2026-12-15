@@ -15,6 +15,7 @@ publish = false
 lobby-protocol = { path = "crates/lobby-protocol" }
 lobby-server = { path = "crates/lobby-server" }
 lobby-client = { path = "crates/lobby-client" }
+lobby-conformance = { path = "crates/lobby-conformance" }
 
 gpui = { package = "gpui-fast", version = "=0.1.22", features = ["windows-manifest-provided-by-host"] }
 gpui-fast-platform = { version = "=0.1.22", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
@@ -139,6 +140,8 @@ ksni = { version = "=0.3.9", default-features = false, features = ["async-io", "
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 # Fast non-cryptographic hashing for internal desktop caches; already built by gpui.
 rustc-hash = "=2.1.4"
+# Regex matching for OpenAPI `pattern` validation in `lobby-conformance`; already in Cargo.lock.
+regex = "=1.13.2"
 
 # str0m's RustCrypto backend without aws-lc: see vendor/str0m-rust-crypto/Cargo.toml.
 [patch.crates-io]

@@ -17,6 +17,7 @@ pub enum ErrorCode {
     LimitReached,
     Unavailable,
     InternalError,
+    ConnectionClosed,
     AttachmentInvalid,
     MessageTooLong,
     MessageTooNested,

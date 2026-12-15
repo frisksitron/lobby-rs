@@ -1,0 +1,1977 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Lobby Protocol",
+    "version": "1.0.0"
+  },
+  "tags": [],
+  "paths": {
+    "/api/v1/auth/join": {
+      "post": {
+        "operationId": "joinLobby",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JoinOutcome"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/join/status": {
+      "post": {
+        "operationId": "checkJoinStatus",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JoinStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinStatusRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/magic-code": {
+      "post": {
+        "operationId": "requestMagicCode",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MagicCodeRequested"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MagicCodeRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/magic-code/verify": {
+      "post": {
+        "operationId": "verifyMagicCode",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyOutcome"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MagicCodeVerify"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "operationId": "refreshSession",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionTokens"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/sign-out": {
+      "post": {
+        "operationId": "signOut",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignOutRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connId}/heartbeat": {
+      "post": {
+        "operationId": "connectionHeartbeat",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "streamEvents",
+        "parameters": [
+          {
+            "name": "presence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Presence"
+            },
+            "explode": false
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/lobby": {
+      "get": {
+        "operationId": "getLobby",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LobbyInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/messages": {
+      "get": {
+        "operationId": "listMessages",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            },
+            "explode": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "uint8"
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagePage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "sendMessage",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageSend"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/messages/{id}": {
+      "get": {
+        "operationId": "getMessage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccessRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "requesterLabel",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AccessRequestId"
+          },
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "requesterLabel": {
+            "$ref": "#/components/schemas/RequesterLabel"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          }
+        }
+      },
+      "AccessRequestId": {
+        "type": "string",
+        "pattern": "^acr_[0-9a-f]{24}$",
+        "description": "Prefixed Ask to Join identifier: `acr_` followed by 24 lowercase hex characters.",
+        "x-lobby-examples-invalid": [
+          "",
+          "acr_123",
+          "usr_0123456789abcdef01234567"
+        ],
+        "x-lobby-examples-valid": [
+          "acr_0123456789abcdef01234567"
+        ]
+      },
+      "AccessRequestOutcome": {
+        "type": "string",
+        "enum": [
+          "vouched_in",
+          "declined"
+        ],
+        "description": "Outcome of an Ask to Join request."
+      },
+      "AccessToken": {
+        "type": "string",
+        "format": "password",
+        "description": "Opaque bearer access token."
+      },
+      "Attachment": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "mimeType",
+          "size"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/BlobId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/FileName"
+          },
+          "mimeType": {
+            "$ref": "#/components/schemas/MimeType"
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/Preview"
+          }
+        }
+      },
+      "AuthorRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "username"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "username": {
+            "type": "string",
+            "description": "Display copy; plain string so deactivated or legacy names always decode."
+          },
+          "avatar": {
+            "$ref": "#/components/schemas/BlobId"
+          },
+          "deactivated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BlobId": {
+        "type": "string",
+        "pattern": "^blb_[0-9a-f]{24}$",
+        "description": "Media capability identifier: `blb_` followed by 24 lowercase hex characters.",
+        "x-lobby-examples-invalid": [
+          "",
+          "blb_zzzzzzzzzzzzzzzzzzzzzzzz",
+          "usr_0123456789abcdef01234567"
+        ],
+        "x-lobby-examples-valid": [
+          "blb_0123456789abcdef01234567"
+        ]
+      },
+      "ChatCreated": {
+        "type": "object",
+        "required": [
+          "kind",
+          "message"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "created"
+            ]
+          },
+          "message": {
+            "$ref": "#/components/schemas/Message"
+          }
+        }
+      },
+      "ChatCursor": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0,
+        "description": "Monotonic chat event log cursor (`0` before the first chat event)."
+      },
+      "ChatDeleted": {
+        "type": "object",
+        "required": [
+          "kind",
+          "messageId"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "deleted"
+            ]
+          },
+          "messageId": {
+            "$ref": "#/components/schemas/MessageId"
+          }
+        }
+      },
+      "ChatEdited": {
+        "type": "object",
+        "required": [
+          "kind",
+          "messageId",
+          "content",
+          "editedAt"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "edited"
+            ]
+          },
+          "messageId": {
+            "$ref": "#/components/schemas/MessageId"
+          },
+          "content": {
+            "type": "string"
+          },
+          "editedAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          }
+        }
+      },
+      "ChatEvent": {
+        "type": "object",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ChatCreated"
+          },
+          {
+            "$ref": "#/components/schemas/ChatEdited"
+          },
+          {
+            "$ref": "#/components/schemas/ChatDeleted"
+          },
+          {
+            "$ref": "#/components/schemas/ChatReactionSet"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "created": "#/components/schemas/ChatCreated",
+            "edited": "#/components/schemas/ChatEdited",
+            "deleted": "#/components/schemas/ChatDeleted",
+            "reactionSet": "#/components/schemas/ChatReactionSet"
+          }
+        },
+        "x-lobby-extensible": true
+      },
+      "ChatReactionSet": {
+        "type": "object",
+        "required": [
+          "kind",
+          "messageId",
+          "userId",
+          "emoji",
+          "active"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "reactionSet"
+            ]
+          },
+          "messageId": {
+            "$ref": "#/components/schemas/MessageId"
+          },
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Closed": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/ClosedReason"
+          }
+        }
+      },
+      "ClosedReason": {
+        "type": "string",
+        "enum": [
+          "session_revoked",
+          "removed",
+          "replaced",
+          "slow_consumer",
+          "auth_expired",
+          "heartbeat_timeout",
+          "going_away"
+        ],
+        "description": "Terminal reason sent in SSE `event: closed` before ending the stream.",
+        "x-lobby-extensible": true
+      },
+      "ConnId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+        "description": "Live SSE connection identifier assigned by the server in `ready`.",
+        "x-lobby-examples-invalid": [
+          "",
+          "has space",
+          "a/b"
+        ],
+        "x-lobby-examples-valid": [
+          "1",
+          "conn_42",
+          "550e8400-e29b-41d4-a716-446655440000"
+        ]
+      },
+      "DrawingEpoch": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "description": "Monotonic drawing epoch counter for Screen Share Ink.",
+        "x-lobby-examples-invalid": [
+          -1
+        ],
+        "x-lobby-examples-valid": [
+          0,
+          1,
+          3
+        ]
+      },
+      "Email": {
+        "type": "string",
+        "description": "Normalized email address (`local@domain.tld`, up to 254 chars).",
+        "x-lobby-examples-invalid": [
+          "",
+          "alice",
+          "@example.com",
+          "alice@example"
+        ],
+        "x-lobby-examples-valid": [
+          "alice@example.com",
+          "a+tag@sub.example.org"
+        ]
+      },
+      "Emote": {
+        "type": "object",
+        "required": [
+          "name",
+          "sevenTvId",
+          "width",
+          "height",
+          "addedBy",
+          "createdAt"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/EmoteName"
+          },
+          "sevenTvId": {
+            "$ref": "#/components/schemas/SevenTvId"
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint16"
+          },
+          "height": {
+            "type": "integer",
+            "format": "uint16"
+          },
+          "animated": {
+            "type": "boolean"
+          },
+          "addedBy": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          }
+        }
+      },
+      "EmoteName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,32}$",
+        "description": "7TV emote short name: 1-32 characters of `[A-Za-z0-9_-]`.",
+        "x-lobby-examples-invalid": [
+          "",
+          "bad space",
+          "no:colon"
+        ],
+        "x-lobby-examples-valid": [
+          "kekw",
+          "Cat_Jam-1"
+        ]
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          },
+          "retryAfterMs": {
+            "type": "integer",
+            "format": "uint64",
+            "description": "How long until a retry is accepted, relative to the server clock."
+          }
+        }
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "AUTH_FAILED",
+          "AUTH_EXPIRED",
+          "FORBIDDEN",
+          "INVALID_REQUEST",
+          "PAYLOAD_TOO_LARGE",
+          "NOT_FOUND",
+          "CONFLICT",
+          "RATE_LIMITED",
+          "LIMIT_REACHED",
+          "UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "CONNECTION_CLOSED",
+          "ATTACHMENT_INVALID",
+          "MESSAGE_TOO_LONG",
+          "MESSAGE_TOO_NESTED",
+          "VOICE_JOIN_COOLDOWN",
+          "VOICE_STATE_COOLDOWN",
+          "VOICE_JOIN_FAILED",
+          "NOT_IN_VOICE",
+          "VOICE_STATE_INVALID_TRANSITION",
+          "VOICE_NEGOTIATION_INVALID_STATE",
+          "VOICE_NEGOTIATION_FAILED",
+          "VOICE_NEGOTIATION_TIMEOUT",
+          "SIGNALING_RATE_LIMITED"
+        ],
+        "description": "Stable wire error codes shared across all HTTP endpoints.",
+        "x-lobby-extensible": true
+      },
+      "ErrorDetail": {
+        "type": "string",
+        "enum": [
+          "USERNAME_TAKEN",
+          "EMAIL_TAKEN",
+          "LOCKED",
+          "NOT_SET_UP",
+          "NOT_OWNER",
+          "CANNOT_REMOVE_OWNER",
+          "TOO_MANY_ATTEMPTS",
+          "EMOTE_NAME_TAKEN"
+        ],
+        "description": "Specific reason refining an `ErrorCode`.",
+        "x-lobby-extensible": true
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          }
+        }
+      },
+      "FileName": {
+        "type": "string",
+        "description": "Sanitized attachment filename."
+      },
+      "JoinOutcome": {
+        "type": "object",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/JoinSession"
+          },
+          {
+            "$ref": "#/components/schemas/JoinPendingApproval"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "next",
+          "mapping": {
+            "session": "#/components/schemas/JoinSession",
+            "pending_approval": "#/components/schemas/JoinPendingApproval"
+          }
+        }
+      },
+      "JoinPendingApproval": {
+        "type": "object",
+        "required": [
+          "next",
+          "waitToken"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "pending_approval"
+            ]
+          },
+          "waitToken": {
+            "$ref": "#/components/schemas/WaitToken"
+          }
+        }
+      },
+      "JoinRequest": {
+        "type": "object",
+        "required": [
+          "ticket",
+          "username"
+        ],
+        "properties": {
+          "ticket": {
+            "$ref": "#/components/schemas/JoinTicket"
+          },
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          }
+        }
+      },
+      "JoinSession": {
+        "type": "object",
+        "required": [
+          "next",
+          "session"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "session"
+            ]
+          },
+          "session": {
+            "$ref": "#/components/schemas/SignedIn"
+          }
+        }
+      },
+      "JoinStatus": {
+        "type": "object",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/JoinStatusPending"
+          },
+          {
+            "$ref": "#/components/schemas/JoinStatusSession"
+          },
+          {
+            "$ref": "#/components/schemas/JoinStatusDeclined"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "next",
+          "mapping": {
+            "pending_approval": "#/components/schemas/JoinStatusPending",
+            "session": "#/components/schemas/JoinStatusSession",
+            "declined": "#/components/schemas/JoinStatusDeclined"
+          }
+        }
+      },
+      "JoinStatusDeclined": {
+        "type": "object",
+        "required": [
+          "next"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "declined"
+            ]
+          }
+        }
+      },
+      "JoinStatusPending": {
+        "type": "object",
+        "required": [
+          "next"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "pending_approval"
+            ]
+          }
+        }
+      },
+      "JoinStatusRequest": {
+        "type": "object",
+        "required": [
+          "waitToken"
+        ],
+        "properties": {
+          "waitToken": {
+            "$ref": "#/components/schemas/WaitToken"
+          }
+        }
+      },
+      "JoinStatusSession": {
+        "type": "object",
+        "required": [
+          "next",
+          "session"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "session"
+            ]
+          },
+          "session": {
+            "$ref": "#/components/schemas/SignedIn"
+          }
+        }
+      },
+      "JoinTicket": {
+        "type": "string",
+        "format": "password",
+        "description": "One-time ticket proving email ownership before choosing a username."
+      },
+      "LobbyInfo": {
+        "type": "object",
+        "required": [
+          "instanceId",
+          "name",
+          "uploadMaxBytes",
+          "magicCodeSends",
+          "joinRequestsEnabled",
+          "setUp",
+          "protocolVersion",
+          "serverVersion",
+          "capabilities"
+        ],
+        "properties": {
+          "instanceId": {
+            "$ref": "#/components/schemas/LobbyInstanceId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/LobbyName"
+          },
+          "icon": {
+            "$ref": "#/components/schemas/BlobId"
+          },
+          "uploadMaxBytes": {
+            "type": "integer",
+            "format": "uint64"
+          },
+          "magicCodeSends": {
+            "type": "integer",
+            "format": "uint32",
+            "description": "Magic Codes mailed per email and client in the send window."
+          },
+          "joinRequestsEnabled": {
+            "type": "boolean",
+            "description": "`false` when the Lobby is locked against Ask to Join."
+          },
+          "setUp": {
+            "type": "boolean",
+            "description": "`false` until the Lobby's first Member joins with its bootstrap email."
+          },
+          "owner": {
+            "$ref": "#/components/schemas/UserId",
+            "description": "Current owner; absent before set-up."
+          },
+          "protocolVersion": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "serverVersion": {
+            "$ref": "#/components/schemas/ServerVersion"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Sorted unique list of optional capabilities advertised by this server."
+          }
+        }
+      },
+      "LobbyInstanceId": {
+        "type": "string",
+        "pattern": "^lby_[0-9a-f]{24}$",
+        "description": "Per-database Lobby identifier: `lby_` followed by 24 lowercase hex characters.",
+        "x-lobby-examples-invalid": [
+          "",
+          "lby_0123",
+          "lby_0123456789ABCDEF01234567"
+        ],
+        "x-lobby-examples-valid": [
+          "lby_0123456789abcdef01234567"
+        ]
+      },
+      "LobbyName": {
+        "type": "string",
+        "description": "Human-readable Lobby title."
+      },
+      "MagicChallenge": {
+        "type": "string",
+        "format": "password",
+        "description": "Opaque Magic Code challenge identifier bound to the requesting device."
+      },
+      "MagicCode": {
+        "type": "string",
+        "pattern": "^[0-9]{8}$",
+        "format": "password",
+        "description": "Eight ASCII digits mailed to the requester.",
+        "x-lobby-examples-invalid": [
+          "",
+          "1234567",
+          "1234567a"
+        ],
+        "x-lobby-examples-valid": [
+          "12345678",
+          "00000000"
+        ]
+      },
+      "MagicCodeRequest": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "$ref": "#/components/schemas/Email"
+          }
+        }
+      },
+      "MagicCodeRequested": {
+        "type": "object",
+        "required": [
+          "challenge",
+          "label"
+        ],
+        "properties": {
+          "challenge": {
+            "$ref": "#/components/schemas/MagicChallenge"
+          },
+          "label": {
+            "$ref": "#/components/schemas/RequestLabel"
+          }
+        }
+      },
+      "MagicCodeVerify": {
+        "type": "object",
+        "required": [
+          "challenge",
+          "code"
+        ],
+        "properties": {
+          "challenge": {
+            "$ref": "#/components/schemas/MagicChallenge"
+          },
+          "code": {
+            "$ref": "#/components/schemas/MagicCode"
+          }
+        }
+      },
+      "Member": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "createdAt",
+          "presence"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "avatar": {
+            "$ref": "#/components/schemas/BlobId"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          },
+          "presence": {
+            "$ref": "#/components/schemas/Presence"
+          },
+          "voice": {
+            "$ref": "#/components/schemas/VoiceState",
+            "description": "Absent when not in Voice or when the `voice` capability is not advertised."
+          }
+        }
+      },
+      "MemberUpsert": {
+        "type": "object",
+        "required": [
+          "member"
+        ],
+        "properties": {
+          "member": {
+            "$ref": "#/components/schemas/Member"
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "required": [
+          "id",
+          "author",
+          "content",
+          "nonce",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/MessageId"
+          },
+          "author": {
+            "$ref": "#/components/schemas/AuthorRef"
+          },
+          "content": {
+            "type": "string",
+            "description": "Free-text Markdown; length and nesting enforced by the domain layer."
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            }
+          },
+          "replyTo": {
+            "$ref": "#/components/schemas/ReplyRef"
+          },
+          "reactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reaction"
+            }
+          },
+          "nonce": {
+            "$ref": "#/components/schemas/Nonce"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          },
+          "editedAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          }
+        }
+      },
+      "MessageId": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 1,
+        "description": "Positive message sequence number in the Lobby's single chat.",
+        "x-lobby-examples-invalid": [
+          0,
+          -1
+        ],
+        "x-lobby-examples-valid": [
+          1,
+          42
+        ]
+      },
+      "MessagePage": {
+        "type": "object",
+        "required": [
+          "messages",
+          "hasMore",
+          "cursor"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Message"
+            }
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/ChatCursor"
+          }
+        }
+      },
+      "MessageSend": {
+        "type": "object",
+        "required": [
+          "nonce",
+          "content"
+        ],
+        "properties": {
+          "nonce": {
+            "$ref": "#/components/schemas/Nonce"
+          },
+          "content": {
+            "type": "string"
+          },
+          "attachmentIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlobId"
+            }
+          },
+          "replyTo": {
+            "$ref": "#/components/schemas/MessageId"
+          }
+        }
+      },
+      "MimeType": {
+        "type": "string",
+        "description": "MIME media type string (e.g. `image/png`)."
+      },
+      "NonZeroU32": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 1,
+        "description": "Positive pixel dimension.",
+        "x-lobby-examples-invalid": [
+          0
+        ],
+        "x-lobby-examples-valid": [
+          1,
+          1920
+        ]
+      },
+      "Nonce": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+        "description": "Client-chosen idempotency key (`POST /messages` requires 16-64 chars).",
+        "x-lobby-examples-invalid": [
+          "",
+          "bad nonce",
+          "a/b"
+        ],
+        "x-lobby-examples-valid": [
+          "nonce-0123456789abcdef",
+          "n1"
+        ]
+      },
+      "OfferRev": {
+        "type": "integer",
+        "format": "uint32",
+        "description": "Monotonic SDP offer revision within a Voice session."
+      },
+      "Pong": {
+        "type": "object"
+      },
+      "Presence": {
+        "type": "string",
+        "enum": [
+          "online",
+          "idle",
+          "dnd",
+          "offline"
+        ],
+        "description": "Member presence state. `offline` cannot be set by a client."
+      },
+      "Preview": {
+        "type": "object",
+        "required": [
+          "width",
+          "height"
+        ],
+        "properties": {
+          "width": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "height": {
+            "type": "integer",
+            "format": "uint32"
+          }
+        }
+      },
+      "PushToken": {
+        "type": "string",
+        "format": "password",
+        "description": "Push subscription authentication token (generated secret newtype)."
+      },
+      "Quality": {
+        "type": "string",
+        "enum": [
+          "1080",
+          "1440",
+          "2160"
+        ],
+        "description": "Maximum Screen Share resolution tier."
+      },
+      "Reaction": {
+        "type": "object",
+        "required": [
+          "emoji",
+          "users"
+        ],
+        "properties": {
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          }
+        }
+      },
+      "ReactionEmoji": {
+        "type": "string",
+        "description": "Reaction emoji string (Unicode grapheme or `7tv:<SevenTvId>`). Domain handler validates."
+      },
+      "Ready": {
+        "type": "object",
+        "required": [
+          "connId",
+          "protocolVersion",
+          "serverVersion",
+          "heartbeatMs",
+          "me",
+          "email",
+          "lobby",
+          "members",
+          "accessRequests",
+          "cursor",
+          "sync"
+        ],
+        "properties": {
+          "connId": {
+            "$ref": "#/components/schemas/ConnId"
+          },
+          "protocolVersion": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "serverVersion": {
+            "$ref": "#/components/schemas/ServerVersion"
+          },
+          "heartbeatMs": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "me": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "email": {
+            "$ref": "#/components/schemas/Email"
+          },
+          "lobby": {
+            "$ref": "#/components/schemas/LobbyInfo"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            }
+          },
+          "accessRequests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessRequest"
+            }
+          },
+          "emotes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Emote"
+            }
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/ChatCursor"
+          },
+          "sync": {
+            "$ref": "#/components/schemas/ReadySync"
+          }
+        }
+      },
+      "ReadySync": {
+        "type": "object",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReadySyncDelta"
+          },
+          {
+            "$ref": "#/components/schemas/ReadySyncReset"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "delta": "#/components/schemas/ReadySyncDelta",
+            "reset": "#/components/schemas/ReadySyncReset"
+          }
+        }
+      },
+      "ReadySyncDelta": {
+        "type": "object",
+        "required": [
+          "kind",
+          "through"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "delta"
+            ]
+          },
+          "through": {
+            "$ref": "#/components/schemas/ChatCursor"
+          }
+        }
+      },
+      "ReadySyncReset": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "reset"
+            ]
+          }
+        }
+      },
+      "RefreshRequest": {
+        "type": "object",
+        "required": [
+          "refreshToken"
+        ],
+        "properties": {
+          "refreshToken": {
+            "$ref": "#/components/schemas/RefreshToken"
+          }
+        }
+      },
+      "RefreshToken": {
+        "type": "string",
+        "format": "password",
+        "description": "Opaque rotating refresh token."
+      },
+      "ReplyRef": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/MessageId"
+          },
+          "author": {
+            "$ref": "#/components/schemas/AuthorRef"
+          },
+          "content": {
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RequestLabel": {
+        "type": "string",
+        "pattern": "^[BCDFGHJKLMNPQRSTVWXZ]{3}$",
+        "description": "Three capital consonants naming one Magic Code request (e.g. `KQV`).",
+        "x-lobby-examples-invalid": [
+          "",
+          "AAA",
+          "kq2",
+          "BCDF"
+        ],
+        "x-lobby-examples-valid": [
+          "KQV",
+          "BCD"
+        ]
+      },
+      "RequesterLabel": {
+        "type": "string",
+        "description": "Masked email label shown on an Ask to Join request."
+      },
+      "ScreenShare": {
+        "type": "object",
+        "required": [
+          "shareId",
+          "audio",
+          "quality"
+        ],
+        "properties": {
+          "shareId": {
+            "$ref": "#/components/schemas/ShareId"
+          },
+          "audio": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceSize",
+            "description": "Absent until the Sharer reports the source size."
+          },
+          "drawing": {
+            "$ref": "#/components/schemas/DrawingEpoch",
+            "description": "Present only while viewers may draw; absent means drawing is off."
+          },
+          "quality": {
+            "$ref": "#/components/schemas/Quality"
+          }
+        }
+      },
+      "SequencedEvent": {
+        "type": "object",
+        "required": [
+          "cursor",
+          "event"
+        ],
+        "properties": {
+          "cursor": {
+            "$ref": "#/components/schemas/ChatCursor"
+          },
+          "event": {
+            "$ref": "#/components/schemas/ChatEvent"
+          }
+        }
+      },
+      "ServerVersion": {
+        "type": "string",
+        "description": "Server software version string (e.g. `0.5.2`)."
+      },
+      "SessionTokens": {
+        "type": "object",
+        "required": [
+          "accessToken",
+          "accessExpiresAt",
+          "refreshToken",
+          "refreshExpiresAt"
+        ],
+        "properties": {
+          "accessToken": {
+            "$ref": "#/components/schemas/AccessToken"
+          },
+          "accessExpiresAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          },
+          "refreshToken": {
+            "$ref": "#/components/schemas/RefreshToken"
+          },
+          "refreshExpiresAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          }
+        }
+      },
+      "SevenTvId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9]{20,32}$",
+        "description": "7TV emote identifier: 20-32 ASCII alphanumeric characters.",
+        "x-lobby-examples-invalid": [
+          "",
+          "too-short",
+          "01F6M38F00000000000000000!"
+        ],
+        "x-lobby-examples-valid": [
+          "01F6M38F000000000000000000"
+        ]
+      },
+      "ShareId": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Positive server-assigned Screen Share identifier.",
+        "x-lobby-examples-invalid": [
+          0
+        ],
+        "x-lobby-examples-valid": [
+          1,
+          7
+        ]
+      },
+      "SignOutRequest": {
+        "type": "object",
+        "properties": {
+          "everywhere": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SignedIn": {
+        "type": "object",
+        "required": [
+          "user",
+          "tokens"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/User"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/SessionTokens"
+          }
+        }
+      },
+      "SourceSize": {
+        "type": "object",
+        "required": [
+          "width",
+          "height"
+        ],
+        "properties": {
+          "width": {
+            "$ref": "#/components/schemas/NonZeroU32"
+          },
+          "height": {
+            "$ref": "#/components/schemas/NonZeroU32"
+          }
+        }
+      },
+      "SseEvents": {
+        "type": "object",
+        "required": [
+          "ready",
+          "pong",
+          "closed",
+          "chat",
+          "member_upsert"
+        ],
+        "properties": {
+          "ready": {
+            "$ref": "#/components/schemas/Ready"
+          },
+          "pong": {
+            "$ref": "#/components/schemas/Pong"
+          },
+          "closed": {
+            "$ref": "#/components/schemas/Closed"
+          },
+          "chat": {
+            "$ref": "#/components/schemas/SequencedEvent"
+          },
+          "member_upsert": {
+            "$ref": "#/components/schemas/MemberUpsert"
+          }
+        },
+        "description": "Registry schema mapping every SSE `event:` name to its JSON payload model.\nNever sent as a single JSON object on the wire."
+      },
+      "UnixMs": {
+        "type": "integer",
+        "format": "int64",
+        "description": "Milliseconds since the Unix epoch."
+      },
+      "User": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "avatar": {
+            "$ref": "#/components/schemas/BlobId"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          }
+        }
+      },
+      "UserId": {
+        "type": "string",
+        "pattern": "^usr_[0-9a-f]{24}$",
+        "description": "Prefixed Member identifier: `usr_` followed by 24 lowercase hex characters.",
+        "x-lobby-examples-invalid": [
+          "",
+          "usr_short",
+          "USR_0123456789abcdef01234567",
+          "blb_0123456789abcdef01234567"
+        ],
+        "x-lobby-examples-valid": [
+          "usr_0123456789abcdef01234567"
+        ]
+      },
+      "Username": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{3,32}$",
+        "description": "Member display name: 3-32 characters of `[A-Za-z0-9_-]`.",
+        "x-lobby-examples-invalid": [
+          "ab",
+          "has space",
+          "bad!"
+        ],
+        "x-lobby-examples-valid": [
+          "alice",
+          "Bob_42",
+          "foo-bar"
+        ]
+      },
+      "VerifyAskToJoin": {
+        "type": "object",
+        "required": [
+          "next",
+          "ticket"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "ask_to_join"
+            ]
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/JoinTicket"
+          }
+        }
+      },
+      "VerifyCreateLobby": {
+        "type": "object",
+        "required": [
+          "next",
+          "ticket"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "create_lobby"
+            ]
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/JoinTicket"
+          }
+        }
+      },
+      "VerifyOutcome": {
+        "type": "object",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/VerifySession"
+          },
+          {
+            "$ref": "#/components/schemas/VerifyPendingApproval"
+          },
+          {
+            "$ref": "#/components/schemas/VerifyCreateLobby"
+          },
+          {
+            "$ref": "#/components/schemas/VerifyAskToJoin"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "next",
+          "mapping": {
+            "session": "#/components/schemas/VerifySession",
+            "pending_approval": "#/components/schemas/VerifyPendingApproval",
+            "create_lobby": "#/components/schemas/VerifyCreateLobby",
+            "ask_to_join": "#/components/schemas/VerifyAskToJoin"
+          }
+        }
+      },
+      "VerifyPendingApproval": {
+        "type": "object",
+        "required": [
+          "next",
+          "waitToken"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "pending_approval"
+            ]
+          },
+          "waitToken": {
+            "$ref": "#/components/schemas/WaitToken"
+          }
+        }
+      },
+      "VerifySession": {
+        "type": "object",
+        "required": [
+          "next",
+          "session"
+        ],
+        "properties": {
+          "next": {
+            "type": "string",
+            "enum": [
+              "session"
+            ]
+          },
+          "session": {
+            "$ref": "#/components/schemas/SignedIn"
+          }
+        }
+      },
+      "VoiceSessionId": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 1,
+        "description": "Positive server-assigned Voice session identifier.",
+        "x-lobby-examples-invalid": [
+          0
+        ],
+        "x-lobby-examples-valid": [
+          1,
+          99
+        ]
+      },
+      "VoiceState": {
+        "type": "object",
+        "required": [
+          "joining",
+          "muted",
+          "deafened",
+          "speaking"
+        ],
+        "properties": {
+          "joining": {
+            "type": "boolean"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "deafened": {
+            "type": "boolean"
+          },
+          "speaking": {
+            "type": "boolean"
+          },
+          "screenShare": {
+            "$ref": "#/components/schemas/ScreenShare"
+          }
+        }
+      },
+      "WaitToken": {
+        "type": "string",
+        "format": "password",
+        "description": "Secret token used to poll an Ask to Join request until Vouched or Declined."
+      }
+    }
+  }
+}

@@ -8,7 +8,7 @@ mod ink;
 mod kick;
 
 pub use self::{
-    conns::Conn,
+    conns::{Conn, SseConn, SseEphemeralQueue, SseFrame, SseHeartbeat},
     ink::{EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, InkQueue},
     kick::{CloseReason, Kick},
 };
@@ -32,7 +32,7 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
-use self::conns::ConnPool;
+use self::conns::{ConnPool, ConnSink, LiveConn};
 pub use crate::db::messages::SyncRead;
 use crate::{
     config::VoiceConfig,
@@ -139,6 +139,51 @@ pub enum RegisterError {
     Revoked,
     #[error("chat sync snapshot fell behind recent_events; retry")]
     SyncStale,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum HeartbeatError {
+    #[error("connection is not active for this session")]
+    ConnectionClosed,
+}
+
+/// Returned atomically by [`Lobby::register_sse`]: `ready` is written first, then `replay`
+/// directly to the HTTP stream before reading the bounded live queue.
+pub struct SseRegistered {
+    pub ready: SseFrame,
+    pub replay: Vec<SseFrame>,
+    /// Drop any live `event: chat` with `cursor <= replay_through` to avoid duplicates.
+    pub replay_through: u64,
+}
+
+#[derive(Clone)]
+struct Outbound {
+    ws: Utf8Bytes,
+    sse: Option<SseFrame>,
+}
+
+fn sse_for_server_msg(instance_id: &LobbyInstanceId, msg: &ServerMsg) -> Option<SseFrame> {
+    match msg {
+        ServerMsg::ChatEvent(ev) => Some(SseFrame {
+            event: "chat",
+            id: Some(format!("{instance_id}:{}", ev.cursor)),
+            data: serde_json::to_string(ev).expect("SequencedEvent serializes"),
+            chat_cursor: Some(ev.cursor),
+        }),
+        ServerMsg::MemberUpsert { member } => {
+            #[derive(serde::Serialize)]
+            struct Payload<'a> {
+                member: &'a Member,
+            }
+            Some(SseFrame {
+                event: "member_upsert",
+                id: None,
+                data: serde_json::to_string(&Payload { member }).expect("MemberUpsert serializes"),
+                chat_cursor: None,
+            })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -265,7 +310,7 @@ impl Lobby {
             // The old connection's Voice ends first, so its VOICE_ENDED goes out before 4009.
             state.conn_gone(user, old_id, VoiceEndReason::Replaced, Instant::now());
             if let Some(old) = state.conns.remove(user, old_id) {
-                old.conn.kick.kick(CloseReason::Replaced);
+                old.kick.kick(CloseReason::Replaced);
             }
         }
         // Re-check after fan-out in case a slow/closed sibling conn of `user` was evicted during
@@ -314,7 +359,146 @@ impl Lobby {
             let _ = state.recompute_presence(user);
             return Ok(());
         }
-        state.conns.insert(user.clone(), conn, presence);
+        state
+            .conns
+            .insert(user.clone(), LiveConn::from_ws(conn, presence));
+        Ok(())
+    }
+
+    /// Registers an SSE connection atomically with its `ready` snapshot and optional delta replay.
+    /// Replayed `event: chat` frames are returned to the stream handler directly (never queued in
+    /// the bounded live channel) so large catch-ups never trigger `slow_consumer`.
+    pub fn register_sse(
+        &self,
+        user: &UserId,
+        conn: SseConn,
+        presence: Presence,
+        sync: SyncRead,
+        heartbeat_ms: u32,
+    ) -> Result<SseRegistered, RegisterError> {
+        let mut state = self.lock();
+        if !state.members.contains_key(user) {
+            return Err(RegisterError::NotAMember);
+        }
+        if state.revoked_since(conn.auth_epoch, conn.session, user) {
+            return Err(RegisterError::Revoked);
+        }
+        if state.cursor > sync.cursor && sync.cursor < state.recent_floor {
+            return Err(RegisterError::SyncStale);
+        }
+        if let Some((old_id, same_session)) = state.conns.eviction_target(user, conn.session) {
+            if same_session {
+                info!(
+                    %user,
+                    old = old_id.0,
+                    new = conn.id.0,
+                    session = conn.session.0,
+                    "connection replaced"
+                );
+            } else {
+                info!(
+                    %user,
+                    old = old_id.0,
+                    new = conn.id.0,
+                    "oldest connection evicted at per-member cap"
+                );
+            }
+            state.conn_gone(user, old_id, VoiceEndReason::Replaced, Instant::now());
+            if let Some(old) = state.conns.remove(user, old_id) {
+                old.kick.kick(CloseReason::Replaced);
+            }
+        }
+        loop {
+            let next_presence = state.conns.effective_presence_with(user, presence);
+            if !state.set_presence(user, next_presence) {
+                break;
+            }
+        }
+        let mut trailing = Vec::new();
+        if state.cursor > sync.cursor {
+            for ev in &state.recent_events {
+                if ev.cursor > sync.cursor {
+                    trailing.push(ev.clone());
+                }
+            }
+        }
+        let instance_id = state.info.instance_id.clone();
+        let (ready_sync, replay_events, replay_through) = match sync.sync {
+            ReadySync::Delta { mut events }
+                if events.len() + trailing.len() <= lobby_protocol::limits::SYNC_DELTA_MAX =>
+            {
+                events.extend(trailing);
+                let through = state.cursor.max(sync.cursor);
+                (
+                    lobby_protocol::generated::ReadySync::Delta {
+                        through: lobby_protocol::ChatCursor::new(through),
+                    },
+                    events,
+                    through,
+                )
+            }
+            _ => (lobby_protocol::generated::ReadySync::Reset, Vec::new(), 0),
+        };
+        let ready_cursor = state.cursor.max(sync.cursor);
+        let ready_data =
+            state.sse_ready_json(user, conn.id, heartbeat_ms, ready_cursor, ready_sync);
+        let ready = SseFrame {
+            event: "ready",
+            id: Some(format!("{instance_id}:{ready_cursor}")),
+            data: ready_data,
+            chat_cursor: None,
+        };
+        let replay: Vec<SseFrame> = replay_events
+            .into_iter()
+            .map(|ev| SseFrame {
+                event: "chat",
+                id: Some(format!("{instance_id}:{}", ev.cursor)),
+                data: serde_json::to_string(&ev).expect("SequencedEvent serializes"),
+                chat_cursor: Some(ev.cursor),
+            })
+            .collect();
+        state
+            .conns
+            .insert(user.clone(), LiveConn::from_sse(conn, presence));
+        Ok(SseRegistered {
+            ready,
+            replay,
+            replay_through,
+        })
+    }
+
+    /// Unified SSE heartbeat + live re-auth: verifies `(user, session, conn)` is live, advances
+    /// `auth_deadline = max(current, token_expires_at)`, notifies the stream, and enqueues `pong`.
+    pub fn heartbeat(
+        &self,
+        user: &UserId,
+        session: SessionId,
+        conn: ConnId,
+        token_expires_at: UnixMs,
+        now: Instant,
+    ) -> Result<(), HeartbeatError> {
+        let mut state = self.lock();
+        let Some(live) = state.conns.get(user, conn) else {
+            return Err(HeartbeatError::ConnectionClosed);
+        };
+        if live.session != session {
+            return Err(HeartbeatError::ConnectionClosed);
+        }
+        let ConnSink::Sse { tx, heartbeat, .. } = &live.sink else {
+            return Err(HeartbeatError::ConnectionClosed);
+        };
+        heartbeat.beat(now, token_expires_at);
+        let pong = SseFrame {
+            event: "pong",
+            id: None,
+            data: "{}".to_owned(),
+            chat_cursor: None,
+        };
+        if tx.try_send(pong).is_err() {
+            live.kick.kick(CloseReason::SlowConsumer);
+            state.drop_conn(user, conn, VoiceEndReason::ConnectionLost);
+            return Err(HeartbeatError::ConnectionClosed);
+        }
         Ok(())
     }
 
@@ -360,7 +544,7 @@ impl Lobby {
             return false;
         }
         if let Some(c) = state.conns.get_mut(user, conn) {
-            c.conn.session = session;
+            c.session = session;
         }
         true
     }
@@ -402,7 +586,7 @@ impl Lobby {
         }
         let had_conns = !conns.is_empty();
         for c in conns {
-            c.conn.kick.kick(CloseReason::Removed);
+            c.kick.kick(CloseReason::Removed);
         }
         had_conns
     }
@@ -559,9 +743,17 @@ impl Lobby {
 
     /// Called while the DB writer is held, so commit order is broadcast order.
     pub fn broadcast_chat_event(&self, ev: SequencedEvent) {
-        let frame = Utf8Bytes::from(ServerMsg::ChatEvent(ev.clone()).encode());
+        let ws = Utf8Bytes::from(ServerMsg::ChatEvent(ev.clone()).encode());
+        let sse_data = serde_json::to_string(&ev).expect("SequencedEvent serializes");
+        let cursor = ev.cursor;
         let mut state = self.lock();
-        state.cursor = state.cursor.max(ev.cursor);
+        let sse = SseFrame {
+            event: "chat",
+            id: Some(format!("{}:{cursor}", state.info.instance_id)),
+            data: sse_data,
+            chat_cursor: Some(cursor),
+        };
+        state.cursor = state.cursor.max(cursor);
         scrub_recent_events(&mut state.recent_events, &ev.event);
         if state.recent_events.len() == RECENT_EVENTS_MAX
             && let Some(evicted) = state.recent_events.pop_front()
@@ -569,31 +761,38 @@ impl Lobby {
             state.recent_floor = state.recent_floor.max(evicted.cursor);
         }
         state.recent_events.push_back(ev);
-        state.fan_out_frame(frame, None);
+        state.fan_out_frame(Outbound { ws, sse: Some(sse) }, None);
     }
 
     pub fn typing(&self, user: &UserId, conn: ConnId) {
-        let frame = Utf8Bytes::from(
-            ServerMsg::TypingStart(TypingStart {
-                user_id: user.clone(),
-            })
-            .encode(),
-        );
+        let payload = TypingStart {
+            user_id: user.clone(),
+        };
+        let ws_frame = Utf8Bytes::from(ServerMsg::TypingStart(payload.clone()).encode());
+        let sse_frame = SseFrame {
+            event: "typing_start",
+            id: None,
+            data: serde_json::to_string(&payload).expect("TypingStart serializes"),
+            chat_cursor: None,
+        };
         let state = self.lock();
         if state.conns.get(user, conn).is_none() {
             return;
         }
         let now = Instant::now();
         for (_, c) in state.conns.iter().filter(|(u, _)| *u != user) {
-            c.ephemeral.push(frame.clone(), now);
+            match &c.sink {
+                ConnSink::Ws { ephemeral, .. } => ephemeral.push(ws_frame.clone(), now),
+                ConnSink::Sse { ephemeral, .. } => ephemeral.push(sse_frame.clone(), now),
+            }
         }
     }
 
     /// The idempotent answer to an already stored nonce goes to the sender only.
     pub fn reply_to(&self, user: &UserId, conn: ConnId, msg: &ServerMsg) {
-        let frame = Utf8Bytes::from(msg.encode());
         let mut state = self.lock();
-        state.send_to(user, conn, frame);
+        let outbound = state.outbound_for(msg);
+        state.send_to(user, conn, outbound);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -639,6 +838,70 @@ impl LobbyState {
             emotes: self.emotes.values().cloned().collect(),
             cursor: sync.cursor,
             sync: sync.sync,
+        }
+    }
+
+    fn sse_ready_json(
+        &self,
+        user: &UserId,
+        conn: ConnId,
+        heartbeat_ms: u32,
+        cursor: u64,
+        sync: lobby_protocol::generated::ReadySync,
+    ) -> String {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SseReady<'a> {
+            conn_id: String,
+            protocol_version: u32,
+            server_version: &'a str,
+            heartbeat_ms: u32,
+            me: &'a UserId,
+            email: &'a lobby_protocol::Email,
+            lobby: &'a LobbyInfo,
+            members: Vec<Member>,
+            access_requests: Vec<AccessRequest>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            emotes: Vec<Emote>,
+            cursor: u64,
+            sync: lobby_protocol::generated::ReadySync,
+        }
+        let mut members: Vec<Member> = self
+            .members
+            .values()
+            .map(|row| {
+                row.profile
+                    .member(row.presence, self.voice.view(&row.profile.id))
+            })
+            .collect();
+        members.sort_by_cached_key(|m| m.username.as_str().to_lowercase());
+        let mut access_requests: Vec<AccessRequest> =
+            self.access_requests.values().cloned().collect();
+        access_requests.sort_by(|a, b| {
+            AccessRequest::list_order(a.created_at, &a.id)
+                .cmp(&AccessRequest::list_order(b.created_at, &b.id))
+        });
+        let payload = SseReady {
+            conn_id: conn.0.to_string(),
+            protocol_version: self.info.protocol_version,
+            server_version: &self.info.server_version,
+            heartbeat_ms,
+            me: user,
+            email: &self.members[user].profile.email,
+            lobby: &self.info,
+            members,
+            access_requests,
+            emotes: self.emotes.values().cloned().collect(),
+            cursor,
+            sync,
+        };
+        serde_json::to_string(&payload).expect("SseReady serializes")
+    }
+
+    fn outbound_for(&self, msg: &ServerMsg) -> Outbound {
+        Outbound {
+            ws: Utf8Bytes::from(msg.encode()),
+            sse: sse_for_server_msg(&self.info.instance_id, msg),
         }
     }
 
@@ -760,7 +1023,7 @@ impl LobbyState {
         let Some(live) = self.conns.remove(user, conn) else {
             return;
         };
-        self.conn_gone(user, live.conn.id, reason, Instant::now());
+        self.conn_gone(user, live.id, reason, Instant::now());
         if self.draining {
             let next = self.conns.effective_presence(user);
             if let Some(row) = self.members.get_mut(user) {
@@ -793,7 +1056,8 @@ impl LobbyState {
                     }));
                 }
                 VoiceEffect::ToConn { user, conn, msg } => {
-                    self.send_to(&user, conn, Utf8Bytes::from(msg.encode()));
+                    let outbound = self.outbound_for(&msg);
+                    self.send_to(&user, conn, outbound);
                 }
                 VoiceEffect::Refused {
                     user,
@@ -803,22 +1067,24 @@ impl LobbyState {
                 } => {
                     let error = refusal::voice(&refusal, rid, now);
                     let msg = ServerMsg::Error(error);
-                    self.send_to(&user, conn, Utf8Bytes::from(msg.encode()));
+                    let outbound = self.outbound_for(&msg);
+                    self.send_to(&user, conn, outbound);
                 }
             }
         }
     }
 
     /// Serialized once, then `try_send` to every connection. A full queue means a consumer
-    /// that stopped reading: it is kicked with 4008 and leaves like any other connection.
+    /// that stopped reading: it is kicked with `SlowConsumer` and leaves like any other conn.
     fn fan_out(&mut self, msg: &ServerMsg) {
-        self.fan_out_frame(Utf8Bytes::from(msg.encode()), None);
+        let outbound = self.outbound_for(msg);
+        self.fan_out_frame(outbound, None);
     }
 
     /// Non-recursive fan-out: evicts every slow or closed connection from `conns` first so an
     /// eviction wave cannot recurse back into doomed connections.
-    fn fan_out_frame(&mut self, frame: Utf8Bytes, except: Option<&UserId>) {
-        let mut pending: VecDeque<(Utf8Bytes, Option<UserId>)> = VecDeque::new();
+    fn fan_out_frame(&mut self, frame: Outbound, except: Option<&UserId>) {
+        let mut pending: VecDeque<(Outbound, Option<UserId>)> = VecDeque::new();
         pending.push_back((frame, except.cloned()));
         while let Some((frame, except)) = pending.pop_front() {
             let mut gone = Vec::new();
@@ -827,14 +1093,27 @@ impl LobbyState {
                 .iter()
                 .filter(|(u, _)| except.as_ref() != Some(*u))
             {
-                match conn.tx.try_send(frame.clone()) {
+                let send_res = match &conn.sink {
+                    ConnSink::Ws { tx, .. } => tx.try_send(frame.ws.clone()).map_err(|e| match e {
+                        mpsc::error::TrySendError::Full(_) => true,
+                        mpsc::error::TrySendError::Closed(_) => false,
+                    }),
+                    ConnSink::Sse { tx, .. } => match &frame.sse {
+                        Some(sse) => tx.try_send(sse.clone()).map_err(|e| match e {
+                            mpsc::error::TrySendError::Full(_) => true,
+                            mpsc::error::TrySendError::Closed(_) => false,
+                        }),
+                        None => Ok(()),
+                    },
+                };
+                match send_res {
                     Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
+                    Err(true) => {
                         warn!(%user, conn = conn.id.0, "slow consumer");
                         conn.kick.kick(CloseReason::SlowConsumer);
                         gone.push((user.clone(), conn.id));
                     }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                    Err(false) => {
                         gone.push((user.clone(), conn.id));
                     }
                 }
@@ -847,7 +1126,7 @@ impl LobbyState {
                 let Some(live) = self.conns.remove(&user, conn_id) else {
                     continue;
                 };
-                self.conn_gone(&user, live.conn.id, VoiceEndReason::ConnectionLost, now);
+                self.conn_gone(&user, live.id, VoiceEndReason::ConnectionLost, now);
                 let next = self.conns.effective_presence(&user);
                 if let Some(row) = self.members.get_mut(&user)
                     && row.presence != next
@@ -855,7 +1134,8 @@ impl LobbyState {
                     row.presence = next;
                     if !self.draining {
                         let member = row.profile.member(row.presence, self.voice.view(&user));
-                        let f = Utf8Bytes::from(ServerMsg::MemberUpsert { member }.encode());
+                        let msg = ServerMsg::MemberUpsert { member };
+                        let f = self.outbound_for(&msg);
                         pending.push_back((f, None));
                     }
                 }
@@ -863,11 +1143,15 @@ impl LobbyState {
         }
     }
 
-    fn send_to(&mut self, user: &UserId, conn: ConnId, frame: Utf8Bytes) {
+    fn send_to(&mut self, user: &UserId, conn: ConnId, frame: Outbound) {
         let Some(c) = self.conns.get(user, conn) else {
             return;
         };
-        if c.tx.try_send(frame).is_err() {
+        let failed = match &c.sink {
+            ConnSink::Ws { tx, .. } => tx.try_send(frame.ws).is_err(),
+            ConnSink::Sse { tx, .. } => frame.sse.is_some_and(|sse| tx.try_send(sse).is_err()),
+        };
+        if failed {
             c.kick.kick(CloseReason::SlowConsumer);
             self.drop_conn(user, conn, VoiceEndReason::ConnectionLost);
         }
@@ -947,6 +1231,7 @@ pub(crate) fn test_lobby(profiles: &[Profile]) -> (Lobby, crate::sfu::SfuInbox) 
             owner: profiles.first().map(|p| p.id.clone()),
             protocol_version: PROTOCOL_VERSION,
             server_version: "0".into(),
+            capabilities: Vec::new(),
         },
         profiles: profiles.to_vec(),
         access_requests: Vec::new(),

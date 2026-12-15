@@ -278,6 +278,13 @@ impl FakeLobby {
             owner: None,
             protocol_version,
             server_version: Self::SERVER_VERSION.into(),
+            capabilities: vec![
+                "emotes_7tv".into(),
+                "ink".into(),
+                "push".into(),
+                "screen_share".into(),
+                "voice".into(),
+            ],
         }
     }
 }

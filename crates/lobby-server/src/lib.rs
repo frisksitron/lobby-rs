@@ -11,6 +11,7 @@ mod db;
 mod domain;
 mod emotes;
 mod error;
+mod events;
 mod jobs;
 mod landing;
 mod limits;

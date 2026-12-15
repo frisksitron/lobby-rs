@@ -37,8 +37,9 @@ async fn health_and_hello() {
             "magicCodeSends": 1000,
             "joinRequestsEnabled": true,
             "setUp": false,
-            "protocolVersion": 2,
+            "protocolVersion": lobby_protocol::PROTOCOL_VERSION,
             "serverVersion": env!("CARGO_PKG_VERSION"),
+            "capabilities": ["emotes_7tv", "ink", "push", "screen_share", "voice"],
         })
     );
 
@@ -47,7 +48,7 @@ async fn health_and_hello() {
     assert_eq!(
         hello,
         json!({"t": "HELLO", "d": {
-            "protocolVersion": 2,
+            "protocolVersion": lobby_protocol::PROTOCOL_VERSION,
             "serverVersion": env!("CARGO_PKG_VERSION"),
             "heartbeatMs": 10_000,
             "identifyTimeoutMs": 10_000,

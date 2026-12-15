@@ -4,7 +4,8 @@ use std::{fmt::Display, path::PathBuf, process::ExitCode};
 use xtask::drive;
 use xtask::{
     changelog, check_api, check_cfg, check_comments, check_corners, check_deps, check_linux,
-    check_lockfile, check_px, check_ui, dpdfnet_weights, gates, release, toolchain, workspace_root,
+    check_lockfile, check_px, check_spec, check_ui, dpdfnet_weights, gates, gen_protocol, release,
+    toolchain, workspace_root,
 };
 
 const USAGE: &str = "usage: cargo xtask <command>
@@ -44,6 +45,9 @@ commands:
       `// color: <why>`, or if an unlisted `impl Global` lacks `// global: <why>`.
   check-corners
       Fail on corner shortcuts or literal radii: controls use named tiers, nested boxes use insets.
+  check-spec
+      Verify `spec/generated/openapi.json` matches `spec/src/*.tsp` and
+      `crates/lobby-protocol/src/generated.rs` has zero drift.
   check-toolchain
       Check that cmake (needed by libopus) is on PATH and that
       deploy/Dockerfile builds on the channel rust-toolchain.toml pins.
@@ -61,6 +65,8 @@ commands:
   gates
       Run fmt, three clippy runs, nextest, doctests and the repository checks in order.
       Print each step's wall time and the total, and stop at the first failure.
+  gen-protocol
+      Regenerate `crates/lobby-protocol/src/generated.rs` from `spec/generated/openapi.json`.
   dist --repo <owner/name>
       Build the release `lobby` for that GitHub repository's Releases (it installs and updates
       itself from them) and write dist/LobbySetup.exe, dist/latest.json and
@@ -95,6 +101,21 @@ fn main() -> ExitCode {
             check_comments::check(&workspace_root()),
         ),
         Some("check-px") => report("check-px", "finding", check_px::check(&workspace_root())),
+        Some("check-spec") => report(
+            "check-spec",
+            "finding",
+            check_spec::check(&workspace_root()),
+        ),
+        Some("gen-protocol") => match gen_protocol::run(&workspace_root()) {
+            Ok(done) => {
+                println!("gen-protocol: {done}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("gen-protocol: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("check-corners") => report(
             "check-corners",
             "finding",

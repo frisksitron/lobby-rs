@@ -107,8 +107,8 @@ impl Domain {
         .await
     }
 
-    /// REST variant of [`Domain::send_message`], returning the stored Message without requiring
-    /// an active WebSocket connection (used by background inline replies).
+    /// REST variant of [`Domain::send_message`], returning `(message, created)` where `created` is
+    /// `false` on an idempotent duplicate `nonce`.
     pub async fn send_message_rest(
         &self,
         author: UserId,
@@ -116,7 +116,7 @@ impl Domain {
         content: String,
         attachments: Vec<BlobId>,
         reply_to: Option<MessageId>,
-    ) -> Result<Message, WriteError> {
+    ) -> Result<(Message, bool), WriteError> {
         self.run(move |w| {
             let tx = w.db.write()?;
             let stored = messages::insert(
@@ -132,9 +132,9 @@ impl Domain {
                 Inserted::New(stored) => {
                     let message = publish_new_message(w, tx, stored)?;
                     debug!(id = message.id.get(), "message stored via REST");
-                    Ok(message)
+                    Ok((message, true))
                 }
-                Inserted::Duplicate(stored) => Ok(stored.message),
+                Inserted::Duplicate(stored) => Ok((stored.message, false)),
                 Inserted::Deleted => Err(WriteError::MessageMissing),
                 Inserted::AttachmentsUnavailable => Err(WriteError::AttachmentInvalid),
                 Inserted::AuthorRemoved => Err(WriteError::Removed),

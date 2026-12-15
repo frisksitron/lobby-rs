@@ -4,6 +4,7 @@
 mod admission;
 mod auth;
 mod common;
+mod conformance;
 mod mail;
 mod owner;
 mod push;

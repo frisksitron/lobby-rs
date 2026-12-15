@@ -376,6 +376,13 @@ fn preflight(workspace: &Path) -> Result<(), String> {
     if !crate::gates::run(workspace) {
         return Err("gates failed: refusing to tag or push an unverified release".into());
     }
+    let spec_findings = crate::check_spec::check_strict(workspace)?;
+    if !spec_findings.is_empty() {
+        return Err(format!(
+            "check-spec (strict) failed:\n{}",
+            spec_findings.join("\n")
+        ));
+    }
     #[cfg(not(target_os = "linux"))]
     crate::check_linux::check_clippy(workspace)?;
     crate::check_linux::check_notices(workspace)?;

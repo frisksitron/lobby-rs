@@ -13,7 +13,9 @@ pub enum CloseReason {
     ProtocolViolation,
     IdentifyTimeout,
     PongTimeout,
+    HeartbeatTimeout,
     AuthInvalid,
+    AuthExpired,
     SessionRevoked,
     Removed,
     SlowConsumer,
@@ -28,13 +30,30 @@ impl CloseReason {
             Self::InternalError => close::INTERNAL_ERROR,
             Self::ProtocolViolation => close::PROTOCOL_VIOLATION,
             Self::IdentifyTimeout => close::IDENTIFY_TIMEOUT,
-            Self::PongTimeout => close::PONG_TIMEOUT,
-            Self::AuthInvalid => close::AUTH_INVALID,
+            Self::PongTimeout | Self::HeartbeatTimeout => close::PONG_TIMEOUT,
+            Self::AuthInvalid | Self::AuthExpired => close::AUTH_INVALID,
             Self::SessionRevoked => close::SESSION_REVOKED,
             Self::Removed => close::REMOVED,
             Self::SlowConsumer => close::SLOW_CONSUMER,
             Self::Replaced => close::REPLACED,
             Self::IdentifyRateLimited => close::IDENTIFY_RATE_LIMITED,
+        }
+    }
+
+    pub fn sse_reason(self) -> lobby_protocol::generated::ClosedReason {
+        use lobby_protocol::generated::ClosedReason;
+        match self {
+            Self::Shutdown => ClosedReason::GoingAway,
+            Self::SessionRevoked => ClosedReason::SessionRevoked,
+            Self::Removed => ClosedReason::Removed,
+            Self::Replaced => ClosedReason::Replaced,
+            Self::SlowConsumer => ClosedReason::SlowConsumer,
+            Self::AuthInvalid | Self::AuthExpired => ClosedReason::AuthExpired,
+            Self::PongTimeout | Self::HeartbeatTimeout => ClosedReason::HeartbeatTimeout,
+            Self::InternalError
+            | Self::ProtocolViolation
+            | Self::IdentifyTimeout
+            | Self::IdentifyRateLimited => ClosedReason::GoingAway,
         }
     }
 }

@@ -8,8 +8,10 @@ pub mod drawing;
 pub mod encoder;
 pub mod entities;
 pub mod error;
+pub mod generated;
 pub mod ids;
 pub mod limits;
+pub mod media_profile;
 pub mod push;
 pub mod routes;
 pub mod secret;
@@ -34,8 +36,8 @@ pub use entities::{
 };
 pub use error::{ErrorBody, ErrorCode, ErrorDetail, ErrorEnvelope};
 pub use ids::{
-    AccessRequestId, BlobId, IdError, LobbyInstanceId, MessageId, Rid, ShareId, UserId,
-    VoiceSessionId,
+    AccessRequestId, BlobId, ChatCursor, ConnId, IdError, LobbyInstanceId, MessageId, Nonce,
+    OfferRev, Rid, ShareId, UserId, VoiceSessionId,
 };
 pub use push::{
     NotificationLevel, PushSubscriptionRequest, PushWakeup, PushWakeupKind, RestMessageSend,
@@ -57,5 +59,5 @@ pub use ws::{
     ReactionSet, Ready, ReadySync, SequencedEvent, ServerMsg, SyncCursor, TypingStart,
 };
 
-/// Reported by `GET /api/v1/lobby` and `HELLO`, sent in `IDENTIFY`. REST lives under `/api/v1`.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Reported by `GET /api/v1/lobby` and SSE `ready`. REST and SSE live under `/api/v1`.
+pub const PROTOCOL_VERSION: u32 = 1;

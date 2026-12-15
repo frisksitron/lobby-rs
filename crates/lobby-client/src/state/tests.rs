@@ -43,6 +43,7 @@ fn lobby_info() -> LobbyInfo {
         owner: None,
         protocol_version: PROTOCOL_VERSION,
         server_version: "0.2.6".into(),
+        capabilities: Vec::new(),
     }
 }
 

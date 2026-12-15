@@ -14,7 +14,7 @@ use axum::{
     routing::{MethodRouter, delete, get, patch, post, put},
 };
 use ipnet::IpNet;
-use lobby_protocol::{LobbyInfo, UnixMs, limits, routes};
+use lobby_protocol::{LobbyInfo, UnixMs, generated::Operation, limits, routes};
 use serde::Serialize;
 use tower_http::{
     catch_panic::CatchPanicLayer, limit::RequestBodyLimitLayer, timeout::TimeoutLayer,
@@ -27,7 +27,7 @@ use crate::{
     client_ip::{self, ClientIp},
     emotes,
     error::ApiError,
-    landing, media, members, push,
+    events, landing, media, members, push,
     server::App,
     uploads, ws,
 };
@@ -40,6 +40,7 @@ const BLOB_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Group {
     Json,
+    Events,
     Uploads,
     Media,
 }
@@ -66,7 +67,7 @@ struct Route {
 /// Every route, with its group and limit. The routes are keyed by the matched path, so each has
 /// its own bucket per IP, whatever its methods.
 fn table() -> Vec<Route> {
-    use Group::{Json, Media, Uploads};
+    use Group::{Events, Json, Media, Uploads};
     use Limit::{PerWindow, Unlimited};
 
     let route = |group, path, limit, methods| Route {
@@ -150,6 +151,20 @@ fn table() -> Vec<Route> {
         route(Json, routes::EMOTES, PerWindow(60), post(emotes::add)),
         route(Json, routes::EMOTE, PerWindow(60), delete(emotes::remove)),
         route(Json, routes::WS, PerWindow(10), get(ws::upgrade)),
+        // Per-Member limit enforced inside `events::stream`; generous IP backstop for shared NATs.
+        route(
+            Events,
+            Operation::StreamEvents.path(),
+            PerWindow(120),
+            get(events::stream),
+        ),
+        // Per-Member limit enforced inside `events::heartbeat`; IP backstop for shared NATs.
+        route(
+            Json,
+            Operation::ConnectionHeartbeat.path(),
+            PerWindow(600),
+            post(events::heartbeat),
+        ),
         route(
             Uploads,
             routes::UPLOADS,
@@ -233,6 +248,7 @@ fn build_group(app: &App, group: Group, routes: Vec<Route>) -> Router<App> {
                 JSON_REQUEST_TIMEOUT,
             ))
             .layer(RequestBodyLimitLayer::new(limits::JSON_BODY_MAX_BYTES)),
+        Group::Events => router.layer(RequestBodyLimitLayer::new(limits::JSON_BODY_MAX_BYTES)),
         Group::Uploads => {
             // One past the limit: a body of exactly `upload_max_bytes + 1` reaches `save`, which
             // refuses it with our own message; the layer is the backstop for anything bigger.
@@ -258,7 +274,7 @@ pub(crate) fn router(app: App) -> Router {
     let proxies: Arc<[IpNet]> = app.cfg.http.trusted_proxy_cidrs.clone().into();
     let mut rest = table();
     let mut routed = Router::new();
-    for g in [Group::Json, Group::Uploads, Group::Media] {
+    for g in [Group::Json, Group::Events, Group::Uploads, Group::Media] {
         let (mine, others) = rest.into_iter().partition(|r| r.group == g);
         rest = others;
         routed = routed.merge(build_group(&app, g, mine));

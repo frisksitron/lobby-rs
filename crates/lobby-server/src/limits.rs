@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use lobby_protocol::{Email, ErrorBody, ErrorCode, Rid, limits::MAGIC_CODE_SEND_WINDOW};
+use lobby_protocol::{Email, ErrorBody, ErrorCode, Rid, UserId, limits::MAGIC_CODE_SEND_WINDOW};
 use tokio::time::Instant;
 
 use crate::{client_ip::ClientIp, config::MagicCodeSends};
@@ -136,6 +136,7 @@ pub const ROUTE_WINDOW: Duration = Duration::from_secs(60);
 pub struct RouteLimits {
     enabled: bool,
     windows: Mutex<HashMap<(&'static str, IpAddr), SlidingWindow>>,
+    member_windows: Mutex<HashMap<(&'static str, UserId), SlidingWindow>>,
 }
 
 impl RouteLimits {
@@ -143,6 +144,7 @@ impl RouteLimits {
         Self {
             enabled,
             windows: Mutex::default(),
+            member_windows: Mutex::default(),
         }
     }
 
@@ -169,10 +171,35 @@ impl RouteLimits {
             .try_acquire(now)
     }
 
+    /// Counts one authenticated request to `route` for `user`, so friends behind one NAT do not
+    /// share one rate-limit bucket.
+    pub fn try_acquire_member(
+        &self,
+        route: &'static str,
+        limit: usize,
+        user: &UserId,
+        now: Instant,
+    ) -> Result<(), Instant> {
+        if !self.enabled {
+            return Ok(());
+        }
+        self.member_windows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((route, user.clone()))
+            .or_insert_with(|| SlidingWindow::new(limit, ROUTE_WINDOW))
+            .try_acquire(now)
+    }
+
     pub fn prune(&self, now: Instant) -> usize {
         let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
         windows.retain(|_, w| !w.is_idle(now));
-        windows.len()
+        let mut member_windows = self
+            .member_windows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        member_windows.retain(|_, w| !w.is_idle(now));
+        windows.len() + member_windows.len()
     }
 }
 

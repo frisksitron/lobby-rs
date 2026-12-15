@@ -75,6 +75,14 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, message)
     }
 
+    pub fn connection_closed() -> Self {
+        Self::new(
+            StatusCode::GONE,
+            ErrorCode::ConnectionClosed,
+            "Connection is not active for this session",
+        )
+    }
+
     pub fn unavailable(message: impl Into<Cow<'static, str>>) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,

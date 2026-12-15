@@ -26,6 +26,9 @@ pub struct LobbyInfo {
     pub owner: Option<UserId>,
     pub protocol_version: u32,
     pub server_version: String,
+    /// Sorted unique list of optional capabilities advertised by this server.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

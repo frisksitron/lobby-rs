@@ -236,7 +236,7 @@ pub async fn send_rest(
         cmd.content,
         cmd.attachment_ids,
     )?;
-    let message = app
+    let (message, created) = app
         .domain
         .send_message_rest(
             who.user,
@@ -246,7 +246,12 @@ pub async fn send_rest(
             cmd.reply_to,
         )
         .await?;
-    Ok((StatusCode::CREATED, Json(message)))
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(message)))
 }
 
 pub async fn search(

@@ -33,6 +33,7 @@ fn info(name: &str, instance: &str) -> LobbyInfo {
         owner: None,
         protocol_version: PROTOCOL_VERSION,
         server_version: "0.2.6".into(),
+        capabilities: Vec::new(),
     }
 }
 

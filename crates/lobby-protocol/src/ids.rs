@@ -11,6 +11,8 @@ pub enum IdError {
         kind: &'static str,
         prefix: &'static str,
     },
+    #[error("invalid {kind}: expected 1-64 characters of [A-Za-z0-9_-]")]
+    Token { kind: &'static str },
     #[error("invalid rid: expected 1-64 characters of [A-Za-z0-9_-]")]
     Rid,
     #[error("invalid {kind}: expected an integer greater than 0")]
@@ -148,6 +150,101 @@ impl From<MessageId> for i64 {
     }
 }
 
+impl fmt::Display for MessageId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for MessageId {
+    type Err = IdError;
+    fn from_str(s: &str) -> Result<Self, IdError> {
+        let n: i64 = s
+            .parse()
+            .map_err(|_| IdError::NotPositive { kind: "MessageId" })?;
+        Self::new(n)
+    }
+}
+
+/// Monotonic chat event log position (`0` before the first chat event).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct ChatCursor(u64);
+
+impl ChatCursor {
+    pub const ZERO: Self = Self(0);
+
+    pub const fn new(cursor: u64) -> Self {
+        Self(cursor)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<u64> for ChatCursor {
+    fn from(cursor: u64) -> Self {
+        Self(cursor)
+    }
+}
+
+impl From<ChatCursor> for u64 {
+    fn from(cursor: ChatCursor) -> u64 {
+        cursor.0
+    }
+}
+
+impl fmt::Display for ChatCursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for ChatCursor {
+    type Err = std::num::ParseIntError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(s.parse()?))
+    }
+}
+
+/// Monotonic SDP offer revision within one Voice session.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct OfferRev(u32);
+
+impl OfferRev {
+    pub const fn new(rev: u32) -> Self {
+        Self(rev)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl From<u32> for OfferRev {
+    fn from(rev: u32) -> Self {
+        Self(rev)
+    }
+}
+
+impl From<OfferRev> for u32 {
+    fn from(rev: OfferRev) -> u32 {
+        rev.0
+    }
+}
+
+impl fmt::Display for OfferRev {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Server-assigned per Voice join; every RTC frame carries it. Always > 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
@@ -180,6 +277,12 @@ impl From<VoiceSessionId> for u64 {
     }
 }
 
+impl fmt::Display for VoiceSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Server-assigned when a Screen Share starts. It survives bitrate, encoder and layer changes, and
 /// changes when the share restarts or its source changes. Always > 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -208,6 +311,12 @@ impl TryFrom<u64> for ShareId {
 impl From<ShareId> for u64 {
     fn from(id: ShareId) -> u64 {
         id.get()
+    }
+}
+
+impl fmt::Display for ShareId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -263,3 +372,81 @@ impl fmt::Display for Rid {
         f.write_str(&self.0)
     }
 }
+
+macro_rules! token_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(Box<str>);
+
+        impl $name {
+            pub const MAX_LEN: usize = 64;
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+
+            fn is_valid(s: &str) -> bool {
+                (1..=Self::MAX_LEN).contains(&s.len())
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            }
+
+            fn invalid() -> IdError {
+                IdError::Token { kind: stringify!($name) }
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = IdError;
+            fn from_str(s: &str) -> Result<Self, IdError> {
+                if Self::is_valid(s) {
+                    Ok(Self(s.into()))
+                } else {
+                    Err(Self::invalid())
+                }
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = IdError;
+            fn try_from(s: String) -> Result<Self, IdError> {
+                if Self::is_valid(&s) {
+                    Ok(Self(s.into_boxed_str()))
+                } else {
+                    Err(Self::invalid())
+                }
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(id: $name) -> String {
+                id.0.into_string()
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.0)
+            }
+        }
+    };
+}
+
+token_id!(
+    /// Live SSE connection identifier assigned by the server in `ready`.
+    ConnId
+);
+
+token_id!(
+    /// Client-chosen idempotency key for a Message (1-64 chars of `[A-Za-z0-9_-]`; `POST /messages`
+    /// requires at least 16 chars).
+    Nonce
+);

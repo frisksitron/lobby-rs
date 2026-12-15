@@ -9,11 +9,13 @@ pub mod check_deps;
 pub mod check_linux;
 pub mod check_lockfile;
 pub mod check_px;
+pub mod check_spec;
 pub mod check_ui;
 pub mod dpdfnet_weights;
 #[cfg(feature = "drive")]
 pub mod drive;
 pub mod gates;
+pub mod gen_protocol;
 pub mod release;
 pub mod toolchain;
 
