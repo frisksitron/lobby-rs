@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Lobby — Self-hosted chat, voice and screen share for friends</title>
+    <meta
+      name="description"
+      content="One room for your friends to chat, talk and share a screen. Download Lobby for Windows or Linux and host it on your own server."
+    />
+    <link rel="icon" href="lobby-128.png" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="download" viewBox="0 0 24 24">
+        <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />
+      </symbol>
+      <symbol id="git" viewBox="0 0 24 24">
+        <path
+          d="M9 22v-4c0-1 .3-1.5 1-2-5-.5-7-3-7-7 0-1.5.6-3 2-4-.5-1-.4-2 0-3 1.4 0 3 .7 4 1.5q3-.8 6 0C16 2.7 17.6 2 19 2c.4 1 .5 2 0 3 1.4 1 2 2.5 2 4 0 4-2 6.5-7 7 .7.5 1 1 1 2v4M9 19c-5 2-4-3-7-3"
+        />
+      </symbol>
+      <symbol id="arrow" viewBox="0 0 24 24">
+        <path d="M5 19 19 5M6 5h13v13" />
+      </symbol>
+      <symbol id="phone" viewBox="0 0 24 24">
+        <path d="M3 3h5l2 5-3 2q2 5 7 7l2-3 5 2v5C11 22 2 13 3 3Z" />
+      </symbol>
+      <symbol id="screen" viewBox="0 0 24 24">
+        <path d="M14 4H3v14h18v-8m-9 8v3m-4 0h8m-2-11 7-7m-5 0h5v5" />
+      </symbol>
+      <symbol id="face" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M9 9v1m6-1v1m-7 4q4 6 8 0" />
+      </symbol>
+      <symbol id="speaker" viewBox="0 0 24 24">
+        <path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8m3-11q7 7 0 14" />
+      </symbol>
+      <symbol id="cat" viewBox="0 0 32 32" stroke="none">
+        <path
+          fill="#ffbd78"
+          d="M3 4h4v2h3v2h12V6h3V4h4v12h2v9h-3v3H4v-3H1v-9h2z"
+        />
+        <path
+          fill="#ff8185"
+          d="M5 8h2v2h2v2H5zm22 0h-2v2h-2v2h4zM4 20h5v2H4zm19 0h5v2h-5z"
+        />
+        <path fill="#251b35" d="M8 14h4v5H8zm12 0h4v5h-4zm-8 6h8v5h-8z" />
+        <path fill="#fe708e" d="M14 23h4v3h-4z" />
+      </symbol>
+    </svg>
+    <header>
+      <a class="brand" href="#"
+        ><img src="lobby-128.png" alt="" width="36" height="36" />Lobby</a
+      >
+      <nav>
+        <a href="#install">Downloads</a><a href="#host">Host a server</a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero">
+        <div class="intro">
+          <h1>Discord, <span>minus the noise.</span></h1>
+          <p>
+            Self-hosted chat, voice and screen share for friends.<br />
+            4K at 60 fps. No subscription.
+          </p>
+          <div class="actions">
+            <a
+              class="button primary"
+              href="https://github.com/frisksitron/lobby-rs/releases/latest/download/LobbySetup.exe"
+              ><svg><use href="#download" /></svg>Download for Windows</a
+            >
+            <a class="button" href="https://github.com/frisksitron/lobby-rs"
+              ><svg><use href="#git" /></svg>GitHub</a
+            >
+          </div>
+          <a class="tease" href="#compare"
+            >Four friends. How many channels do you need?
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v18m-7-7 7 7 7-7" /></svg
+          ></a>
+        </div>
+        <div
+          class="app"
+          role="group"
+          aria-label="Interactive Lobby desktop preview"
+        >
+          <div class="bar">
+            Friday Club
+            <svg viewBox="0 0 24 24">
+              <path d="m8 9 4-4 4 4m-8 6 4 4 4-4" />
+            </svg>
+            <svg viewBox="0 0 24 24">
+              <path d="M5 15c2-3-1-11 7-11s5 8 7 11l2 2H3zM10 20q2 3 4 0" />
+            </svg>
+            <svg viewBox="0 0 24 24">
+              <path
+                d="M10 2h4l.7 2.5 2 .9 2.4-1 2.1 3.4-1.9 1.9v4.6l1.9 1.9-2.1 3.4-2.4-1-2 .9L14 22h-4l-.7-2.5-2-.9-2.4 1-2.1-3.4 1.9-1.9V9.7L2.8 7.8l2.1-3.4 2.4 1 2-.9Z"
+              />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <svg viewBox="0 0 84 16" style="width: 6em">
+              <path d="M1 8h9m27-4h8v8h-8zm36 0 8 8m0-8-8 8" />
+            </svg>
+          </div>
+          <div class="members">
+            <div class="voice">
+              <button
+                disabled
+                id="toggle"
+                aria-pressed="true"
+                aria-label="Join or leave Voice in the preview"
+              >
+                <span class="leave"
+                  ><svg viewBox="0 0 24 24">
+                    <use href="#phone" />
+                    <path d="M2 22 22 2" /></svg
+                  >Leave</span
+                >
+                <span class="tools">
+                  <svg viewBox="0 0 24 24">
+                    <rect x="9" y="2" width="6" height="13" rx="3" />
+                    <path d="M5 10a7 7 0 0 0 14 0m-7 7v5" />
+                  </svg>
+                  <svg viewBox="0 0 24 24">
+                    <path
+                      d="M3 16v-4a9 9 0 0 1 18 0v4M3 14h5v6H3zm13 0h5v6h-5z"
+                    />
+                  </svg>
+                  <svg><use href="#screen" /></svg>
+                </span>
+                <span class="join"
+                  ><svg><use href="#phone" /></svg>Join Voice</span
+                >
+              </button>
+              <div class="member violet">kasper</div>
+              <div class="member dusk">nora</div>
+            </div>
+            <div class="member sea">emil</div>
+            <div class="member moss">maja</div>
+          </div>
+          <div class="chat">
+            <div class="date">Today</div>
+            <div class="author dusk">nora</div>
+            <div class="bubble">
+              Anyone up for a few rounds tonight? <time>20:34</time>
+            </div>
+            <div class="bubble mine">
+              Yeah, hopping in Voice. I’ll share my screen <time>20:35</time>
+            </div>
+            <div class="author dusk">nora</div>
+            <div class="bubble">
+              Nice, let me grab my headphones <time>20:35</time>
+            </div>
+            <div class="composer">
+              <span>Message<span> Friday Club</span></span>
+              <svg viewBox="0 0 24 24">
+                <path
+                  d="m20 12-8 8C5 26-3 17 4 10l7-7c5-4 11 2 7 6l-8 8c-2 2-5-1-3-3l7-7"
+                />
+              </svg>
+              <svg><use href="#face" /></svg>Aa
+              <svg viewBox="0 0 24 24">
+                <path d="M2 10 22 2l-8 20-3-9zM11 13 22 2" />
+              </svg>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="compare" class="wrap">
+        <h2>One chat. <span>One Voice room.</span></h2>
+        <div class="pair">
+          <figure>
+            <figcaption>Discord</figcaption>
+            <div class="noise">
+              <div>
+                <svg viewBox="0 0 24 24">
+                  <path d="M4 8h16l1 13H3zM8 10V7a4 4 0 0 1 8 0v3" /></svg
+                >Shop
+              </div>
+              <div>
+                <svg viewBox="0 0 24 24">
+                  <path
+                    d="M7 3h10v6a5 5 0 0 1-10 0zM7 5H3q0 7 5 7m9-7h4q0 7-5 7m-4 2v7m-5 0h10"
+                  /></svg
+                >Quests <b>NEW</b>
+              </div>
+              <div>
+                <svg viewBox="0 0 24 24">
+                  <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4" /></svg
+                >Soundboard
+              </div>
+              <div>
+                <svg viewBox="0 0 24 24">
+                  <path d="m12 2 8 7v6l-8 7-8-7V9zM9 13l3-4 3 4-3 3z" /></svg
+                >Server Boosts
+              </div>
+              <div class="group">Text channels</div>
+              <div class="channel">general <b>3</b></div>
+              <div class="channel">game-night <b>1</b></div>
+              <div class="channel">clips</div>
+              <div class="channel">off-topic</div>
+              <div class="group">Voice channels</div>
+              <div>
+                <svg><use href="#speaker" /></svg> General
+              </div>
+              <div>
+                <svg><use href="#speaker" /></svg> Gaming
+              </div>
+              <div>
+                <svg><use href="#speaker" /></svg> Gaming 2
+              </div>
+              <div class="lost"><strong>nora</strong>which one are we in?</div>
+            </div>
+          </figure>
+          <svg class="across" viewBox="0 0 80 40" aria-hidden="true">
+            <path d="M4 30Q33 0 74 19m-16-14 16 14-19 7" />
+          </svg>
+          <figure>
+            <figcaption>Lobby</figcaption>
+            <div class="quiet">
+              <div class="voice">
+                <div class="controls">
+                  <button
+                    disabled
+                    aria-pressed="false"
+                    aria-label="Join Voice in the comparison preview"
+                  >
+                    <svg><use href="#phone" /></svg
+                    ><span class="join">Join Voice</span
+                    ><span class="leave">Leave</span>
+                  </button>
+                  <div class="tools" aria-hidden="true"></div>
+                </div>
+                <div class="member violet">kasper</div>
+                <div class="member dusk">nora</div>
+              </div>
+              <div class="member sea">emil</div>
+              <div class="member moss">maja</div>
+              <div class="chat">
+                <div class="author dusk">nora</div>
+                <div class="bubble">one more round? <time>20:58</time></div>
+                <div class="bubble mine">last one <time>20:59</time></div>
+              </div>
+            </div>
+          </figure>
+        </div>
+      </section>
+      <section class="wrap" id="features">
+        <h2>No Nitro. No Boosts.</h2>
+        <table aria-label="Discord upgrades and features included in Lobby">
+          <thead>
+            <tr>
+              <th scope="col">Feature</th>
+              <th scope="col">Discord</th>
+              <th scope="col">Lobby</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">4K streaming</th>
+              <td><a href="https://discord.com/nitro">Nitro</a></td>
+              <td>Included</td>
+            </tr>
+            <tr>
+              <th scope="row">Profile banners</th>
+              <td>
+                <a
+                  href="https://support.discord.com/hc/en-us/articles/4403147417623-Custom-Profiles"
+                  >Nitro</a
+                >
+              </td>
+              <td>Included</td>
+            </tr>
+            <tr>
+              <th scope="row">128 kbps Voice</th>
+              <td>
+                <a
+                  href="https://support.discord.com/hc/en-us/articles/11635925354775-Audio-Bitrate-FAQ"
+                  >2 Boosts</a
+                >
+              </td>
+              <td>Included</td>
+            </tr>
+            <tr>
+              <th scope="row">256 kbps Voice <span>(raw mic)</span></th>
+              <td>
+                <a
+                  href="https://support.discord.com/hc/en-us/articles/11635925354775-Audio-Bitrate-FAQ"
+                  >7 Boosts</a
+                >
+              </td>
+              <td>Included</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="examples">
+          <figure>
+            <figcaption>4K 60 fps screen share</figcaption>
+            <div class="art">
+              <img
+                src="share.png"
+                loading="lazy"
+                width="320"
+                height="180"
+                alt="Illustrated mountain scene in a shared screen"
+              />
+              <b
+                ><svg><use href="#screen" /></svg>Stereo audio · 160 kbps</b
+              >
+            </div>
+          </figure>
+          <figure>
+            <figcaption>Custom banners and 7TV emotes</figcaption>
+            <div class="samples chat">
+              <div class="author sea">emil</div>
+              <div class="bubble">
+                “last one” was at nine <time>22:43</time>
+              </div>
+              <div class="author dusk">nora</div>
+              <div class="bubble">
+                fine, best of 17
+                <svg role="img" aria-label="Happy cat emote">
+                  <use href="#cat" />
+                </svg>
+                <time>22:44</time>
+              </div>
+            </div>
+          </figure>
+        </div>
+      </section>
+      <section class="wrap" id="host">
+        <svg class="server" viewBox="0 0 80 64" aria-hidden="true">
+          <rect x="9" y="10" width="62" height="20" rx="6" />
+          <rect x="9" y="34" width="62" height="20" rx="6" />
+          <path d="M20 20h13m-13 24h13" />
+          <circle cx="59" cy="20" r="2" />
+          <circle cx="59" cy="44" r="2" />
+        </svg>
+        <h2>Self-host on a small VPS.</h2>
+        <p>1 vCPU and 1 GB of RAM for most groups.</p>
+        <a
+          class="button primary"
+          href="https://github.com/frisksitron/lobby-rs/blob/main/deploy/README.md"
+          >Host a server</a
+        >
+        <small
+          >Host with someone you trust. The host can read chat and listen to
+          Voice.</small
+        >
+      </section>
+      <section id="install">
+        <div class="wrap">
+          <h2>Get Lobby.</h2>
+          <div class="actions">
+            <a
+              class="button primary"
+              href="https://github.com/frisksitron/lobby-rs/releases/latest/download/LobbySetup.exe"
+              ><svg><use href="#download" /></svg>Windows 10 / 11</a
+            >
+            <a
+              class="button"
+              href="https://github.com/frisksitron/lobby-rs#install"
+              >Linux instructions <svg><use href="#arrow" /></svg
+            ></a>
+          </div>
+          <small>Screen Share is currently unavailable on Linux.</small>
+          <small
+            ><a
+              href="https://github.com/frisksitron/lobby-rs/releases/latest/download/Lobby-android.apk"
+              >Android early preview (arm64)</a
+            ></small
+          >
+        </div>
+      </section>
+    </main>
+    <footer>
+      <a class="brand" href="#"
+        ><img src="lobby-128.png" width="30" height="30" alt="" />Lobby</a
+      ><a href="https://github.com/frisksitron/lobby-rs">GitHub</a
+      ><a href="OFL.txt">Font license</a>
+    </footer>
+    <script>
+      document
+        .querySelector(".quiet .tools")
+        .replaceChildren(
+          ...document.querySelector(".members .tools").cloneNode(true).children,
+        );
+      for (const button of document.querySelectorAll(".voice button")) {
+        button.disabled = false;
+        button.addEventListener("click", () => {
+          button.setAttribute(
+            "aria-pressed",
+            button.getAttribute("aria-pressed") !== "true",
+          );
+        });
+      }
+    </script>
+  </body>
+</html>
