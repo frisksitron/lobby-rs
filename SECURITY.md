@@ -30,7 +30,7 @@ Report a problem in any of these:
 - Sessions and tokens, including how the app stores them.
 - Rate limits.
 - TLS, for the app's connections and for the server's mail over STARTTLS.
-- The app's self-update: the download and its checksum check.
+- The app's self-update: the download, signature and checksum check.
 - A Member doing what only the owner may do.
 - Anyone who is not a Member reading or changing anything in a Lobby.
 

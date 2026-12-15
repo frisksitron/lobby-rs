@@ -5,6 +5,9 @@ Messaging (FCM) without storing chat data, usernames or Lobby addresses. Every w
 only `{ token, lobbyInstanceId, kind, messageId }`, and the phone fetches the actual Message
 directly from its own Lobby over HTTPS.
 
+You only need to deploy `lobby-push` if you build your own Android APK with your own Firebase
+project.
+
 ## 1. Create a Firebase project (one time)
 
 1. In the Firebase Console, create a project and add an Android app with package name
@@ -12,7 +15,7 @@ directly from its own Lobby over HTTPS.
 2. Download `google-services.json` and place it at `mobile/androidApp/google-services.json`
    before building the Android release APK.
 3. In **Project Settings -> Service Accounts**, click **Generate new private key** and save the
-   JSON file on your VPS (e.g., `/srv/lobby-push/firebase-sa.json`, mode `0600`).
+   JSON file on your VPS (e.g., `/opt/lobby/firebase-sa.json`, mode `0600`).
 
 ## 2. Run alongside `lobby-server`
 
@@ -31,15 +34,19 @@ services:
       LOBBY_PUSH_BIND: "0.0.0.0:8090"
       LOBBY_PUSH_CREDENTIALS_FILE: "/run/secrets/firebase-sa.json"
     volumes:
-      - /srv/lobby-push/firebase-sa.json:/run/secrets/firebase-sa.json:ro
+      - /opt/lobby/firebase-sa.json:/run/secrets/firebase-sa.json:ro
 ```
 
 ## 3. Reverse-proxy with Caddy
 
 ```caddyfile
-push.late.fm {
+push.example.com {
     reverse_proxy 127.0.0.1:8090
 }
 ```
 
-Check health: `curl https://push.late.fm/health` -> `{"status":"ok"}`.
+Check health: `curl https://push.example.com/health` -> `{"status":"ok"}`.
+
+## 4. Point your Android build at it
+
+Pass `-PlobbyPushRelayUrl=https://push.example.com/fcm` when building the APK in `mobile/`.
