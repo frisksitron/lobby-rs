@@ -41,7 +41,7 @@ use crate::{
     refusal,
     sfu::{SfuCmd, SfuEvent, SfuHandle, SfuOp},
     tiers::ConnId,
-    voice::{VoiceCommand, VoiceEffect, VoiceInput, VoiceMachine},
+    voice::{VoiceCommand, VoiceEffect, VoiceInput, VoiceMachine, VoiceOutcome, VoiceRefusal},
 };
 
 /// Recent chat events held in memory so `register` can top up any events committed during the
@@ -153,6 +153,12 @@ pub enum HeartbeatError {
     ConnectionClosed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VoiceRestError {
+    ConnectionClosed,
+    Refusal(VoiceRefusal),
+}
+
 /// Returned atomically by [`Lobby::register_sse`]: `ready` is written first, then `replay`
 /// directly to the HTTP stream before reading the bounded live queue.
 pub struct SseRegistered {
@@ -249,6 +255,30 @@ fn sse_for_server_msg(instance_id: &LobbyInstanceId, msg: &ServerMsg) -> Option<
                 chat_cursor: None,
             })
         }
+        ServerMsg::VoiceSpeaking(speaking) => Some(SseFrame {
+            event: "voice_speaking",
+            id: None,
+            data: serde_json::to_string(speaking).expect("VoiceSpeaking serializes"),
+            chat_cursor: None,
+        }),
+        ServerMsg::RtcOffer(offer) => Some(SseFrame {
+            event: "rtc_offer",
+            id: None,
+            data: serde_json::to_string(offer).expect("RtcOffer serializes"),
+            chat_cursor: None,
+        }),
+        ServerMsg::VoiceEnded(ended) => Some(SseFrame {
+            event: "voice_ended",
+            id: None,
+            data: serde_json::to_string(ended).expect("VoiceEnded serializes"),
+            chat_cursor: None,
+        }),
+        ServerMsg::WatchDropped(dropped) => Some(SseFrame {
+            event: "watch_dropped",
+            id: None,
+            data: serde_json::to_string(dropped).expect("WatchDropped serializes"),
+            chat_cursor: None,
+        }),
         _ => None,
     }
 }
@@ -842,6 +872,42 @@ impl Lobby {
         }
     }
 
+    /// REST voice / screen-share command bound to `(user, session, conn)`. Runs the state
+    /// transition and SFU/SSE effects atomically and returns the typed [`VoiceOutcome`].
+    pub(crate) fn voice_rest(
+        &self,
+        user: &UserId,
+        session: SessionId,
+        conn: ConnId,
+        cmd: VoiceCommand,
+        now: Instant,
+    ) -> Result<VoiceOutcome, VoiceRestError> {
+        let (result, moved_closer) = {
+            let mut state = self.lock();
+            let Some(live) = state.conns.get(user, conn) else {
+                return Err(VoiceRestError::ConnectionClosed);
+            };
+            if live.session != session {
+                return Err(VoiceRestError::ConnectionClosed);
+            }
+            let before = state.voice.next_deadline();
+            let mut fx = Vec::new();
+            let res = state
+                .voice
+                .exec_command(user.clone(), conn, None, cmd, now, &mut fx);
+            if res.is_ok() {
+                state.apply_voice_effects(fx, now);
+            }
+            let after = state.voice.next_deadline();
+            let moved = after.is_some_and(|at| before.is_none_or(|was| at < was));
+            (res.map_err(VoiceRestError::Refusal), moved)
+        };
+        if moved_closer {
+            self.voice_wakeup.notify_one();
+        }
+        result
+    }
+
     /// Called synchronously by the SFU thread, so no event is ever lost.
     pub fn on_sfu_event(&self, ev: SfuEvent, now: Instant) {
         self.lock().voice_step(VoiceInput::Sfu(ev), now);
@@ -1019,6 +1085,11 @@ impl LobbyState {
             AccessRequest::list_order(a.created_at, &a.id)
                 .cmp(&AccessRequest::list_order(b.created_at, &b.id))
         });
+        let emotes = if self.info.capabilities.iter().any(|c| c == "emotes_7tv") {
+            self.emotes.values().cloned().collect()
+        } else {
+            Vec::new()
+        };
         let payload = SseReady {
             conn_id: conn.0.to_string(),
             protocol_version: self.info.protocol_version,
@@ -1029,7 +1100,7 @@ impl LobbyState {
             lobby: &self.info,
             members,
             access_requests,
-            emotes: self.emotes.values().cloned().collect(),
+            emotes,
             cursor,
             sync,
         };
@@ -1173,7 +1244,12 @@ impl LobbyState {
     }
 
     fn voice_step(&mut self, input: VoiceInput, now: Instant) {
-        let mut queue: VecDeque<VoiceEffect> = self.voice.step(input, now).into();
+        let fx = self.voice.step(input, now);
+        self.apply_voice_effects(fx, now);
+    }
+
+    fn apply_voice_effects(&mut self, initial: Vec<VoiceEffect>, now: Instant) {
+        let mut queue: VecDeque<VoiceEffect> = initial.into();
         while let Some(effect) = queue.pop_front() {
             match effect {
                 VoiceEffect::Sfu(cmd) => {

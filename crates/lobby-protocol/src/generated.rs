@@ -354,6 +354,36 @@ impl fmt::Display for FileName {
     }
 }
 
+/// Lossy Ink stroke batch sent over the `ink` WebRTC DataChannel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InkBatch {
+    pub end: bool,
+    pub epoch: crate::DrawingEpoch,
+    pub points: Vec<InkPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev: Option<InkPoint>,
+    pub seq: u32,
+    pub share_id: crate::ShareId,
+    pub stroke: crate::StrokeId,
+}
+
+/// Normalized point on the shared source (0..65535 on each axis). Sent over DataChannel `ink`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InkPoint {
+    pub x: u16,
+    pub y: u16,
+}
+
+/// Relayed Ink batch sent by the SFU over the `ink` WebRTC DataChannel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InkRelay {
+    pub author_id: crate::UserId,
+    pub batch: InkBatch,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "next")]
 pub enum JoinOutcome {
@@ -767,6 +797,14 @@ impl fmt::Display for RequesterLabel {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RtcAnswer {
+    pub rev: crate::OfferRev,
+    pub sdp: crate::Sdp,
+    pub voice_session_id: crate::VoiceSessionId,
+}
+
 /// WebRTC SDP media identifier (`a=mid:<mid>`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -786,6 +824,30 @@ impl fmt::Display for RtcMid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RtcOffer {
+    pub rev: crate::OfferRev,
+    pub sdp: crate::Sdp,
+    /// Complete RTP media mid table for this offer (excludes the `m=application` DataChannel).
+    pub tracks: Vec<RtcTrack>,
+    pub voice_session_id: crate::VoiceSessionId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RtcRestart {
+    pub voice_session_id: crate::VoiceSessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RtcTrack {
+    pub mid: RtcMid,
+    pub purpose: TrackPurpose,
+    pub user_id: crate::UserId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -837,6 +899,30 @@ pub struct SessionTokens {
     pub access_token: crate::AccessToken,
     pub refresh_expires_at: crate::UnixMs,
     pub refresh_token: crate::RefreshToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareStart {
+    pub audio: bool,
+    pub quality: crate::Quality,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceSize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareWatch {
+    pub sharer_id: crate::UserId,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -933,6 +1019,35 @@ pub enum VoiceEndReason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VoiceEnded {
+    pub reason: VoiceEndReason,
+    pub voice_session_id: crate::VoiceSessionId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceFlags {
+    pub deafened: bool,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceJoined {
+    pub deafened: bool,
+    pub muted: bool,
+    pub voice_session_id: crate::VoiceSessionId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceSpeaking {
+    pub speaking: bool,
+    pub user_id: crate::UserId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VoiceState {
     pub deafened: bool,
     pub joining: bool,
@@ -940,6 +1055,14 @@ pub struct VoiceState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_share: Option<ScreenShare>,
     pub speaking: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchDropped {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downlink_bps: Option<u64>,
+    pub frames: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -965,7 +1088,11 @@ pub enum SseEvent {
     MemberUpsert(MemberUpsert),
     Pong(Pong),
     Ready(Box<Ready>),
+    RtcOffer(RtcOffer),
     TypingStart(TypingStart),
+    VoiceEnded(VoiceEnded),
+    VoiceSpeaking(VoiceSpeaking),
+    WatchDropped(WatchDropped),
 }
 
 impl SseEvent {
@@ -982,7 +1109,11 @@ impl SseEvent {
             Self::MemberUpsert(_) => "member_upsert",
             Self::Pong(_) => "pong",
             Self::Ready(_) => "ready",
+            Self::RtcOffer(_) => "rtc_offer",
             Self::TypingStart(_) => "typing_start",
+            Self::VoiceEnded(_) => "voice_ended",
+            Self::VoiceSpeaking(_) => "voice_speaking",
+            Self::WatchDropped(_) => "watch_dropped",
         }
     }
 
@@ -999,7 +1130,11 @@ impl SseEvent {
             Self::MemberUpsert(v) => serde_json::to_string(v).expect("SseEvent serializes"),
             Self::Pong(v) => serde_json::to_string(v).expect("SseEvent serializes"),
             Self::Ready(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::RtcOffer(v) => serde_json::to_string(v).expect("SseEvent serializes"),
             Self::TypingStart(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::VoiceEnded(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::VoiceSpeaking(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::WatchDropped(v) => serde_json::to_string(v).expect("SseEvent serializes"),
         };
         (self.event_name(), data)
     }
@@ -1086,6 +1221,14 @@ impl SseEvent {
                     source,
                 },
             )?)),
+            "rtc_offer" => {
+                Self::RtcOffer(serde_json::from_str::<RtcOffer>(data).map_err(|source| {
+                    SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    }
+                })?)
+            }
             "typing_start" => {
                 Self::TypingStart(serde_json::from_str::<TypingStart>(data).map_err(|source| {
                     SseDecodeError::BadPayload {
@@ -1093,6 +1236,30 @@ impl SseEvent {
                         source,
                     }
                 })?)
+            }
+            "voice_ended" => {
+                Self::VoiceEnded(serde_json::from_str::<VoiceEnded>(data).map_err(|source| {
+                    SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    }
+                })?)
+            }
+            "voice_speaking" => {
+                Self::VoiceSpeaking(serde_json::from_str::<VoiceSpeaking>(data).map_err(
+                    |source| SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    },
+                )?)
+            }
+            "watch_dropped" => {
+                Self::WatchDropped(serde_json::from_str::<WatchDropped>(data).map_err(
+                    |source| SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    },
+                )?)
             }
             _ => return Ok(None),
         };
@@ -1114,7 +1281,9 @@ pub enum Operation {
     GetMediaPreview,
     GetMessage,
     JoinLobby,
+    JoinVoice,
     LeaveLobby,
+    LeaveVoice,
     ListMessages,
     RefreshSession,
     RemoveAvatar,
@@ -1123,20 +1292,28 @@ pub enum Operation {
     RemoveMember,
     RenameMe,
     RequestMagicCode,
+    RestartVoice,
     SearchMessages,
     SendMessage,
     SendTyping,
+    SendVoiceAnswer,
     SetAvatar,
     SetLobbyIcon,
     SetPresence,
     SetReaction,
+    SetVoiceFlags,
     SignOut,
+    StartScreenShare,
+    StopScreenShare,
     StreamEvents,
     TransferOwnership,
+    UnwatchScreenShare,
+    UpdateScreenShare,
     UploadAttachment,
     UpsertPushSubscription,
     VerifyMagicCode,
     VouchAccessRequest,
+    WatchScreenShare,
 }
 
 impl Operation {
@@ -1153,7 +1330,9 @@ impl Operation {
         Operation::GetMediaPreview,
         Operation::GetMessage,
         Operation::JoinLobby,
+        Operation::JoinVoice,
         Operation::LeaveLobby,
+        Operation::LeaveVoice,
         Operation::ListMessages,
         Operation::RefreshSession,
         Operation::RemoveAvatar,
@@ -1162,20 +1341,28 @@ impl Operation {
         Operation::RemoveMember,
         Operation::RenameMe,
         Operation::RequestMagicCode,
+        Operation::RestartVoice,
         Operation::SearchMessages,
         Operation::SendMessage,
         Operation::SendTyping,
+        Operation::SendVoiceAnswer,
         Operation::SetAvatar,
         Operation::SetLobbyIcon,
         Operation::SetPresence,
         Operation::SetReaction,
+        Operation::SetVoiceFlags,
         Operation::SignOut,
+        Operation::StartScreenShare,
+        Operation::StopScreenShare,
         Operation::StreamEvents,
         Operation::TransferOwnership,
+        Operation::UnwatchScreenShare,
+        Operation::UpdateScreenShare,
         Operation::UploadAttachment,
         Operation::UpsertPushSubscription,
         Operation::VerifyMagicCode,
         Operation::VouchAccessRequest,
+        Operation::WatchScreenShare,
     ];
 
     pub const fn method(self) -> &'static str {
@@ -1192,7 +1379,9 @@ impl Operation {
             Operation::GetMediaPreview => "GET",
             Operation::GetMessage => "GET",
             Operation::JoinLobby => "POST",
+            Operation::JoinVoice => "POST",
             Operation::LeaveLobby => "DELETE",
+            Operation::LeaveVoice => "DELETE",
             Operation::ListMessages => "GET",
             Operation::RefreshSession => "POST",
             Operation::RemoveAvatar => "DELETE",
@@ -1201,20 +1390,28 @@ impl Operation {
             Operation::RemoveMember => "POST",
             Operation::RenameMe => "PATCH",
             Operation::RequestMagicCode => "POST",
+            Operation::RestartVoice => "POST",
             Operation::SearchMessages => "GET",
             Operation::SendMessage => "POST",
             Operation::SendTyping => "POST",
+            Operation::SendVoiceAnswer => "POST",
             Operation::SetAvatar => "PUT",
             Operation::SetLobbyIcon => "PUT",
             Operation::SetPresence => "PUT",
             Operation::SetReaction => "PUT",
+            Operation::SetVoiceFlags => "PATCH",
             Operation::SignOut => "POST",
+            Operation::StartScreenShare => "POST",
+            Operation::StopScreenShare => "DELETE",
             Operation::StreamEvents => "GET",
             Operation::TransferOwnership => "POST",
+            Operation::UnwatchScreenShare => "DELETE",
+            Operation::UpdateScreenShare => "PATCH",
             Operation::UploadAttachment => "POST",
             Operation::UpsertPushSubscription => "PUT",
             Operation::VerifyMagicCode => "POST",
             Operation::VouchAccessRequest => "POST",
+            Operation::WatchScreenShare => "PUT",
         }
     }
 
@@ -1232,7 +1429,9 @@ impl Operation {
             Operation::GetMediaPreview => "/media/{id}/preview",
             Operation::GetMessage => "/api/v1/messages/{id}",
             Operation::JoinLobby => "/api/v1/auth/join",
+            Operation::JoinVoice => "/api/v1/connections/{connId}/voice",
             Operation::LeaveLobby => "/api/v1/users/me",
+            Operation::LeaveVoice => "/api/v1/connections/{connId}/voice",
             Operation::ListMessages => "/api/v1/messages",
             Operation::RefreshSession => "/api/v1/auth/refresh",
             Operation::RemoveAvatar => "/api/v1/users/me/avatar",
@@ -1241,20 +1440,28 @@ impl Operation {
             Operation::RemoveMember => "/api/v1/members/{id}/remove",
             Operation::RenameMe => "/api/v1/users/me",
             Operation::RequestMagicCode => "/api/v1/auth/magic-code",
+            Operation::RestartVoice => "/api/v1/connections/{connId}/voice/restart",
             Operation::SearchMessages => "/api/v1/messages/search",
             Operation::SendMessage => "/api/v1/messages",
             Operation::SendTyping => "/api/v1/connections/{connId}/typing",
+            Operation::SendVoiceAnswer => "/api/v1/connections/{connId}/voice/answer",
             Operation::SetAvatar => "/api/v1/users/me/avatar",
             Operation::SetLobbyIcon => "/api/v1/lobby/icon",
             Operation::SetPresence => "/api/v1/connections/{connId}/presence",
             Operation::SetReaction => "/api/v1/messages/{id}/reactions",
+            Operation::SetVoiceFlags => "/api/v1/connections/{connId}/voice",
             Operation::SignOut => "/api/v1/auth/sign-out",
+            Operation::StartScreenShare => "/api/v1/connections/{connId}/screen-share",
+            Operation::StopScreenShare => "/api/v1/connections/{connId}/screen-share",
             Operation::StreamEvents => "/api/v1/events",
             Operation::TransferOwnership => "/api/v1/lobby/owner",
+            Operation::UnwatchScreenShare => "/api/v1/connections/{connId}/watch",
+            Operation::UpdateScreenShare => "/api/v1/connections/{connId}/screen-share",
             Operation::UploadAttachment => "/api/v1/uploads",
             Operation::UpsertPushSubscription => "/api/v1/push/subscription",
             Operation::VerifyMagicCode => "/api/v1/auth/magic-code/verify",
             Operation::VouchAccessRequest => "/api/v1/access-requests/{id}/vouch",
+            Operation::WatchScreenShare => "/api/v1/connections/{connId}/watch",
         }
     }
 
@@ -1272,7 +1479,9 @@ impl Operation {
             Operation::GetMediaPreview => None,
             Operation::GetMessage => None,
             Operation::JoinLobby => None,
+            Operation::JoinVoice => Some("voice"),
             Operation::LeaveLobby => None,
+            Operation::LeaveVoice => Some("voice"),
             Operation::ListMessages => None,
             Operation::RefreshSession => None,
             Operation::RemoveAvatar => None,
@@ -1281,20 +1490,28 @@ impl Operation {
             Operation::RemoveMember => None,
             Operation::RenameMe => None,
             Operation::RequestMagicCode => None,
+            Operation::RestartVoice => Some("voice"),
             Operation::SearchMessages => None,
             Operation::SendMessage => None,
             Operation::SendTyping => None,
+            Operation::SendVoiceAnswer => Some("voice"),
             Operation::SetAvatar => None,
             Operation::SetLobbyIcon => None,
             Operation::SetPresence => None,
             Operation::SetReaction => None,
+            Operation::SetVoiceFlags => Some("voice"),
             Operation::SignOut => None,
+            Operation::StartScreenShare => Some("screen_share"),
+            Operation::StopScreenShare => Some("screen_share"),
             Operation::StreamEvents => None,
             Operation::TransferOwnership => None,
+            Operation::UnwatchScreenShare => Some("screen_share"),
+            Operation::UpdateScreenShare => Some("screen_share"),
             Operation::UploadAttachment => None,
             Operation::UpsertPushSubscription => Some("push"),
             Operation::VerifyMagicCode => None,
             Operation::VouchAccessRequest => None,
+            Operation::WatchScreenShare => Some("screen_share"),
         }
     }
 }
@@ -1356,6 +1573,16 @@ pub mod paths {
         path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
         path
     }
+    pub fn join_voice(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/voice".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
+    pub fn leave_voice(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/voice".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
     pub fn remove_emote(name: &crate::EmoteName) -> String {
         let mut path = "/api/v1/emotes/{name}".to_owned();
         path = path.replace("{name}", &percent_encode_segment(&name.to_string()));
@@ -1366,8 +1593,18 @@ pub mod paths {
         path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
         path
     }
+    pub fn restart_voice(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/voice/restart".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
     pub fn send_typing(conn_id: &crate::ConnId) -> String {
         let mut path = "/api/v1/connections/{connId}/typing".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
+    pub fn send_voice_answer(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/voice/answer".to_owned();
         path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
         path
     }
@@ -1381,9 +1618,39 @@ pub mod paths {
         path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
         path
     }
+    pub fn set_voice_flags(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/voice".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
+    pub fn start_screen_share(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/screen-share".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
+    pub fn stop_screen_share(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/screen-share".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
+    pub fn unwatch_screen_share(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/watch".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
+    pub fn update_screen_share(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/screen-share".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
     pub fn vouch_access_request(id: &crate::AccessRequestId) -> String {
         let mut path = "/api/v1/access-requests/{id}/vouch".to_owned();
         path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
+    pub fn watch_screen_share(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/watch".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
         path
     }
 }

@@ -382,3 +382,170 @@ async fn emotes_and_push_conformance_over_rest_and_sse() {
     drop(sse);
     assert!(env.shutdown().await.is_clean());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voice_and_screen_share_rest_signaling_and_sse_offers() {
+    use http::StatusCode;
+    use lobby_protocol::generated::{ErrorCode, VoiceJoined, paths};
+    use serde_json::json;
+
+    let env = TestServer::start_with_members(&["alice"], |_| {}).await;
+    let alice = env.sign_in("alice").await;
+    let client = ConformanceClient::new(&env.origin()).expect("conformance client");
+    let http = client.raw_http();
+
+    let mut sse = client
+        .open_events(&alice.tokens.access_token, Some(Presence::Online), None)
+        .await
+        .unwrap();
+    let SseEvent::Ready(ready) = sse.next_event(WAIT, "ready").await.unwrap().event.unwrap() else {
+        panic!("expected ready");
+    };
+    let conn_id = ready.conn_id;
+
+    // 1. Join Voice (`POST /connections/{connId}/voice`) -> 200 VoiceJoined + SSE `rtc_offer`.
+    let join_path = paths::join_voice(&conn_id);
+    let join_res = http
+        .post(format!("{}{join_path}", env.origin()))
+        .bearer_auth(alice.tokens.access_token.expose())
+        .json(&json!({ "muted": false, "deafened": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(join_res.status(), StatusCode::OK);
+    let joined: VoiceJoined = join_res.json().await.unwrap();
+    // Server normalizes `deafened => muted`.
+    assert!(joined.muted);
+    assert!(joined.deafened);
+
+    // Expect `member_upsert` (joining=true) and `rtc_offer` on SSE.
+    let mut saw_offer = false;
+    let mut saw_upsert = false;
+    for _ in 0..4 {
+        let ev = sse.next_event(WAIT, "voice join sse").await.unwrap();
+        match ev.event {
+            Some(SseEvent::RtcOffer(o)) => {
+                assert_eq!(o.voice_session_id, joined.voice_session_id);
+                assert!(o.rev.get() >= 1);
+                saw_offer = true;
+            }
+            Some(SseEvent::MemberUpsert(m)) if m.member.voice.is_some() => {
+                saw_upsert = true;
+            }
+            _ => {}
+        }
+        if saw_offer && saw_upsert {
+            break;
+        }
+    }
+    assert!(
+        saw_offer && saw_upsert,
+        "offer={saw_offer} upsert={saw_upsert}"
+    );
+
+    // 2. PATCH flags while still Joining -> 409 VoiceStateInvalidTransition.
+    let flags_res = http
+        .patch(format!("{}{join_path}", env.origin()))
+        .bearer_auth(alice.tokens.access_token.expose())
+        .json(&json!({ "muted": false, "deafened": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(flags_res.status(), StatusCode::CONFLICT);
+    let body: lobby_protocol::generated::ErrorEnvelope = flags_res.json().await.unwrap();
+    assert_eq!(body.error.code, ErrorCode::VoiceStateInvalidTransition);
+
+    // 3. Screen share while not Active -> 400 NotInVoice.
+    let share_path = paths::start_screen_share(&conn_id);
+    let share_res = http
+        .post(format!("{}{share_path}", env.origin()))
+        .bearer_auth(alice.tokens.access_token.expose())
+        .json(&json!({ "audio": false, "quality": "1080" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(share_res.status(), StatusCode::BAD_REQUEST);
+    let body: lobby_protocol::generated::ErrorEnvelope = share_res.json().await.unwrap();
+    assert_eq!(body.error.code, ErrorCode::NotInVoice);
+
+    // 4. Leave Voice (`DELETE /connections/{connId}/voice`) -> 204 + `member_upsert` (voice=None).
+    let leave_res = http
+        .delete(format!("{}{join_path}", env.origin()))
+        .bearer_auth(alice.tokens.access_token.expose())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(leave_res.status(), StatusCode::NO_CONTENT);
+    let left_ev = sse.next_event(WAIT, "voice left upsert").await.unwrap();
+    match left_ev.event {
+        Some(SseEvent::MemberUpsert(m)) => assert!(m.member.voice.is_none()),
+        other => panic!("expected MemberUpsert(voice=None), got {other:?}"),
+    }
+
+    drop(sse);
+    assert!(env.shutdown().await.is_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unadvertised_capability_routes_return_404_not_found() {
+    use http::StatusCode;
+    use lobby_protocol::generated::{ErrorCode, ErrorEnvelope, paths};
+    use serde_json::json;
+
+    let env = TestServer::start_with_members(&["alice"], |c| {
+        c.lobby.capabilities_override = Some(Vec::new());
+    })
+    .await;
+    let alice = env.sign_in("alice").await;
+    let client = ConformanceClient::new(&env.origin()).expect("conformance client");
+    let http = client.raw_http();
+
+    let lobby = client.get_lobby().await.unwrap();
+    assert!(lobby.capabilities.is_empty());
+
+    let mut sse = client
+        .open_events(&alice.tokens.access_token, Some(Presence::Online), None)
+        .await
+        .unwrap();
+    let SseEvent::Ready(ready) = sse.next_event(WAIT, "ready").await.unwrap().event.unwrap() else {
+        panic!("expected ready");
+    };
+    assert!(ready.emotes.is_empty());
+
+    for (method, path, body) in [
+        (
+            http::Method::POST,
+            "/api/v1/emotes".to_owned(),
+            json!({ "name": "a", "sevenTvId": "01F6MQ33FG000FFJ97ZB8MWV52", "width": 32, "height": 32 }),
+        ),
+        (
+            http::Method::PUT,
+            "/api/v1/push/subscription".to_owned(),
+            json!({ "deviceId": "d", "endpoint": "https://e.test", "token": "t", "level": "all" }),
+        ),
+        (
+            http::Method::POST,
+            paths::join_voice(&ready.conn_id),
+            json!({ "muted": false, "deafened": false }),
+        ),
+        (
+            http::Method::POST,
+            paths::start_screen_share(&ready.conn_id),
+            json!({ "audio": false, "quality": "1080" }),
+        ),
+    ] {
+        let r = http
+            .request(method, format!("{}{path}", env.origin()))
+            .bearer_auth(alice.tokens.access_token.expose())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "path={path}");
+        let env_err: ErrorEnvelope = r.json().await.unwrap();
+        assert_eq!(env_err.error.code, ErrorCode::NotFound);
+    }
+
+    drop(sse);
+    assert!(env.shutdown().await.is_clean());
+}

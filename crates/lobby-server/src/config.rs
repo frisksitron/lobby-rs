@@ -52,6 +52,9 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct LobbyConfig {
     pub name: String,
+    /// Test/runtime override of advertised optional capabilities (`None` advertises all five).
+    #[serde(skip)]
+    pub capabilities_override: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -211,6 +214,7 @@ impl Default for Config {
             shutdown_timeout: Duration::from_secs(10),
             lobby: LobbyConfig {
                 name: "Lobby".into(),
+                capabilities_override: None,
             },
             http: HttpConfig {
                 bind: SocketAddr::from(([0, 0, 0, 0], 8080)),

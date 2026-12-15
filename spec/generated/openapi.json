@@ -357,6 +357,115 @@
         }
       }
     },
+    "/api/v1/connections/{connId}/screen-share": {
+      "post": {
+        "operationId": "startScreenShare",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareStart"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "screen_share"
+      },
+      "patch": {
+        "operationId": "updateScreenShare",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareUpdate"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "screen_share"
+      },
+      "delete": {
+        "operationId": "stopScreenShare",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "screen_share"
+      }
+    },
     "/api/v1/connections/{connId}/typing": {
       "post": {
         "operationId": "sendTyping",
@@ -385,6 +494,281 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/connections/{connId}/voice": {
+      "post": {
+        "operationId": "joinVoice",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceJoined"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceFlags"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "voice"
+      },
+      "patch": {
+        "operationId": "setVoiceFlags",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceFlags"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoiceFlags"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "voice"
+      },
+      "delete": {
+        "operationId": "leaveVoice",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "voice"
+      }
+    },
+    "/api/v1/connections/{connId}/voice/answer": {
+      "post": {
+        "operationId": "sendVoiceAnswer",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RtcAnswer"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "voice"
+      }
+    },
+    "/api/v1/connections/{connId}/voice/restart": {
+      "post": {
+        "operationId": "restartVoice",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RtcRestart"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "voice"
+      }
+    },
+    "/api/v1/connections/{connId}/watch": {
+      "put": {
+        "operationId": "watchScreenShare",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareWatch"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "screen_share"
+      },
+      "delete": {
+        "operationId": "unwatchScreenShare",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "screen_share"
       }
     },
     "/api/v1/emotes": {
@@ -1425,7 +1809,8 @@
             "$ref": "#/components/schemas/BlobId"
           },
           "deactivated": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -1665,7 +2050,8 @@
             "format": "uint16"
           },
           "animated": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": false
           },
           "addedBy": {
             "$ref": "#/components/schemas/UserId"
@@ -1699,7 +2085,8 @@
             "format": "uint16"
           },
           "animated": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -1822,6 +2209,79 @@
       "FileName": {
         "type": "string",
         "description": "Sanitized attachment filename."
+      },
+      "InkBatch": {
+        "type": "object",
+        "required": [
+          "shareId",
+          "epoch",
+          "stroke",
+          "seq",
+          "points",
+          "end"
+        ],
+        "properties": {
+          "shareId": {
+            "$ref": "#/components/schemas/ShareId"
+          },
+          "epoch": {
+            "$ref": "#/components/schemas/DrawingEpoch"
+          },
+          "stroke": {
+            "$ref": "#/components/schemas/StrokeId"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "prev": {
+            "$ref": "#/components/schemas/InkPoint"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InkPoint"
+            }
+          },
+          "end": {
+            "type": "boolean"
+          }
+        },
+        "description": "Lossy Ink stroke batch sent over the `ink` WebRTC DataChannel."
+      },
+      "InkPoint": {
+        "type": "object",
+        "required": [
+          "x",
+          "y"
+        ],
+        "properties": {
+          "x": {
+            "type": "integer",
+            "format": "uint16"
+          },
+          "y": {
+            "type": "integer",
+            "format": "uint16"
+          }
+        },
+        "description": "Normalized point on the shared source (0..65535 on each axis). Sent over DataChannel `ink`."
+      },
+      "InkRelay": {
+        "type": "object",
+        "required": [
+          "authorId",
+          "batch"
+        ],
+        "properties": {
+          "authorId": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "batch": {
+            "$ref": "#/components/schemas/InkBatch"
+          }
+        },
+        "description": "Relayed Ink batch sent by the SFU over the `ink` WebRTC DataChannel."
       },
       "JoinOutcome": {
         "type": "object",
@@ -2652,7 +3112,8 @@
             "type": "string"
           },
           "deleted": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -2675,9 +3136,85 @@
         "type": "string",
         "description": "Masked email label shown on an Ask to Join request."
       },
+      "RtcAnswer": {
+        "type": "object",
+        "required": [
+          "voiceSessionId",
+          "rev",
+          "sdp"
+        ],
+        "properties": {
+          "voiceSessionId": {
+            "$ref": "#/components/schemas/VoiceSessionId"
+          },
+          "rev": {
+            "$ref": "#/components/schemas/OfferRev"
+          },
+          "sdp": {
+            "$ref": "#/components/schemas/Sdp"
+          }
+        }
+      },
       "RtcMid": {
         "type": "string",
         "description": "WebRTC SDP media identifier (`a=mid:<mid>`)."
+      },
+      "RtcOffer": {
+        "type": "object",
+        "required": [
+          "voiceSessionId",
+          "rev",
+          "sdp",
+          "tracks"
+        ],
+        "properties": {
+          "voiceSessionId": {
+            "$ref": "#/components/schemas/VoiceSessionId"
+          },
+          "rev": {
+            "$ref": "#/components/schemas/OfferRev"
+          },
+          "sdp": {
+            "$ref": "#/components/schemas/Sdp"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RtcTrack"
+            },
+            "description": "Complete RTP media mid table for this offer (excludes the `m=application` DataChannel)."
+          }
+        }
+      },
+      "RtcRestart": {
+        "type": "object",
+        "required": [
+          "voiceSessionId"
+        ],
+        "properties": {
+          "voiceSessionId": {
+            "$ref": "#/components/schemas/VoiceSessionId"
+          }
+        }
+      },
+      "RtcTrack": {
+        "type": "object",
+        "required": [
+          "mid",
+          "userId",
+          "purpose"
+        ],
+        "properties": {
+          "mid": {
+            "$ref": "#/components/schemas/RtcMid"
+          },
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/TrackPurpose"
+          }
+        }
       },
       "ScreenShare": {
         "type": "object",
@@ -2779,11 +3316,52 @@
           7
         ]
       },
+      "ShareStart": {
+        "type": "object",
+        "required": [
+          "audio",
+          "quality"
+        ],
+        "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "quality": {
+            "$ref": "#/components/schemas/Quality"
+          }
+        }
+      },
+      "ShareUpdate": {
+        "type": "object",
+        "properties": {
+          "audio": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceSize"
+          },
+          "drawing": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ShareWatch": {
+        "type": "object",
+        "required": [
+          "sharerId"
+        ],
+        "properties": {
+          "sharerId": {
+            "$ref": "#/components/schemas/UserId"
+          }
+        }
+      },
       "SignOutRequest": {
         "type": "object",
         "properties": {
           "everywhere": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -2831,7 +3409,11 @@
           "lobby_update",
           "emote_upsert",
           "emote_removed",
-          "typing_start"
+          "typing_start",
+          "voice_speaking",
+          "rtc_offer",
+          "voice_ended",
+          "watch_dropped"
         ],
         "properties": {
           "ready": {
@@ -2869,6 +3451,18 @@
           },
           "typing_start": {
             "$ref": "#/components/schemas/TypingStart"
+          },
+          "voice_speaking": {
+            "$ref": "#/components/schemas/VoiceSpeaking"
+          },
+          "rtc_offer": {
+            "$ref": "#/components/schemas/RtcOffer"
+          },
+          "voice_ended": {
+            "$ref": "#/components/schemas/VoiceEnded"
+          },
+          "watch_dropped": {
+            "$ref": "#/components/schemas/WatchDropped"
           }
         },
         "description": "Registry schema mapping every SSE `event:` name to its JSON payload model.\nNever sent as a single JSON object on the wire."
@@ -3080,6 +3674,55 @@
         "description": "Why the server ended a Member's Voice session.",
         "x-lobby-extensible": true
       },
+      "VoiceEnded": {
+        "type": "object",
+        "required": [
+          "voiceSessionId",
+          "reason"
+        ],
+        "properties": {
+          "voiceSessionId": {
+            "$ref": "#/components/schemas/VoiceSessionId"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/VoiceEndReason"
+          }
+        }
+      },
+      "VoiceFlags": {
+        "type": "object",
+        "required": [
+          "muted",
+          "deafened"
+        ],
+        "properties": {
+          "muted": {
+            "type": "boolean"
+          },
+          "deafened": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VoiceJoined": {
+        "type": "object",
+        "required": [
+          "voiceSessionId",
+          "muted",
+          "deafened"
+        ],
+        "properties": {
+          "voiceSessionId": {
+            "$ref": "#/components/schemas/VoiceSessionId"
+          },
+          "muted": {
+            "type": "boolean"
+          },
+          "deafened": {
+            "type": "boolean"
+          }
+        }
+      },
       "VoiceSessionId": {
         "type": "integer",
         "format": "uint64",
@@ -3092,6 +3735,21 @@
           1,
           99
         ]
+      },
+      "VoiceSpeaking": {
+        "type": "object",
+        "required": [
+          "userId",
+          "speaking"
+        ],
+        "properties": {
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "speaking": {
+            "type": "boolean"
+          }
+        }
       },
       "VoiceState": {
         "type": "object",
@@ -3123,6 +3781,22 @@
         "type": "string",
         "format": "password",
         "description": "Secret token used to poll an Ask to Join request until Vouched or Declined."
+      },
+      "WatchDropped": {
+        "type": "object",
+        "required": [
+          "frames"
+        ],
+        "properties": {
+          "frames": {
+            "type": "integer",
+            "format": "uint32"
+          },
+          "downlinkBps": {
+            "type": "integer",
+            "format": "uint64"
+          }
+        }
       }
     }
   }

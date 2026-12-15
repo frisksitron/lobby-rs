@@ -180,6 +180,13 @@ pub(crate) enum VoiceCommand {
         vsid: VoiceSessionId,
     },
     ShareStart(ShareStart),
+    /// `PATCH /connections/{connId}/screen-share`: updates any subset of audio, source size,
+    /// and viewer drawing in one atomic state transition.
+    ShareUpdate {
+        audio: Option<bool>,
+        source: Option<SourceSize>,
+        drawing: Option<bool>,
+    },
     /// `SCREEN_SHARE_SOURCE`: applies to the sender's current share.
     ShareSource(SourceSize),
     ShareStop,
@@ -220,6 +227,21 @@ pub(crate) enum VoiceInput {
         vsid: VoiceSessionId,
     },
     Tick,
+}
+
+/// Typed synchronous outcome of a [`VoiceCommand`], shared by WS (`ACK`) and REST responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VoiceOutcome {
+    Empty,
+    Joined {
+        voice_session_id: VoiceSessionId,
+        muted: bool,
+        deafened: bool,
+    },
+    Flags {
+        muted: bool,
+        deafened: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,13 +352,10 @@ impl VoiceMachine {
                 conn,
                 rid,
                 cmd,
-            } => {
-                if let Err(refusal) =
-                    self.command(user.clone(), conn, rid.clone(), cmd, now, &mut fx)
-                {
-                    refuse(&mut fx, &user, conn, rid, refusal);
-                }
-            }
+            } => match self.exec_command(user.clone(), conn, rid.clone(), cmd, now, &mut fx) {
+                Ok(_) => {}
+                Err(refusal) => refuse(&mut fx, &user, conn, rid, refusal),
+            },
             VoiceInput::ConnGone { user, conn, reason } => {
                 if self.sessions.get(&user).is_some_and(|s| s.conn == conn) {
                     self.end(&user, Some(reason), &mut fx);
@@ -380,7 +399,7 @@ impl VoiceMachine {
         self.owned(user, conn).filter(|s| s.phase == Phase::Active)
     }
 
-    fn command(
+    pub(crate) fn exec_command(
         &mut self,
         user: UserId,
         conn: ConnId,
@@ -388,7 +407,7 @@ impl VoiceMachine {
         cmd: VoiceCommand,
         now: Instant,
         fx: &mut Vec<VoiceEffect>,
-    ) -> Result<(), VoiceRefusal> {
+    ) -> Result<VoiceOutcome, VoiceRefusal> {
         match cmd {
             VoiceCommand::Join { muted, deafened } => {
                 self.join_cooldowns
@@ -435,6 +454,11 @@ impl VoiceMachine {
                     to_conn(fx, &user, conn, ServerMsg::Ack(ack));
                 }
                 sfu(fx, &user, id, SfuOp::Join { muted });
+                return Ok(VoiceOutcome::Joined {
+                    voice_session_id: id,
+                    muted,
+                    deafened,
+                });
             }
             VoiceCommand::Leave => {
                 if self.owned(&user, conn).is_some() {
@@ -483,6 +507,7 @@ impl VoiceMachine {
                     };
                     to_conn(fx, &user, conn, ServerMsg::Ack(ack));
                 }
+                return Ok(VoiceOutcome::Flags { muted, deafened });
             }
             VoiceCommand::Answer { vsid, rev, sdp } => {
                 let valid = self
@@ -501,6 +526,57 @@ impl VoiceMachine {
                 ack(fx, &user, conn, rid);
             }
             VoiceCommand::ShareStart(start) => self.share_start(user, conn, rid, start, now, fx)?,
+            VoiceCommand::ShareUpdate {
+                audio,
+                source,
+                drawing,
+            } => {
+                let s = self.active(&user, conn).ok_or(VoiceRefusal::NotInVoice)?;
+                let vsid = s.id;
+                let share = s.share.as_mut().ok_or(VoiceRefusal::ShareNotAvailable)?;
+                let mut member_changed = false;
+                let mut epoch_advanced = false;
+                if let Some(audio) = audio
+                    && share.audio != audio
+                {
+                    share.audio = audio;
+                    if share.streaming() {
+                        member_changed = true;
+                    }
+                    sfu(fx, &user, vsid, SfuOp::SetShareAudio { audio });
+                }
+                if let Some(size) = source
+                    && share.source != Some(size)
+                {
+                    share.source = Some(size);
+                    share.advance_epoch();
+                    epoch_advanced = true;
+                    if share.streaming() {
+                        member_changed = true;
+                    }
+                    sfu(fx, &user, vsid, SfuOp::ShareSource { size });
+                }
+                if let Some(enabled) = drawing
+                    && share.drawing != enabled
+                {
+                    share.drawing = enabled;
+                    if !epoch_advanced {
+                        share.advance_epoch();
+                        epoch_advanced = true;
+                    }
+                    if share.streaming() {
+                        member_changed = true;
+                    }
+                }
+                if epoch_advanced && share.streaming() {
+                    let active = share.drawing_active();
+                    sfu(fx, &user, vsid, SfuOp::SetDrawing { active });
+                }
+                if member_changed {
+                    fx.push(VoiceEffect::MemberChanged(user.clone()));
+                }
+                ack(fx, &user, conn, rid);
+            }
             VoiceCommand::ShareSource(size) => {
                 if let Some(s) = self.owned(&user, conn)
                     && let Some(share) = s.share.as_mut()
@@ -559,7 +635,7 @@ impl VoiceMachine {
                 ack(fx, &user, conn, rid);
             }
         }
-        Ok(())
+        Ok(VoiceOutcome::Empty)
     }
 
     /// `SCREEN_SHARE_START`: Pending until the SFU sees video; starting again only updates `audio`.

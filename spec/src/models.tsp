@@ -95,7 +95,7 @@ model Emote {
   sevenTvId: SevenTvId;
   width: uint16;
   height: uint16;
-  animated?: boolean;
+  animated?: boolean = false;
   addedBy: UserId;
   createdAt: UnixMs;
 }
@@ -118,14 +118,14 @@ model AuthorRef {
   /** Display copy; plain string so deactivated or legacy names always decode. */
   username: string;
   avatar?: BlobId;
-  deactivated?: boolean;
+  deactivated?: boolean = false;
 }
 
 model ReplyRef {
   id: MessageId;
   author?: AuthorRef;
   content?: string;
-  deleted?: boolean;
+  deleted?: boolean = false;
 }
 
 model Reaction {
@@ -299,7 +299,7 @@ model RefreshRequest {
 }
 
 model SignOutRequest {
-  everywhere?: boolean;
+  everywhere?: boolean = false;
 }
 
 // --- Chat Request DTOs ---

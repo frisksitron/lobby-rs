@@ -61,6 +61,7 @@ struct Route {
     path: &'static str,
     group: Group,
     limit: Limit,
+    capability: Option<&'static str>,
     methods: MethodRouter<App>,
 }
 
@@ -74,6 +75,14 @@ fn table() -> Vec<Route> {
         path,
         group,
         limit,
+        capability: None,
+        methods,
+    };
+    let cap_route = |group, path, limit, capability: &'static str, methods| Route {
+        path,
+        group,
+        limit,
+        capability: Some(capability),
         methods,
     };
     vec![
@@ -135,16 +144,18 @@ fn table() -> Vec<Route> {
             PerWindow(60),
             get(chat::search),
         ),
-        route(
+        cap_route(
             Json,
             routes::PUSH_SUBSCRIPTION,
             PerWindow(60),
+            "push",
             put(push::upsert),
         ),
-        route(
+        cap_route(
             Json,
             routes::PUSH_SUBSCRIPTION_DEVICE,
             PerWindow(60),
+            "push",
             delete(push::delete),
         ),
         route(Json, routes::VOUCH, PerWindow(5), post(members::vouch)),
@@ -161,8 +172,20 @@ fn table() -> Vec<Route> {
             PerWindow(5),
             post(members::transfer),
         ),
-        route(Json, routes::EMOTES, PerWindow(60), post(emotes::add)),
-        route(Json, routes::EMOTE, PerWindow(60), delete(emotes::remove)),
+        cap_route(
+            Json,
+            routes::EMOTES,
+            PerWindow(60),
+            "emotes_7tv",
+            post(emotes::add),
+        ),
+        cap_route(
+            Json,
+            routes::EMOTE,
+            PerWindow(60),
+            "emotes_7tv",
+            delete(emotes::remove),
+        ),
         route(Json, routes::WS, PerWindow(10), get(ws::upgrade)),
         // Per-Member limit enforced inside `events::stream`; generous IP backstop for shared NATs.
         route(
@@ -189,6 +212,45 @@ fn table() -> Vec<Route> {
             Operation::SendTyping.path(),
             PerWindow(600),
             post(events::typing),
+        ),
+        cap_route(
+            Json,
+            Operation::JoinVoice.path(),
+            PerWindow(300),
+            "voice",
+            post(events::join_voice)
+                .patch(events::set_voice_flags)
+                .delete(events::leave_voice),
+        ),
+        cap_route(
+            Json,
+            Operation::SendVoiceAnswer.path(),
+            PerWindow(600),
+            "voice",
+            post(events::voice_answer),
+        ),
+        cap_route(
+            Json,
+            Operation::RestartVoice.path(),
+            PerWindow(300),
+            "voice",
+            post(events::voice_restart),
+        ),
+        cap_route(
+            Json,
+            Operation::StartScreenShare.path(),
+            PerWindow(300),
+            "screen_share",
+            post(events::start_screen_share)
+                .patch(events::update_screen_share)
+                .delete(events::stop_screen_share),
+        ),
+        cap_route(
+            Json,
+            Operation::WatchScreenShare.path(),
+            PerWindow(300),
+            "screen_share",
+            put(events::watch_screen_share).delete(events::unwatch_screen_share),
         ),
         route(
             Uploads,
@@ -297,7 +359,14 @@ fn build_group(app: &App, group: Group, routes: Vec<Route>) -> Router<App> {
 
 pub(crate) fn router(app: App) -> Router {
     let proxies: Arc<[IpNet]> = app.cfg.http.trusted_proxy_cidrs.clone().into();
-    let mut rest = table();
+    let advertised = app.lobby.info().capabilities;
+    let mut rest: Vec<Route> = table()
+        .into_iter()
+        .filter(|r| {
+            r.capability
+                .is_none_or(|cap| advertised.iter().any(|c| c == cap))
+        })
+        .collect();
     let mut routed = Router::new();
     for g in [Group::Json, Group::Events, Group::Uploads, Group::Media] {
         let (mine, others) = rest.into_iter().partition(|r| r.group == g);

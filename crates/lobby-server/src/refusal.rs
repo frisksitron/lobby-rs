@@ -2,10 +2,13 @@
 //! (`ChatError`, `VoiceRefusal`) becomes an `ErrorCode` and an `ERROR` frame. The REST routes have
 //! their own edge, `error.rs`.
 
+use axum::http::StatusCode;
 use lobby_protocol::{ErrorBody, ErrorCode, Rid};
 use tokio::time::Instant;
 
-use crate::{chat::ChatError, domain::WriteError, limits::retry_error, voice::VoiceRefusal};
+use crate::{
+    chat::ChatError, domain::WriteError, error::ApiError, limits::retry_error, voice::VoiceRefusal,
+};
 
 pub(crate) fn chat(e: &ChatError, rid: Option<Rid>, now: Instant) -> ErrorBody {
     let code = match e {
@@ -58,6 +61,32 @@ pub(crate) fn voice(refusal: &VoiceRefusal, rid: Option<Rid>, now: Instant) -> E
         Some(at) => retry_error(code, &message, rid, at, now),
         None => ErrorBody::new(code, message, rid),
     }
+}
+
+pub(crate) fn voice_api_error(refusal: VoiceRefusal, now: Instant) -> ApiError {
+    let body = voice(&refusal, None, now);
+    let status = match refusal {
+        VoiceRefusal::JoinCooldown(_) | VoiceRefusal::UnmuteCooldown(_) => {
+            StatusCode::TOO_MANY_REQUESTS
+        }
+        VoiceRefusal::AlreadyInVoice
+        | VoiceRefusal::NotConnected
+        | VoiceRefusal::StaleAnswer
+        | VoiceRefusal::RestartInvalid => StatusCode::CONFLICT,
+        VoiceRefusal::ShareNotAvailable => StatusCode::NOT_FOUND,
+        VoiceRefusal::WatchSelf | VoiceRefusal::NotInVoice => StatusCode::BAD_REQUEST,
+        VoiceRefusal::VoiceFull
+        | VoiceRefusal::ShareLimit
+        | VoiceRefusal::JoinFailed
+        | VoiceRefusal::Timeout
+        | VoiceRefusal::ShareTimeout
+        | VoiceRefusal::NegotiationFailed => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    let mut err = ApiError::new(status, body.code, body.message);
+    err.retry_after = refusal
+        .retry_at()
+        .map(|at| at.saturating_duration_since(now));
+    err
 }
 
 #[cfg(test)]

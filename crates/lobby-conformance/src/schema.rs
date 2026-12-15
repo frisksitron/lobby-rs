@@ -386,6 +386,7 @@ fn check_known_keywords(obj: &Map<String, Value>) -> Result<(), String> {
         "discriminator",
         "description",
         "items",
+        "default",
         "x-lobby-extensible",
         "x-lobby-examples-valid",
         "x-lobby-examples-invalid",

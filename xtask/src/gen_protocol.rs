@@ -297,6 +297,7 @@ fn check_supported_prop_keys(
         "maximum",
         "items",
         "enum",
+        "default",
         "description",
     ];
     for key in obj.keys() {
@@ -619,7 +620,9 @@ fn emit_object(
             }
             let snake = to_snake_case(field_name);
             if !is_req {
-                if rust_ty == "bool" {
+                let default_false =
+                    rust_ty == "bool" && field_schema.get("default") == Some(&Value::Bool(false));
+                if default_false {
                     writeln!(
                         out,
                         "    #[serde(default, skip_serializing_if = \"std::ops::Not::not\")]"

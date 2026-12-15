@@ -7,6 +7,8 @@ import "./chat.tsp";
 import "./presence.tsp";
 import "./admission_media.tsp";
 import "./emotes_push.tsp";
+import "./voice.tsp";
+import "./screen_share.tsp";
 
 using TypeSpec.Http;
 using TypeSpec.OpenAPI;
@@ -32,4 +34,8 @@ model SseEvents {
   emote_upsert: EmoteUpsert;
   emote_removed: EmoteRemoved;
   typing_start: TypingStart;
+  voice_speaking: VoiceSpeaking;
+  rtc_offer: RtcOffer;
+  voice_ended: VoiceEnded;
+  watch_dropped: WatchDropped;
 }

@@ -12,7 +12,7 @@ model EmoteAdd {
   sevenTvId: SevenTvId;
   width: uint16;
   height: uint16;
-  animated?: boolean;
+  animated?: boolean = false;
 }
 
 model EmoteUpsert {

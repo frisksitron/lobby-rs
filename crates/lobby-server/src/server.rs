@@ -272,13 +272,20 @@ fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
             owner,
             protocol_version: PROTOCOL_VERSION,
             server_version: env!("CARGO_PKG_VERSION").into(),
-            capabilities: vec![
-                "emotes_7tv".into(),
-                "ink".into(),
-                "push".into(),
-                "screen_share".into(),
-                "voice".into(),
-            ],
+            capabilities: {
+                let mut caps = cfg.lobby.capabilities_override.clone().unwrap_or_else(|| {
+                    vec![
+                        "emotes_7tv".into(),
+                        "ink".into(),
+                        "push".into(),
+                        "screen_share".into(),
+                        "voice".into(),
+                    ]
+                });
+                caps.sort();
+                caps.dedup();
+                caps
+            },
         },
         profiles: db::users::active_profiles(db)?,
         access_requests: db::admission::pending(db)?,
