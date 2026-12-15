@@ -1,7 +1,7 @@
 //! The voice machine's table (one test per transition) and proptest invariants over random input
 //! sequences.
 
-use lobby_protocol::{InkPoint, RtcTrack, StrokeId, TrackPurpose};
+use lobby_protocol::{RtcTrack, TrackPurpose};
 use proptest::prelude::*;
 
 use super::*;
@@ -621,39 +621,16 @@ fn drawing(on: bool) -> VoiceCommand {
     VoiceCommand::SetDrawing(on)
 }
 
-fn stroke(share: ScreenShare, epoch: DrawingEpoch) -> InkBatch {
-    InkBatch {
-        share_id: share.share_id,
-        epoch,
-        stroke: StrokeId(1),
-        seq: 0,
-        prev: None,
-        points: vec![InkPoint { x: 10, y: 20 }],
-        end: false,
-    }
-}
-
-fn ink(u: &UserId, batch: InkBatch) -> VoiceInput {
-    VoiceInput::Cmd {
-        user: u.clone(),
-        conn: ConnId(1),
-        rid: None,
-        cmd: VoiceCommand::Ink(batch),
-    }
-}
-
-fn relayed_to(fx: &[VoiceEffect]) -> Vec<UserId> {
-    let mut to: Vec<UserId> = fx
-        .iter()
+fn sfu_drawing_ops(fx: &[VoiceEffect]) -> Vec<Option<(ShareId, DrawingEpoch)>> {
+    fx.iter()
         .filter_map(|e| match e {
-            VoiceEffect::Ink { to, .. } => Some(to),
+            VoiceEffect::Sfu(SfuCmd {
+                op: SfuOp::SetDrawing { active },
+                ..
+            }) => Some(*active),
             _ => None,
         })
-        .flatten()
-        .map(|(u, _)| u.clone())
-        .collect();
-    to.sort();
-    to
+        .collect()
 }
 
 /// A (Sharer) shares and B watches; C is In Voice but watches nothing; D never joined.
@@ -662,7 +639,6 @@ struct Board {
     now: Instant,
     a: UserId,
     b: UserId,
-    c: UserId,
     d: UserId,
 }
 
@@ -677,7 +653,7 @@ impl Board {
         m.step(cmd(&a, 1, "s", share_start()), now);
         m.step(video_started(&a, va), now);
         m.step(cmd(&b, 1, "w", watch(&a)), now);
-        Board { m, now, a, b, c, d }
+        Board { m, now, a, b, d }
     }
 
     fn share(&self) -> ScreenShare {
@@ -692,102 +668,28 @@ impl Board {
         self.set_drawing(true);
         self.share().drawing.expect("drawing is on")
     }
-
-    fn ink(&mut self, who: &UserId, batch: InkBatch) -> Vec<VoiceEffect> {
-        self.m.step(ink(who, batch), self.now)
-    }
 }
 
 #[test]
-fn the_sharer_and_a_watcher_may_draw_and_everyone_else_receives_it() {
+fn drawing_toggles_and_source_changes_advance_epoch_and_sync_sfu() {
     let mut t = Board::new();
-    let epoch = t.epoch();
-    let batch = stroke(t.share(), epoch);
-    let (a, b, c) = (t.a.clone(), t.b.clone(), t.c.clone());
+    let a = t.a.clone();
 
-    let fx = t.ink(&b, batch.clone());
-    assert_eq!(
-        relayed_to(&fx),
-        std::slice::from_ref(&a),
-        "the Sharer, not the author"
-    );
-    let VoiceEffect::Ink { relay, .. } = &fx[0] else {
-        panic!("{fx:?}")
-    };
-    assert_eq!((&relay.author_id, &relay.batch), (&b, &batch));
-
-    t.m.step(cmd(&c, 1, "w2", watch(&a)), t.now);
-    let fx = t.ink(&a, batch.clone());
-    assert_eq!(relayed_to(&fx), [b.clone(), c.clone()], "every Watcher");
-    let fx = t.ink(&c, batch);
-    assert_eq!(relayed_to(&fx), [a, b]);
-}
-
-#[test]
-fn a_member_in_voice_who_does_not_watch_or_not_in_voice_may_not_draw() {
-    let mut t = Board::new();
-    let epoch = t.epoch();
-    let batch = stroke(t.share(), epoch);
-    let (c, d) = (t.c.clone(), t.d.clone());
-    assert!(
-        t.ink(&c, batch.clone()).is_empty(),
-        "In Voice, not watching"
-    );
-    assert!(t.ink(&d, batch.clone()).is_empty(), "not In Voice");
-    // Joining is not Active yet.
-    t.m.step(cmd(&d, 1, "j", join()), t.now);
-    assert!(t.ink(&d, batch.clone()).is_empty(), "Joining");
-    let b = t.b.clone();
-    let fx = t.m.step(
-        VoiceInput::Cmd {
-            user: b.clone(),
-            conn: ConnId(2),
-            rid: None,
-            cmd: VoiceCommand::Ink(batch),
-        },
-        t.now,
-    );
-    assert!(fx.is_empty(), "another connection of the Member");
-}
-
-#[test]
-fn ink_is_dropped_while_drawing_is_off_and_after_the_share_ends() {
-    let mut t = Board::new();
-    let (a, b) = (t.a.clone(), t.b.clone());
-    let off = stroke(t.share(), DrawingEpoch(0));
-    assert!(t.ink(&b, off).is_empty(), "drawing was never on");
-
-    let epoch = t.epoch();
-    let batch = stroke(t.share(), epoch);
-    assert!(!t.ink(&b, batch.clone()).is_empty());
-    t.set_drawing(false);
-    assert!(t.ink(&b, batch.clone()).is_empty(), "drawing is off");
-    assert_eq!(t.share().drawing, None);
-
-    let epoch = t.epoch();
-    let batch = stroke(t.share(), epoch);
-    t.m.step(cmd(&a, 1, "x", VoiceCommand::ShareStop), t.now);
-    assert!(t.ink(&b, batch).is_empty(), "the share is gone");
-}
-
-#[test]
-fn a_stale_epoch_or_share_id_is_dropped_and_each_change_advances_the_epoch() {
-    let mut t = Board::new();
-    let (a, b) = (t.a.clone(), t.b.clone());
-    let first = t.epoch();
-    let old = stroke(t.share(), first);
-    assert!(!t.ink(&b, old.clone()).is_empty());
+    let fx = t.set_drawing(true);
+    let first = t.share().drawing.expect("drawing is on");
+    assert!(changed(&fx, &a));
+    assert_eq!(sfu_drawing_ops(&fx), [Some((t.share().share_id, first))]);
 
     let fx = t.set_drawing(false);
     assert!(changed(&fx, &a), "viewers learn drawing went off");
+    assert_eq!(t.share().drawing, None);
+    assert_eq!(sfu_drawing_ops(&fx), [None]);
+
     let second = t.epoch();
     assert_ne!(second, first, "off and on advances the epoch");
-    assert!(
-        t.ink(&b, old.clone()).is_empty(),
-        "ink queued before a quick off and on never comes back"
-    );
     let fx = t.set_drawing(true);
     assert!(!changed(&fx, &a), "drawing was already on");
+    assert!(sfu_drawing_ops(&fx).is_empty());
     assert_eq!(t.share().drawing, Some(second), "and the epoch stays");
 
     let fx = t.m.step(
@@ -802,33 +704,30 @@ fn a_stale_epoch_or_share_id_is_dropped_and_each_change_advances_the_epoch() {
     assert!(changed(&fx, &a));
     let third = t.share().drawing.expect("still on");
     assert_ne!(third, second, "a new source size advances the epoch");
-    let current = stroke(t.share(), second);
-    assert!(t.ink(&b, current).is_empty(), "drawn against the old size");
-    let current = stroke(t.share(), third);
-    assert!(!t.ink(&b, current).is_empty());
+    assert_eq!(sfu_drawing_ops(&fx), [Some((t.share().share_id, third))]);
 
+    let old_id = t.share().share_id;
     t.m.step(cmd(&a, 1, "x", VoiceCommand::ShareStop), t.now);
     t.m.step(cmd(&a, 1, "s2", share_start()), t.now);
-    let va = vsid(1);
-    t.m.step(video_started(&a, va), t.now);
-    t.m.step(cmd(&b, 1, "w2", watch(&a)), t.now);
-    t.set_drawing(true);
-    let fresh = t.share();
-    assert_ne!(fresh.share_id, old.share_id);
-    let stale_id = InkBatch {
-        epoch: fresh.drawing.unwrap(),
-        ..old
-    };
+    // Turning drawing on before video arrives syncs once video starts.
+    let fx = t.set_drawing(true);
     assert!(
-        t.ink(&b, stale_id).is_empty(),
-        "an old share id is dropped even at the current epoch"
+        sfu_drawing_ops(&fx).is_empty(),
+        "pending share does not sync yet"
+    );
+    let fx = t.m.step(video_started(&a, vsid(1)), t.now);
+    let fresh = t.share();
+    assert_ne!(fresh.share_id, old_id);
+    assert_eq!(
+        sfu_drawing_ops(&fx),
+        [Some((fresh.share_id, fresh.drawing.unwrap()))]
     );
 }
 
 #[test]
-fn only_the_sharer_sets_drawing_and_a_batch_names_the_share_it_belongs_to() {
+fn only_the_sharer_sets_drawing() {
     let mut t = Board::new();
-    let (a, b, c, d) = (t.a.clone(), t.b.clone(), t.c.clone(), t.d.clone());
+    let (b, d) = (t.b.clone(), t.d.clone());
     let fx = t.m.step(cmd(&b, 1, "d1", drawing(true)), t.now);
     assert_eq!(
         refusal(&fx),
@@ -840,18 +739,6 @@ fn only_the_sharer_sets_drawing_and_a_batch_names_the_share_it_belongs_to() {
     assert_eq!(t.share().drawing, None);
     let fx = t.set_drawing(true);
     assert_eq!(frames(&fx), [("ACK", Some("d".into()))]);
-
-    // C shares too, and A watches C while sharing: a batch for A's own share is A's to draw.
-    let vc = vsid(3);
-    t.m.step(cmd(&c, 1, "s3", share_start()), t.now);
-    t.m.step(video_started(&c, vc), t.now);
-    t.m.step(cmd(&a, 1, "w3", watch(&c)), t.now);
-    let own = stroke(t.share(), t.share().drawing.unwrap());
-    let fx = t.ink(&a, own);
-    assert_eq!(relayed_to(&fx), std::slice::from_ref(&b), "to A's Watchers");
-    let theirs = t.m.view(&c).unwrap().screen_share.unwrap();
-    let fx = t.ink(&a, stroke(theirs, DrawingEpoch(0)));
-    assert!(fx.is_empty(), "C's drawing is off");
 }
 
 #[derive(Debug, Clone)]

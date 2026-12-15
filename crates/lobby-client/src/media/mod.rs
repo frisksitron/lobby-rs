@@ -605,6 +605,8 @@ pub enum VoiceEvent {
         share: ShareOpId,
         load: ShareLoad,
     },
+    /// An Ink batch relayed by the SFU over the `ink` DataChannel.
+    Ink(lobby_protocol::InkRelay),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

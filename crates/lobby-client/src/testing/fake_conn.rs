@@ -1,7 +1,4 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, atomic::AtomicU64};
 
 use lobby_protocol::{ClientFrame, RawClientFrame};
 use tokio::sync::mpsc;
@@ -19,8 +16,6 @@ pub struct FakeConn {
     events_tx: mpsc::Sender<SessionEvent>,
     events_rx: Option<mpsc::Receiver<SessionEvent>>,
     sent: mpsc::Receiver<Command>,
-    signals: Arc<Signals>,
-    socket: SocketId,
     cancel: CancellationToken,
 }
 
@@ -30,13 +25,11 @@ pub fn fake_connection() -> (Connection, FakeConn) {
     let socket: SocketId = Arc::new(AtomicU64::new(1));
     let cancel = CancellationToken::new();
     let signals = Arc::new(Signals::default());
-    let conn = Connection::detached(cmds_tx, socket.clone(), cancel.clone(), signals.clone());
+    let conn = Connection::detached(cmds_tx, socket, cancel.clone(), signals);
     let fake = FakeConn {
         events_tx,
         events_rx: Some(events_rx),
         sent: cmds_rx,
-        signals,
-        socket,
         cancel,
     };
     (conn, fake)
@@ -62,7 +55,7 @@ impl FakeConn {
         self.events_tx.try_send(ev).expect("event queue has room");
     }
 
-    /// The commands the Session sent, then the ink frames still waiting for the current socket.
+    /// The commands the Session sent.
     pub fn sent(&mut self) -> Vec<ClientFrame> {
         let decode = |text: &str| {
             RawClientFrame::parse(text)
@@ -72,10 +65,6 @@ impl FakeConn {
         let mut frames = Vec::new();
         while let Ok(cmd) = self.sent.try_recv() {
             frames.push(decode(&cmd.text));
-        }
-        let socket = self.socket.load(Ordering::SeqCst);
-        while let Some(text) = self.signals.ink.pop(socket) {
-            frames.push(decode(&text));
         }
         frames
     }

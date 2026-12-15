@@ -18,8 +18,6 @@ pub struct Conn {
     pub tx: mpsc::Sender<Utf8Bytes>,
     /// Ephemeral hints (`TYPING_START`): drops oldest when full, never kicks the connection.
     pub ephemeral: InkQueue,
-    /// Ink only: it drops when full, so it never kicks the connection.
-    pub ink: InkQueue,
     pub kick: Kick,
     /// [`super::Lobby::auth_epoch`] read before the session's auth lookup: a revocation after it
     /// refuses the registration, which the lookup could not see.

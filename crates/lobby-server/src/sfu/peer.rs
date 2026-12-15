@@ -2,8 +2,10 @@
 
 use std::time::Instant;
 
-use lobby_protocol::{Quality, RtcTrack, SourceSize, TrackPurpose, UserId, VoiceSessionId};
-use str0m::{Rtc, change::SdpPendingOffer, media::Mid};
+use lobby_protocol::{
+    DrawingEpoch, Quality, RtcTrack, ShareId, SourceSize, TrackPurpose, UserId, VoiceSessionId,
+};
+use str0m::{Rtc, change::SdpPendingOffer, channel::ChannelId, media::Mid};
 use tracing::info;
 
 use super::{
@@ -14,6 +16,7 @@ use super::{
     speech::Speech,
     timeline::Timeline,
 };
+use crate::limits::SlidingWindow;
 
 #[derive(Debug)]
 pub(super) enum DownlinkSource {
@@ -215,6 +218,12 @@ pub(super) struct Peer {
     pub(super) closing: bool,
     pub(super) uplink: Mid,
     pub(super) downlinks: Vec<Downlink>,
+    /// Server-offered unreliable unordered DataChannel (`ink`) for Screen Share drawing.
+    pub(super) ink_channel: ChannelId,
+    pub(super) ink_open: bool,
+    /// Active streaming share id and epoch while "Let viewers draw" is enabled.
+    pub(super) ink_drawing: Option<(ShareId, DrawingEpoch)>,
+    pub(super) ink_budget: SlidingWindow,
     pub(super) share_wanted: Option<ShareWanted>,
     pub(super) share: Option<ShareUplink>,
     pub(super) watch_wanted: Option<UserId>,
@@ -357,7 +366,8 @@ impl Peer {
     }
 
     pub(super) fn mlines(&self) -> usize {
-        1 + self.downlinks.len() + 2 * usize::from(self.share.is_some()) + 2 * self.watch.len()
+        // Voice uplink + ink application m-line + voice downlinks + share + watch lines.
+        2 + self.downlinks.len() + 2 * usize::from(self.share.is_some()) + 2 * self.watch.len()
     }
 
     pub(super) fn tracks(&self) -> Vec<RtcTrack> {

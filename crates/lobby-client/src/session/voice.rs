@@ -386,6 +386,7 @@ impl Session {
                     }
                 }
             }
+            VoiceEvent::Ink(relay) => self.on_ink(&relay, now),
         }
     }
 

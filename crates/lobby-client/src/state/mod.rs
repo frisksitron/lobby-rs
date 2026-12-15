@@ -436,8 +436,7 @@ impl LobbyState {
             | ServerMsg::Error(_)
             | ServerMsg::RtcOffer(_)
             | ServerMsg::VoiceEnded(_)
-            | ServerMsg::WatchDropped(_)
-            | ServerMsg::Ink(_) => Applied::Nothing,
+            | ServerMsg::WatchDropped(_) => Applied::Nothing,
         }
     }
 

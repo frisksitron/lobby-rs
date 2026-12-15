@@ -22,7 +22,10 @@ pub use auth::{
     JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, MagicCodeRequest, MagicCodeRequested,
     MagicCodeVerify, RefreshRequest, SessionTokens, SignOutRequest, SignedIn, VerifyOutcome,
 };
-pub use drawing::{DrawingEpoch, DrawingSet, InkBatch, InkPoint, InkRelay, StrokeId};
+pub use drawing::{
+    DrawingEpoch, DrawingSet, INK_BUFFERED_AMOUNT_MAX, INK_CHANNEL_LABEL, INK_MAX_MESSAGE_BYTES,
+    InkBatch, InkPoint, InkRelay, StrokeId,
+};
 pub use encoder::Quality;
 pub use entities::{
     AccessRequest, AccessRequestOutcome, Attachment, AuthorRef, Emote, EmoteAdd, LobbyInfo, Member,

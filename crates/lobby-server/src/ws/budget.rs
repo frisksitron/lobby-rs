@@ -9,8 +9,6 @@ use std::{
     time::Duration,
 };
 
-use tokio::time::Instant;
-
 use crate::{client_ip::ClientIp, limits::SlidingWindow};
 
 /// IDENTIFY, re-IDENTIFYs included: over budget ⇒ `RATE_LIMITED` and close 4029.
@@ -25,9 +23,6 @@ pub const PRESENCE_BUDGET: (usize, Duration) = (10, Duration::from_secs(10));
 /// once after a send). An accepted `MESSAGE_SEND` starts it afresh.
 pub const TYPING_BUDGET: (usize, Duration) = (1, Duration::from_secs(2));
 
-/// `INK`: excess dropped silently. A drawer sends about 30 batches a second.
-pub const INK_BUDGET: (usize, Duration) = (40, Duration::from_secs(1));
-
 fn window((limit, window): (usize, Duration)) -> SlidingWindow {
     SlidingWindow::new(limit, window)
 }
@@ -40,7 +35,6 @@ pub(crate) struct Budgets {
     pub share: SlidingWindow,
     pub presence: SlidingWindow,
     pub typing: SlidingWindow,
-    pub ink: SlidingWindow,
 }
 
 impl Budgets {
@@ -51,13 +45,7 @@ impl Budgets {
             share: window(SHARE_BUDGET),
             presence: window(PRESENCE_BUDGET),
             typing: window(TYPING_BUDGET),
-            ink: window(INK_BUDGET),
         }
-    }
-
-    /// `false`: this batch is over the sender's budget and is dropped.
-    pub fn take_ink(&mut self, now: Instant) -> bool {
-        self.ink.try_acquire(now).is_ok()
     }
 
     /// A `MESSAGE_SEND` was accepted: the Message ended the typing the others saw, so the client's
@@ -122,23 +110,5 @@ impl Drop for PreAuthPermit {
                 s.by_ip.remove(&self.ip);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_sender_over_40_batches_a_second_has_the_excess_dropped() {
-        let mut budgets = Budgets::new();
-        let taken = (0..200)
-            .filter(|_| budgets.take_ink(Instant::now()))
-            .count();
-        assert_eq!(taken, INK_BUDGET.0);
-        tokio::time::advance(Duration::from_millis(999)).await;
-        assert!(!budgets.take_ink(Instant::now()));
-        tokio::time::advance(Duration::from_millis(2)).await;
-        assert!(budgets.take_ink(Instant::now()), "the window moved on");
     }
 }

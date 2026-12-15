@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lobby_protocol::{UnixMs, UserId, VoiceSessionId};
+use lobby_protocol::{INK_MAX_MESSAGE_BYTES, UnixMs, UserId, VoiceSessionId};
 use str0m::{
     Event, Input, Output,
     bwe::BweKind,
@@ -78,6 +78,7 @@ pub(super) struct Sfu {
     sink: EventSink,
     pub(super) events: Vec<SfuEvent>,
     pub(super) media: Vec<(usize, MediaData)>,
+    pub(super) ink_incoming: Vec<(usize, Vec<u8>)>,
     pub(super) sharers_asked_for_keyframes: Vec<UserId>,
     counters: Counters,
 }
@@ -119,6 +120,7 @@ impl Sfu {
             sink,
             events: Vec::new(),
             media: Vec::new(),
+            ink_incoming: Vec::new(),
             sharers_asked_for_keyframes: Vec::new(),
             counters: Counters::default(),
         }
@@ -198,11 +200,16 @@ impl Sfu {
                 .heartbeat
                 .store(UnixMs::now().0, Ordering::Relaxed);
             self.drain_dirty();
-            if !self.media.is_empty() {
+            if !self.media.is_empty() || !self.ink_incoming.is_empty() {
                 if self.routes_dirty {
                     self.rebuild_routes();
                 }
-                self.forward_media();
+                if !self.media.is_empty() {
+                    self.forward_media();
+                }
+                if !self.ink_incoming.is_empty() {
+                    self.forward_ink();
+                }
                 continue;
             }
             let now = Instant::now();
@@ -228,7 +235,7 @@ impl Sfu {
             // Renegotiation, PLIs or bitrate changes may have queued output to transmit now.
             if !self.dirty_list.is_empty() {
                 self.drain_dirty();
-                if !self.media.is_empty() {
+                if !self.media.is_empty() || !self.ink_incoming.is_empty() {
                     continue;
                 }
             }
@@ -387,11 +394,17 @@ impl Sfu {
             }
             SfuOp::StopShare => {
                 info!(%user, "share stopping");
-                self.peers[idx].share_wanted = None;
+                let p = &mut self.peers[idx];
+                p.share_wanted = None;
+                p.ink_drawing = None;
                 self.forget_viewers_of(&user);
                 self.topology_dirty = true;
                 self.routes_dirty = true;
                 self.bitrates_dirty = true;
+            }
+            SfuOp::SetDrawing { active } => {
+                debug!(%user, ?active, "drawing state");
+                self.peers[idx].ink_drawing = active;
             }
             SfuOp::Watch { sharer } => {
                 info!(viewer = %user, %sharer, "watch");
@@ -561,6 +574,12 @@ impl Sfu {
             match p.rtc.poll_output() {
                 Ok(Output::Timeout(t)) => {
                     p.next_timeout = t;
+                    // Once close packets are flushed, end the Rtc locally: with an SCTP
+                    // DataChannel str0m otherwise waits for a vanished peer's SHUTDOWN-ACK.
+                    if p.closing {
+                        p.rtc.disconnect();
+                        self.has_dead_or_closing = true;
+                    }
                     return;
                 }
                 Ok(Output::Transmit(t)) => {
@@ -622,6 +641,18 @@ impl Sfu {
                         }
                     }
                     Event::MediaData(data) => self.media.push((i, data)),
+                    Event::ChannelOpen(cid, _) if cid == p.ink_channel && !p.closing => {
+                        p.ink_open = true;
+                        debug!(user = %p.user, vsid = p.vsid.get(), "ink channel open");
+                    }
+                    Event::ChannelClose(cid) if cid == p.ink_channel => {
+                        p.ink_open = false;
+                    }
+                    Event::ChannelData(cd) if cd.id == p.ink_channel && !p.closing => {
+                        if cd.data.len() <= INK_MAX_MESSAGE_BYTES {
+                            self.ink_incoming.push((i, cd.data));
+                        }
+                    }
                     Event::KeyframeRequest(req) => {
                         if let Some(w) = p.watch.iter().find(|w| w.mid == req.mid)
                             && let Some(source) = w.source.assigned()

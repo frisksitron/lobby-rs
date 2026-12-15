@@ -5,11 +5,9 @@
 use std::time::Duration;
 
 use crate::common::*;
-use futures_util::StreamExt as _;
 use lobby_protocol::{UserId, VoiceSessionId};
 use lobby_server::testing::TestServer;
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
 
 fn voice_join(rid: &str) -> String {
     json!({"t": "VOICE_JOIN", "rid": rid, "d": {"muted": false, "deafened": false}}).to_string()
@@ -233,143 +231,5 @@ async fn a_watch_needs_voice() {
     env.server.fake_media_connected(&carol.id, carol.vsid);
     send_text(&mut carol.ws, &watch("on")).await;
     acked(&mut carol.ws, "on").await;
-    assert!(env.shutdown().await.is_clean());
-}
-
-/// `sharer` shares and lets viewers draw, and each of `viewers` watches. Answers the share's id
-/// and its drawing epoch.
-async fn sharing_with_ink(
-    env: &TestServer,
-    sharer: &mut Voiced,
-    viewers: &mut [Voiced],
-) -> (u64, u64) {
-    let start = json!({"t": "SCREEN_SHARE_START", "rid": "s",
-        "d": {"audio": false, "quality": "2160"}});
-    send_text(&mut sharer.ws, &start.to_string()).await;
-    acked(&mut sharer.ws, "s").await;
-    env.server.fake_share_video_started(&sharer.id, sharer.vsid);
-    let drawing = json!({"t": "DRAWING_SET", "rid": "d", "d": {"enabled": true}});
-    send_text(&mut sharer.ws, &drawing.to_string()).await;
-    acked(&mut sharer.ws, "d").await;
-    for viewer in viewers {
-        let watch = json!({"t": "SCREEN_SHARE_WATCH", "rid": "w",
-            "d": {"sharerId": sharer.id}});
-        send_text(&mut viewer.ws, &watch.to_string()).await;
-        acked(&mut viewer.ws, "w").await;
-    }
-    // A fresh READY says what the share looks like now.
-    let (_ws, ready) = identify(&env.ws_url(), &access(&sign_in(env, "snap").await)).await;
-    let sharer_id = json!(sharer.id);
-    let share = ready["members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["id"] == sharer_id)
-        .map(|m| m["voice"]["screenShare"].clone())
-        .unwrap();
-    (
-        share["shareId"].as_u64().unwrap(),
-        share["drawing"].as_u64().expect("drawing is on"),
-    )
-}
-
-fn ink_frame(share: u64, epoch: u64, seq: u32, points: usize) -> String {
-    let points: Vec<Value> = (0..points).map(|i| json!({"x": i, "y": 7})).collect();
-    json!({"t": "INK", "d": {"shareId": share, "epoch": epoch, "stroke": 1, "seq": seq,
-        "points": points, "end": false}})
-    .to_string()
-}
-
-/// Everything `ws` is sent within `wait`.
-async fn drain(ws: &mut Ws, wait: Duration) -> Vec<Value> {
-    let deadline = tokio::time::Instant::now() + wait;
-    let mut frames = Vec::new();
-    while let Ok(Some(Ok(msg))) = tokio::time::timeout_at(deadline, ws.next()).await {
-        if let Message::Text(t) = msg {
-            frames.push(serde_json::from_str(&t).unwrap());
-        }
-    }
-    frames
-}
-
-/// 200 batches go at a Watcher who reads none of them while Chat is sent: the ink is lossy, and
-/// the Watcher stays connected in Voice with the Chat message delivered.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_flood_of_ink_at_a_watcher_who_is_not_reading_never_kicks_or_ends_voice() {
-    let drawers = ["dora", "erin", "fred", "gwen", "hank"];
-    let mut names = vec!["alice", "bob", "snap"];
-    names.extend(drawers);
-    let env = TestServer::start_with_members(&names, |_| {}).await;
-    let mut alice = voiced(&env, "alice").await;
-    let bob = voiced(&env, "bob").await;
-    let mut viewers = vec![bob];
-    for name in drawers {
-        viewers.push(voiced(&env, name).await);
-    }
-    let (share, epoch) = sharing_with_ink(&env, &mut alice, &mut viewers).await;
-    let mut bob = viewers.remove(0);
-
-    for seq in 0..40 {
-        for drawer in &mut viewers {
-            send_text(&mut drawer.ws, &ink_frame(share, epoch, seq, 64)).await;
-        }
-        if seq == 20 {
-            send_and_confirm(&mut alice.ws, "anyone there?").await;
-        }
-    }
-
-    let seen = drain(&mut bob.ws, Duration::from_millis(500)).await;
-    let ink: Vec<&Value> = seen.iter().filter(|f| f["t"] == "INK").collect();
-    assert!(!ink.is_empty() && ink.len() <= 200, "{} batches", ink.len());
-    let first = &mut viewers[0];
-    let own = drain(&mut first.ws, Duration::from_millis(200)).await;
-    assert!(
-        own.iter()
-            .all(|f| f["t"] != "INK" || f["d"]["authorId"] != json!(first.id)),
-        "never back to the author"
-    );
-    assert!(
-        seen.iter().any(|f| {
-            f["t"] == "CHAT_EVENT"
-                && f["d"]["event"]["kind"] == "created"
-                && f["d"]["event"]["message"]["content"] == "anyone there?"
-        }),
-        "Chat arrived"
-    );
-    assert!(
-        seen.iter().all(|f| f["t"] != "VOICE_ENDED"),
-        "Voice was not ended"
-    );
-    assert_eq!(env.server.counts().in_voice, 7);
-
-    // The connection is alive: Bob can still talk.
-    let reply = send_and_confirm(&mut bob.ws, "yes").await;
-    assert_eq!(reply["content"], "yes");
-    assert!(env.shutdown().await.is_clean());
-}
-
-/// A batch too long or with a coordinate out of range is rejected at the edge: no relay and no
-/// ERROR for the author. The next good batch still arrives.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_malformed_or_oversized_batch_is_dropped_silently() {
-    let env = TestServer::start_with_members(&["alice", "bob", "snap"], |_| {}).await;
-    let mut alice = voiced(&env, "alice").await;
-    let mut bob = voiced(&env, "bob").await;
-    let (share, epoch) = sharing_with_ink(&env, &mut alice, std::slice::from_mut(&mut bob)).await;
-
-    send_text(&mut bob.ws, &ink_frame(share, epoch, 0, 65)).await;
-    let out_of_range = ink_frame(share, epoch, 1, 1).replace("\"x\":0", "\"x\":65536");
-    assert!(out_of_range.contains("65536"));
-    send_text(&mut bob.ws, &out_of_range).await;
-    send_text(&mut bob.ws, &ink_frame(share, epoch + 1, 2, 3)).await;
-    send_text(&mut bob.ws, &ink_frame(share, epoch, 3, 64)).await;
-
-    let seen = drain(&mut alice.ws, Duration::from_millis(500)).await;
-    let ink: Vec<&Value> = seen.iter().filter(|f| f["t"] == "INK").collect();
-    assert_eq!(ink.len(), 1, "{seen:?}");
-    assert_eq!(ink[0]["d"]["batch"]["seq"], 3);
-    assert_eq!(ink[0]["d"]["authorId"], json!(bob.id));
-    let to_bob = drain(&mut bob.ws, Duration::from_millis(200)).await;
-    assert!(to_bob.iter().all(|f| f["t"] != "ERROR"), "{to_bob:?}");
     assert!(env.shutdown().await.is_clean());
 }

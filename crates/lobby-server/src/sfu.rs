@@ -16,7 +16,9 @@ use std::sync::{
 #[cfg(any(test, feature = "test-support"))]
 use std::{collections::HashMap, sync::Mutex};
 
-use lobby_protocol::{Quality, Rid, RtcTrack, Sdp, SourceSize, UnixMs, UserId, VoiceSessionId};
+use lobby_protocol::{
+    DrawingEpoch, Quality, Rid, RtcTrack, Sdp, ShareId, SourceSize, UnixMs, UserId, VoiceSessionId,
+};
 use tokio::sync::mpsc;
 
 mod bitrate;
@@ -75,6 +77,10 @@ pub(crate) enum SfuOp {
         sharer: UserId,
     },
     Unwatch,
+    /// Drawing state of this peer's active streaming Screen Share (`None` when off or not sharing).
+    SetDrawing {
+        active: Option<(ShareId, DrawingEpoch)>,
+    },
     /// The client lost its media path: the next offer restarts ICE.
     Restart,
 }

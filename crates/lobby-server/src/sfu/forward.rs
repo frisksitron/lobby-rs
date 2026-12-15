@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
-use lobby_protocol::encoder::desired_bps;
+use lobby_protocol::{
+    INK_BUFFERED_AMOUNT_MAX, InkBatch, InkRelay, encoder::desired_bps, limits::INK_POINTS_MAX,
+};
 use str0m::{
     Rtc,
     bwe::Bitrate,
@@ -43,6 +45,72 @@ impl Sfu {
             }
         }
         self.media = media;
+    }
+
+    /// Relays validated Ink batches over the unreliable `ink` DataChannel to the Sharer and
+    /// Watchers (never back to the author). Drops silently when over budget, stale, or when a
+    /// receiver's SCTP send buffer exceeds [`INK_BUFFERED_AMOUNT_MAX`].
+    pub(super) fn forward_ink(&mut self) {
+        let mut incoming = std::mem::take(&mut self.ink_incoming);
+        let now = tokio::time::Instant::now();
+        for (src, raw) in incoming.drain(..) {
+            let Some(from) = self.peers.get_mut(src) else {
+                continue;
+            };
+            if from.closing || !from.connected {
+                continue;
+            }
+            if from.ink_budget.try_acquire(now).is_err() {
+                continue;
+            }
+            let Ok(batch) = serde_json::from_slice::<InkBatch>(&raw) else {
+                continue;
+            };
+            if batch.points.len() > INK_POINTS_MAX {
+                continue;
+            }
+            let wanted = Some((batch.share_id, batch.epoch));
+            let author_id = from.user.clone();
+            let own_drawing = from.ink_drawing == wanted;
+            let watched = from.watch_wanted.clone();
+            let sharer_idx = if own_drawing {
+                Some(src)
+            } else {
+                watched.as_ref().and_then(|sharer| {
+                    self.peers
+                        .iter()
+                        .position(|p| !p.closing && p.user == *sharer && p.ink_drawing == wanted)
+                })
+            };
+            let Some(sharer_idx) = sharer_idx else {
+                continue;
+            };
+            let sharer_user = self.peers[sharer_idx].user.clone();
+            let relay = InkRelay { author_id, batch };
+            let Ok(bytes) = serde_json::to_vec(&relay) else {
+                continue;
+            };
+            for dst in 0..self.peers.len() {
+                if dst == src {
+                    continue;
+                }
+                let to = &mut self.peers[dst];
+                if to.closing || !to.connected || !to.ink_open {
+                    continue;
+                }
+                let recipient = dst == sharer_idx || to.watch_wanted.as_ref() == Some(&sharer_user);
+                if !recipient {
+                    continue;
+                }
+                if let Some(mut ch) = to.rtc.channel(to.ink_channel)
+                    && ch.buffered_amount().saturating_add(bytes.len()) <= INK_BUFFERED_AMOUNT_MAX
+                    && ch.write(false, &bytes).is_ok_and(|sent| sent)
+                {
+                    self.mark_dirty(dst);
+                }
+            }
+        }
+        self.ink_incoming = incoming;
     }
 
     fn forward_voice(&mut self, src: usize, data: &MediaData) {

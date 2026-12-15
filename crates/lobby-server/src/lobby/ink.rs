@@ -11,11 +11,6 @@ use std::{
 use axum::extract::ws::Utf8Bytes;
 use tokio::{sync::Notify, time::Instant};
 
-/// Batches a connection may have waiting. At the per-sender budget, this is under a second of a
-/// single drawer.
-pub const INK_QUEUE_BATCHES: usize = 32;
-/// A batch older than this is not worth drawing: the board fades a stroke in 3 s.
-pub const INK_MAX_AGE: Duration = Duration::from_millis(750);
 /// Ephemeral hints (such as `TYPING_START`) drop oldest before they ever kick a connection.
 pub const EPHEMERAL_QUEUE_FRAMES: usize = 128;
 pub const EPHEMERAL_MAX_AGE: Duration = Duration::from_secs(2);
@@ -31,8 +26,9 @@ struct Shared {
 }
 
 impl InkQueue {
+    #[cfg(test)]
     pub fn new(capacity: usize) -> Self {
-        Self::with_max_age(capacity, INK_MAX_AGE)
+        Self::with_max_age(capacity, Duration::from_millis(750))
     }
 
     pub fn with_max_age(capacity: usize, max_age: Duration) -> Self {
@@ -93,7 +89,7 @@ mod tests {
             q.push(frame(n), Instant::now());
         }
         assert_eq!(q.try_pop().as_deref(), Some("2"));
-        tokio::time::advance(INK_MAX_AGE + Duration::from_millis(1)).await;
+        tokio::time::advance(Duration::from_millis(751)).await;
         q.push(frame(9), Instant::now());
         assert_eq!(q.try_pop().as_deref(), Some("9"), "3 and 4 grew old");
         assert_eq!(q.try_pop(), None);

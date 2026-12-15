@@ -9,7 +9,7 @@ mod kick;
 
 pub use self::{
     conns::Conn,
-    ink::{EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, INK_QUEUE_BATCHES, InkQueue},
+    ink::{EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, InkQueue},
     kick::{CloseReason, Kick},
 };
 
@@ -804,15 +804,6 @@ impl LobbyState {
                     let error = refusal::voice(&refusal, rid, now);
                     let msg = ServerMsg::Error(error);
                     self.send_to(&user, conn, Utf8Bytes::from(msg.encode()));
-                }
-                VoiceEffect::Ink { to, relay } => {
-                    let frame = Utf8Bytes::from(ServerMsg::Ink(relay).encode());
-                    let now = Instant::now();
-                    for (user, conn) in to {
-                        if let Some(c) = self.conns.get(&user, conn) {
-                            c.ink.push(frame.clone(), now);
-                        }
-                    }
                 }
             }
         }

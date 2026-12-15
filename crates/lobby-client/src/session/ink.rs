@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use lobby_protocol::{ClientFrame, ClientMsg, DrawingEpoch, DrawingSet, InkRelay, ShareId};
+use lobby_protocol::{ClientMsg, DrawingEpoch, DrawingSet, InkRelay, ShareId};
 use tracing::{debug, warn};
 
 use super::{Command, Session};
@@ -80,11 +80,12 @@ impl Session {
     }
 
     fn send_pen_batches(&mut self) {
-        for batch in self.pen.take() {
-            let frame = ClientFrame::new(ClientMsg::Ink(batch));
-            if let Err(e) = self.conn.send_ink(&frame) {
-                debug!(error = %e, "ink not sent");
-            }
+        let batches = self.pen.take();
+        let Some(voice) = self.io.voice() else {
+            return;
+        };
+        for batch in batches {
+            voice.send_ink(batch);
         }
     }
 

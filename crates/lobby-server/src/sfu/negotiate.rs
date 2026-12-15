@@ -8,13 +8,14 @@ use std::{
 };
 
 use lobby_protocol::{
-    Rid, Sdp, UserId, VoiceSessionId,
+    INK_CHANNEL_LABEL, Rid, Sdp, UserId, VoiceSessionId,
     encoder::{BWE_START_BPS, H264_LEVEL},
 };
 use str0m::{
     Candidate, Rtc,
     bwe::Bitrate,
     change::SdpAnswer,
+    channel::{ChannelConfig, Reliability},
     media::{Direction, MediaKind},
     net::TcpType,
 };
@@ -29,6 +30,10 @@ use super::{
     restart::IceRestart,
     speech::Speech,
 };
+use crate::limits::SlidingWindow;
+
+/// Ink batches accepted per peer per second over the DataChannel; excess is dropped silently.
+const INK_BUDGET: (usize, Duration) = (40, Duration::from_secs(1));
 
 /// Frame-mode reordering on every `Rtc`: str0m's defaults would stall forwarding behind every lost
 /// uplink packet.
@@ -127,6 +132,13 @@ impl Sfu {
                 source: DownlinkSource::Pending(other),
             })
             .collect();
+        let ink_channel = api.add_channel_with_config(ChannelConfig {
+            label: INK_CHANNEL_LABEL.into(),
+            ordered: false,
+            reliability: Reliability::MaxRetransmits { retransmits: 0 },
+            negotiated: None,
+            protocol: String::new(),
+        });
         let Some((offer, pending)) = api.apply() else {
             error!(%user, "the initial offer had no changes");
             self.events.push(SfuEvent {
@@ -153,6 +165,10 @@ impl Sfu {
             closing: false,
             uplink,
             downlinks,
+            ink_channel,
+            ink_open: false,
+            ink_drawing: None,
+            ink_budget: SlidingWindow::new(INK_BUDGET.0, INK_BUDGET.1),
             share_wanted: None,
             share: None,
             watch_wanted: None,

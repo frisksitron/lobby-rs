@@ -6,7 +6,7 @@ use crate::{
     AccessRequest, AccessRequestId, AccessRequestOutcome, AccessToken, BlobId, Email, Emote,
     EmoteName, ErrorBody, LobbyInfo, LobbyInstanceId, Member, Message, MessageId, MessagePage,
     Presence, Rid, UnixMs, UserId, VoiceSessionId,
-    drawing::{DrawingSet, InkBatch, InkRelay},
+    drawing::DrawingSet,
     voice::{
         RtcAnswer, RtcOffer, RtcRestart, ShareSource, ShareStart, ShareWatch, VoiceEnded,
         VoiceFlags, VoiceSpeaking, WatchDropped,
@@ -201,9 +201,6 @@ pub enum ServerMsg {
     /// To everyone but the typist. Clients expire it after `TYPING_EXPIRY` and clear it on that
     /// author's `MESSAGE_CREATE` (there is no `TYPING_STOP`).
     TypingStart(TypingStart),
-    /// To the Sharer and the Watchers of a share with drawing on, never to the author. Lossy:
-    /// the server drops it before it kicks anyone.
-    Ink(InkRelay),
 }
 
 wire_kinds!(ServerMsg {
@@ -224,7 +221,6 @@ wire_kinds!(ServerMsg {
     LobbyUpdate => "LOBBY_UPDATE",
     EmoteUpsert => "EMOTE_UPSERT",
     EmoteRemoved => "EMOTE_REMOVED",
-    Ink => "INK",
 });
 
 #[derive(Debug, thiserror::Error)]
@@ -351,8 +347,6 @@ pub enum ClientMsg {
     /// Sent without a rid by the Sharer, first for the share's source and again when it changes.
     ScreenShareSource(ShareSource),
     DrawingSet(DrawingSet),
-    /// Sent without a rid, like `TYPING`: never ACKed, and dropped silently when refused.
-    Ink(InkBatch),
     /// No payload; sent without a rid, at most every `TYPING_SEND_INTERVAL` while composing.
     Typing,
 }
@@ -375,7 +369,6 @@ wire_kinds!(ClientMsg {
     ScreenShareUnwatch => "SCREEN_SHARE_UNWATCH",
     ScreenShareSource => "SCREEN_SHARE_SOURCE",
     DrawingSet => "DRAWING_SET",
-    Ink => "INK",
     Typing => "TYPING",
 });
 

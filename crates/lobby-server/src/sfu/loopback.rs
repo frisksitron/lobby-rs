@@ -13,11 +13,13 @@ use std::{
 };
 
 use lobby_protocol::{
-    Quality, RtcTrack, Sdp, TrackPurpose, UserId, VoiceSessionId, encoder::H264_LEVEL,
+    DrawingEpoch, INK_CHANNEL_LABEL, InkBatch, InkPoint, InkRelay, Quality, RtcTrack, Sdp, ShareId,
+    StrokeId, TrackPurpose, UserId, VoiceSessionId, encoder::H264_LEVEL,
 };
 use str0m::{
     Candidate, Event, Input, Output, Rtc,
     change::SdpOffer,
+    channel::ChannelId,
     format::Codec,
     media::{Frequency, MediaTime, Mid},
     net::{Protocol, Receive},
@@ -62,6 +64,7 @@ enum PeerCmd {
     },
     /// The Sharer sends a keyframe unasked, as its encoder does on a scene cut.
     SendKeyframe,
+    SendInkRaw(Vec<u8>),
 }
 
 /// A share frame as a Viewer got it.
@@ -101,6 +104,8 @@ struct TestPeer {
     holds_keyframes: Arc<AtomicBool>,
     share_audio: Arc<AtomicBool>,
     watch_audio: Arc<Mutex<HashMap<UserId, usize>>>,
+    ink_open: Arc<AtomicBool>,
+    ink_received: Arc<Mutex<Vec<InkRelay>>>,
     stop: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -111,11 +116,14 @@ impl TestPeer {
         let received = Arc::new(Mutex::new(HashMap::new()));
         let video = Arc::new(Mutex::new(VideoSeen::default()));
         let watch_audio = Arc::new(Mutex::new(HashMap::new()));
+        let ink_open = Arc::new(AtomicBool::new(false));
+        let ink_received = Arc::new(Mutex::new(Vec::new()));
         let flags = Flags {
             sending: Arc::new(AtomicBool::new(false)),
             sharing: Arc::new(AtomicBool::new(false)),
             share_audio: Arc::new(AtomicBool::new(false)),
             holds_keyframes: Arc::new(AtomicBool::new(false)),
+            ink_open: ink_open.clone(),
             stop: CancellationToken::new(),
         };
         let task = tokio::spawn(peer_loop(
@@ -124,6 +132,7 @@ impl TestPeer {
             received.clone(),
             video.clone(),
             watch_audio.clone(),
+            ink_received.clone(),
             flags.clone(),
         ));
         TestPeer {
@@ -135,6 +144,8 @@ impl TestPeer {
             share_audio: flags.share_audio,
             holds_keyframes: flags.holds_keyframes,
             watch_audio,
+            ink_open,
+            ink_received,
             stop: flags.stop,
             task,
         }
@@ -142,6 +153,19 @@ impl TestPeer {
 
     async fn send_keyframe(&self) {
         self.cmds.send(PeerCmd::SendKeyframe).await.unwrap();
+    }
+
+    async fn send_ink(&self, batch: InkBatch) {
+        let bytes = serde_json::to_vec(&batch).unwrap();
+        self.cmds.send(PeerCmd::SendInkRaw(bytes)).await.unwrap();
+    }
+
+    async fn send_ink_raw(&self, bytes: Vec<u8>) {
+        self.cmds.send(PeerCmd::SendInkRaw(bytes)).await.unwrap();
+    }
+
+    fn ink_received(&self) -> Vec<InkRelay> {
+        self.ink_received.lock().unwrap().clone()
     }
 
     fn received_from(&self, u: &UserId) -> usize {
@@ -197,6 +221,7 @@ struct Flags {
     sharing: Arc<AtomicBool>,
     share_audio: Arc<AtomicBool>,
     holds_keyframes: Arc<AtomicBool>,
+    ink_open: Arc<AtomicBool>,
     stop: CancellationToken,
 }
 
@@ -239,6 +264,7 @@ async fn peer_loop(
     received: Arc<Mutex<HashMap<UserId, usize>>>,
     video: Arc<Mutex<VideoSeen>>,
     watch_audio_seen: Arc<Mutex<HashMap<UserId, usize>>>,
+    ink_received: Arc<Mutex<Vec<InkRelay>>>,
     flags: Flags,
 ) {
     let socket = UdpSocket::bind(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 0))
@@ -259,6 +285,7 @@ async fn peer_loop(
     let mut next_share_audio = Instant::now();
     let mut keyframe_due = false;
     let mut connected = false;
+    let mut ink_channel: Option<ChannelId> = None;
     let (mut ts, mut vts, mut sats) = (0u64, 0u64, 0u64);
     loop {
         let timeout = loop {
@@ -300,6 +327,15 @@ async fn peer_loop(
                         keyframe_due = true;
                     }
                 }
+                Output::Event(Event::ChannelOpen(cid, label)) if label == INK_CHANNEL_LABEL => {
+                    ink_channel = Some(cid);
+                    flags.ink_open.store(true, Ordering::SeqCst);
+                }
+                Output::Event(Event::ChannelData(cd)) if ink_channel == Some(cd.id) => {
+                    if let Ok(relay) = serde_json::from_slice::<InkRelay>(&cd.data) {
+                        ink_received.lock().unwrap().push(relay);
+                    }
+                }
                 Output::Event(_) => {}
             }
         };
@@ -330,8 +366,7 @@ async fn peer_loop(
                         Output::Transmit(t) => {
                             let _ = socket.send_to(&t.contents, t.destination).await;
                         }
-                        Output::Timeout(_) if !rtc.is_alive() => break,
-                        Output::Timeout(t) => rtc.handle_input(Input::Timeout(t)).unwrap(),
+                        Output::Timeout(_) => break,
                         Output::Event(_) => {}
                     }
                 }
@@ -339,6 +374,13 @@ async fn peer_loop(
             }
             Some(cmd) = cmds.recv() => match cmd {
                 PeerCmd::SendKeyframe => keyframe_due = true,
+                PeerCmd::SendInkRaw(bytes) => {
+                    if let Some(cid) = ink_channel
+                        && let Some(mut ch) = rtc.channel(cid)
+                    {
+                        let _ = ch.write(false, &bytes);
+                    }
+                }
                 PeerCmd::Offer { sdp, tracks, reply } => {
                     let offer = SdpOffer::from_sdp_string(sdp.as_str()).unwrap();
                     let answer = rtc.sdp_api().accept_offer(offer).unwrap();
@@ -971,6 +1013,114 @@ async fn share_audio_flows_only_to_watchers_ignores_mic_mute_and_toggles_live() 
     for (_, p) in peers {
         p.sharing.store(false, Ordering::SeqCst);
         p.share_audio.store(false, Ordering::SeqCst);
+        p.stop().await;
+    }
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn ink_flows_over_datachannel_only_to_sharer_and_watchers_for_current_epoch() {
+    let mut h = Harness::start().await;
+    let (a, b, c) = (user(1), user(2), user(3));
+    let peers = voice_room(&mut h, &[a.clone(), b.clone(), c.clone()]).await;
+    start_share(&mut h, &peers, &a, 1).await;
+    watch(&mut h, &peers, &b, 2, &a).await;
+
+    wait_for(&mut h, &peers, "ink channels open", |p| {
+        p.values().all(|peer| peer.ink_open.load(Ordering::SeqCst))
+    })
+    .await;
+
+    let share_id = ShareId::new(1).unwrap();
+    let epoch = DrawingEpoch(1);
+    h.send(cmd(
+        &a,
+        1,
+        SfuOp::SetDrawing {
+            active: Some((share_id, epoch)),
+        },
+    ));
+    h.idle(&peers, Duration::from_millis(50)).await;
+
+    let mk_batch = |ep: DrawingEpoch, seq: u32| InkBatch {
+        share_id,
+        epoch: ep,
+        stroke: StrokeId(1),
+        seq,
+        prev: None,
+        points: vec![InkPoint { x: 100, y: 200 }],
+        end: false,
+    };
+
+    // Watcher B draws -> Sharer A gets it, B does not, non-watcher C does not.
+    let b_batch = mk_batch(epoch, 1);
+    peers[&b].send_ink(b_batch.clone()).await;
+    wait_for(&mut h, &peers, "sharer receives watcher ink", |p| {
+        !p[&a].ink_received().is_empty()
+    })
+    .await;
+    assert_eq!(
+        peers[&a].ink_received(),
+        vec![InkRelay {
+            author_id: b.clone(),
+            batch: b_batch,
+        }]
+    );
+    assert!(peers[&b].ink_received().is_empty(), "never back to author");
+    assert!(peers[&c].ink_received().is_empty(), "non-watcher gets none");
+
+    // Sharer A draws -> Watcher B gets it.
+    let a_batch = mk_batch(epoch, 2);
+    peers[&a].send_ink(a_batch.clone()).await;
+    wait_for(&mut h, &peers, "watcher receives sharer ink", |p| {
+        !p[&b].ink_received().is_empty()
+    })
+    .await;
+    assert_eq!(
+        peers[&b].ink_received(),
+        vec![InkRelay {
+            author_id: a.clone(),
+            batch: a_batch,
+        }]
+    );
+
+    // Malformed JSON, >64 points, and stale epoch are dropped silently; next 64-point batch works.
+    let too_many = InkBatch {
+        points: vec![InkPoint { x: 1, y: 2 }; 65],
+        ..mk_batch(epoch, 10)
+    };
+    peers[&b].send_ink(too_many).await;
+    peers[&b]
+        .send_ink_raw(br#"{"shareId":1,"epoch":1,"stroke":1,"seq":11,"points":[{"x":65536,"y":0}],"end":false}"#.to_vec())
+        .await;
+    peers[&b].send_ink(mk_batch(DrawingEpoch(99), 12)).await;
+    let max_ok = InkBatch {
+        points: vec![InkPoint { x: 1, y: 2 }; 64],
+        ..mk_batch(epoch, 13)
+    };
+    peers[&b].send_ink(max_ok.clone()).await;
+    wait_for(
+        &mut h,
+        &peers,
+        "sharer receives valid 64-point batch after bad ones",
+        |p| p[&a].ink_received().len() >= 2,
+    )
+    .await;
+    assert_eq!(peers[&a].ink_received().last().unwrap().batch, max_ok);
+
+    // Drawing-off batches are dropped silently.
+    h.send(cmd(&a, 1, SfuOp::SetDrawing { active: None }));
+    h.idle(&peers, Duration::from_millis(50)).await;
+    peers[&b].send_ink(mk_batch(epoch, 14)).await;
+    h.idle(&peers, Duration::from_millis(100)).await;
+    assert_eq!(
+        peers[&a].ink_received().len(),
+        2,
+        "malformed, oversized, stale epoch and drawing-off batches dropped"
+    );
+
+    for (_, p) in peers {
+        p.sharing.store(false, Ordering::SeqCst);
         p.stop().await;
     }
     h.shutdown().await;

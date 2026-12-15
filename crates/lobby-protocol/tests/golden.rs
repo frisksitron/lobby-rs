@@ -266,10 +266,6 @@ fn server_sample(kind: &str) -> ServerMsg {
                 },
             ],
         }),
-        "INK" => ServerMsg::Ink(InkRelay {
-            author_id: bob().id,
-            batch: ink_batch(),
-        }),
         "VOICE_ENDED" => ServerMsg::VoiceEnded(VoiceEnded {
             voice_session_id: vsid(),
             reason: VoiceEndReason::ConnectionLost,
@@ -430,7 +426,6 @@ fn client_sample(kind: &str) -> ClientFrame {
             "d1".parse().unwrap(),
             ClientMsg::DrawingSet(DrawingSet { enabled: true }),
         ),
-        "INK" => ClientFrame::new(ClientMsg::Ink(ink_batch())),
         "TYPING" => ClientFrame::new(ClientMsg::Typing),
         other => panic!("no ClientMsg sample for {other}: add one with its fixture"),
     }
@@ -596,6 +591,13 @@ fn rest_bodies_match_their_snapshots() {
             points: vec![],
             end: true,
             ..ink_batch()
+        },
+    );
+    check_rest(
+        "InkRelay",
+        InkRelay {
+            author_id: bob().id,
+            batch: ink_batch(),
         },
     );
     check_rest(

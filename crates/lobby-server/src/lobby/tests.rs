@@ -1,7 +1,6 @@
 use futures_util::FutureExt as _;
 use lobby_protocol::{
-    AuthorRef, ChatEvent, InkBatch, InkPoint, Message, MessageId, Quality, ShareStart, StrokeId,
-    UnixMs, Username, VoiceSessionId,
+    AuthorRef, ChatEvent, Message, MessageId, Quality, ShareStart, UnixMs, Username, VoiceSessionId,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -18,12 +17,9 @@ fn profile(name: &str) -> Profile {
     }
 }
 
-const INK_TEST_QUEUE: usize = 16;
-
 struct TestConn {
     id: ConnId,
     rx: mpsc::Receiver<Utf8Bytes>,
-    ink: InkQueue,
     kick: Kick,
 }
 
@@ -65,7 +61,6 @@ fn connect_session(
 ) -> TestConn {
     let (tx, rx) = mpsc::channel(queue);
     let kick = Kick::child_of(&CancellationToken::new());
-    let ink = InkQueue::new(INK_TEST_QUEUE);
     let ephemeral = InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
     lobby
         .register(
@@ -75,7 +70,6 @@ fn connect_session(
                 session: SessionId(session),
                 tx,
                 ephemeral,
-                ink: ink.clone(),
                 kick: kick.clone(),
                 auth_epoch: lobby.auth_epoch(),
             },
@@ -86,7 +80,6 @@ fn connect_session(
     TestConn {
         id: ConnId(id),
         rx,
-        ink,
         kick,
     }
 }
@@ -278,7 +271,6 @@ fn register_with(lobby: &Lobby, user: &UserId, id: u64, epoch: u64) -> Result<()
             session: SessionId(id),
             tx,
             ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
-            ink: InkQueue::new(INK_TEST_QUEUE),
             kick: Kick::child_of(&CancellationToken::new()),
             auth_epoch: epoch,
         },
@@ -534,107 +526,6 @@ fn concurrent_broadcasts_reach_every_connection_in_one_order() {
     );
 }
 
-/// Bob's reader is stalled: nothing drains his reliable queue (8 frames) or his ink queue. Carol's
-/// 200 batches overflow only the ink queue, so he stays connected in Voice and Chat still
-/// reaches him.
-#[test]
-fn a_flood_of_ink_at_a_stalled_watcher_drops_ink_and_never_kicks() {
-    let (alice, bob, carol) = (profile("alice"), profile("bob"), profile("carol"));
-    let (lobby, mut sfu) = test_lobby(&[alice.clone(), bob.clone(), carol.clone()]);
-    let mut a = connect(&lobby, &alice.id, 1, 64);
-    let mut b = connect(&lobby, &bob.id, 2, 8);
-    let mut c = connect(&lobby, &carol.id, 3, 64);
-    let vsid = join_voice(&lobby, &alice.id, &a, &mut sfu);
-    b.frames();
-    join_voice(&lobby, &bob.id, &b, &mut sfu);
-    b.frames();
-    join_voice(&lobby, &carol.id, &c, &mut sfu);
-    b.frames();
-    share_screen(&lobby, &alice.id, &a, vsid, &mut sfu);
-    b.frames();
-    for (who, conn) in [(&bob, &b), (&carol, &c)] {
-        let watch = VoiceCommand::Watch {
-            sharer: alice.id.clone(),
-        };
-        lobby.voice(&who.id, conn.id, None, watch, Instant::now());
-    }
-    let rid: Rid = "d1".parse().unwrap();
-    let on = VoiceCommand::SetDrawing(true);
-    lobby.voice(&alice.id, a.id, Some(rid), on, Instant::now());
-    let share = a
-        .frames()
-        .iter()
-        .rev()
-        .find_map(|f| match f {
-            ServerMsg::MemberUpsert { member } if member.id == alice.id => {
-                member.voice.and_then(|v| v.screen_share)
-            }
-            _ => None,
-        })
-        .expect("alice's share");
-    let epoch = share.drawing.expect("drawing is on");
-    b.frames();
-    c.frames();
-
-    for seq in 0..200 {
-        let batch = InkBatch {
-            share_id: share.share_id,
-            epoch,
-            stroke: StrokeId(1),
-            seq,
-            prev: None,
-            points: vec![InkPoint { x: 1, y: 2 }],
-            end: false,
-        };
-        lobby.voice(
-            &carol.id,
-            c.id,
-            None,
-            VoiceCommand::Ink(batch),
-            Instant::now(),
-        );
-    }
-
-    let mut waiting = Vec::new();
-    while let Some(frame) = b.ink.try_pop() {
-        match ServerMsg::decode(frame.as_str()).unwrap() {
-            ServerMsg::Ink(relay) => waiting.push((relay.author_id, relay.batch.seq)),
-            other => panic!("{other:?}"),
-        }
-    }
-    let newest: Vec<u32> = (200 - INK_TEST_QUEUE as u32..200).collect();
-    assert_eq!(
-        waiting.iter().map(|(_, seq)| *seq).collect::<Vec<_>>(),
-        newest,
-        "the oldest batches made room"
-    );
-    assert!(waiting.iter().all(|(author, _)| *author == carol.id));
-    assert_eq!(
-        a.ink.try_pop().map(|_| ()),
-        Some(()),
-        "the Sharer gets ink too"
-    );
-    assert_eq!(c.ink.try_pop(), None, "never back to the author");
-
-    lobby.broadcast_chat_event(chat_ev(1, &alice));
-    assert!(
-        b.kick.kicked().now_or_never().is_none(),
-        "ink never kicks the reader"
-    );
-    let reliable = b.frames();
-    assert!(
-        matches!(
-            reliable.as_slice(),
-            [ServerMsg::ChatEvent(SequencedEvent {
-                event: ChatEvent::Created { .. },
-                ..
-            })]
-        ),
-        "Chat arrives and no ink rides the reliable queue: {reliable:?}"
-    );
-    assert_eq!(lobby.counts().in_voice, 3);
-}
-
 mod ready_fold {
     //! The READY-fold law: a connection that folded every event since its READY sees exactly
     //! what a fresh connection's READY says.
@@ -821,7 +712,6 @@ fn register_tops_up_overlapping_events_for_both_snapshot_and_delta() {
     let register_with = |user: &UserId, id: u64, sync: SyncRead| -> Vec<ServerMsg> {
         let (tx, mut rx) = mpsc::channel(16);
         let kick = Kick::child_of(&CancellationToken::new());
-        let ink = InkQueue::new(INK_TEST_QUEUE);
         let ephemeral = InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
         lobby
             .register(
@@ -831,7 +721,6 @@ fn register_tops_up_overlapping_events_for_both_snapshot_and_delta() {
                     session: SessionId(id),
                     tx,
                     ephemeral,
-                    ink,
                     kick,
                     auth_epoch: lobby.auth_epoch(),
                 },
@@ -941,7 +830,6 @@ fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_t
                 session: SessionId(1),
                 tx,
                 ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
-                ink: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
                 kick,
                 auth_epoch: lobby.auth_epoch(),
             },
@@ -972,7 +860,6 @@ fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_t
             session: SessionId(2),
             tx,
             ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
-            ink: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
             kick,
             auth_epoch: lobby.auth_epoch(),
         },

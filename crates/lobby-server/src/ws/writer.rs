@@ -29,7 +29,6 @@ pub(crate) async fn run<W>(
     mut sink: W,
     mut queue: mpsc::Receiver<Utf8Bytes>,
     ephemeral: InkQueue,
-    ink: InkQueue,
     kick: Kick,
     ping_every: Duration,
     write_timeout: Duration,
@@ -48,7 +47,6 @@ pub(crate) async fn run<W>(
             },
             _ = ping.tick() => Message::Ping(Default::default()),
             text = ephemeral.pop() => Message::Text(text),
-            text = ink.pop() => Message::Text(text),
         };
         // The write is polled before the kick, so a frame dequeued just before a kick is at
         // least handed to the socket; a kick then ends a write the peer is not reading.
@@ -135,7 +133,6 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::lobby::INK_QUEUE_BATCHES;
 
     struct Stalled;
 
@@ -193,7 +190,6 @@ mod tests {
             sink.clone(),
             rx,
             InkQueue::new(4),
-            InkQueue::new(4),
             kick.clone(),
             Duration::from_secs(10),
             Duration::from_secs(10),
@@ -207,18 +203,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn reliable_frames_go_out_before_waiting_ink() {
+    async fn reliable_frames_go_out_before_waiting_ephemeral() {
         let kick = Kick::child_of(&CancellationToken::new());
         let (tx, rx) = mpsc::channel(4);
-        let ink = InkQueue::new(4);
-        ink.push(Utf8Bytes::from_static("ink"), Instant::now());
+        let ephemeral = InkQueue::new(4);
+        ephemeral.push(Utf8Bytes::from_static("typing"), Instant::now());
         tx.try_send(Utf8Bytes::from_static("chat")).unwrap();
         let (wire, mut sent) = mpsc::channel(8);
         let writer = tokio::spawn(run(
             tokio_util::sync::PollSender::new(wire),
             rx,
-            InkQueue::new(4),
-            ink,
+            ephemeral,
             kick.clone(),
             Duration::from_secs(10),
             Duration::from_secs(10),
@@ -230,73 +225,9 @@ mod tests {
             };
             texts.push(text.to_string());
         }
-        assert_eq!(texts, ["chat", "ink"]);
+        assert_eq!(texts, ["chat", "typing"]);
         kick.kick(CloseReason::Shutdown);
         writer.await.unwrap();
-    }
-
-    /// A Viewer who reads one frame every 10 ms while 200 batches of ink arrive in 400 ms, with a
-    /// Chat message among them: the old ink is dropped, the newest comes through, Chat is not
-    /// held behind ink, and the connection is not kicked.
-    #[tokio::test(start_paused = true)]
-    async fn a_viewer_who_reads_slowly_loses_old_ink_and_is_never_kicked() {
-        let kick = Kick::child_of(&CancellationToken::new());
-        let (tx, rx) = mpsc::channel(4);
-        let ink = InkQueue::new(INK_QUEUE_BATCHES);
-        let (wire, mut sent) = mpsc::channel(1);
-        let writer = tokio::spawn(run(
-            tokio_util::sync::PollSender::new(wire),
-            rx,
-            InkQueue::new(4),
-            ink.clone(),
-            kick.clone(),
-            Duration::from_secs(10),
-            Duration::from_secs(10),
-        ));
-        let reader = tokio::spawn(async move {
-            let mut got = Vec::new();
-            while let Some(Message::Text(text)) = sent.recv().await {
-                got.push(text.to_string());
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            got
-        });
-        for n in 0..200 {
-            ink.push(Utf8Bytes::from(format!("ink{n}")), Instant::now());
-            if n == 150 {
-                tx.send(Utf8Bytes::from_static("chat")).await.unwrap();
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(
-            timeout(Duration::ZERO, kick.kicked()).await.is_err(),
-            "a full ink queue kicks nobody"
-        );
-        kick.stop();
-        writer.await.unwrap();
-        let got = reader.await.unwrap();
-
-        let numbers: Vec<usize> = got
-            .iter()
-            .filter_map(|t| t.strip_prefix("ink")?.parse().ok())
-            .collect();
-        assert!(
-            numbers.len() < 150,
-            "old ink was dropped: {} of 200",
-            numbers.len()
-        );
-        assert!(
-            numbers.windows(2).all(|w| w[0] < w[1]),
-            "in order: {numbers:?}"
-        );
-        assert_eq!(numbers.last(), Some(&199), "the newest came through");
-        let chat = got.iter().position(|t| t == "chat").expect("Chat arrived");
-        let last_before: usize = got[chat - 1].strip_prefix("ink").unwrap().parse().unwrap();
-        assert!(
-            last_before < 155 && chat < got.len() - 1,
-            "Chat went out ahead of the ink queued behind it: {got:?}"
-        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -310,7 +241,6 @@ mod tests {
         let writer = tokio::spawn(run(
             Stalled,
             rx,
-            InkQueue::new(4),
             InkQueue::new(4),
             kick.clone(),
             Duration::from_secs(10),

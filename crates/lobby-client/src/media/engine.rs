@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 
-use lobby_protocol::{Quality, RtcTrack, Sdp, UserId, VoiceSessionId};
+use lobby_protocol::{InkBatch, Quality, RtcTrack, Sdp, UserId, VoiceSessionId};
 use tokio::{
     runtime::Handle,
     sync::{Notify, mpsc},
@@ -63,12 +63,16 @@ const MIC_RING: usize = SAMPLE_RATE as usize / 5;
 /// 1 s of encoded 20 ms frames queued for the transport.
 const TX_QUEUE: usize = 50;
 const OFFER_QUEUE: usize = 8;
+/// Bounded lossy queue for outbound Ink batches; kept apart from `offers` so drawing never fills
+/// signaling commands.
+const INK_QUEUE: usize = 32;
 /// `lobby-voice-tx` is woken by each frame the microphone completes, and looks anyway this
 /// often, one frame's time.
 const ENCODER_IDLE: Duration = Duration::from_millis(20);
 
 pub(crate) struct VoiceHandle {
     offers: mpsc::Sender<RtcCmd>,
+    ink: mpsc::Sender<InkBatch>,
     muted: Arc<AtomicBool>,
     gains: Arc<Gains>,
     stop: Arc<AtomicBool>,
@@ -133,10 +137,12 @@ impl VoiceHandle {
         let muted = Arc::new(AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let (offers_tx, offers_rx) = mpsc::channel(OFFER_QUEUE);
+        let (ink_tx, ink_rx) = mpsc::channel(INK_QUEUE);
         let view = Arc::new(TransportView::default());
         // From here an early return drops the handle, whose Drop stops what already runs.
         let mut handle = VoiceHandle {
             offers: offers_tx.clone(),
+            ink: ink_tx,
             muted: muted.clone(),
             gains: feed.gains.clone(),
             stop: stop.clone(),
@@ -182,6 +188,7 @@ impl VoiceHandle {
         let task = RtcTask::new(
             me,
             offers_rx,
+            ink_rx,
             frames_rx,
             frames_ready,
             feed,
@@ -235,6 +242,11 @@ impl VoiceHandle {
 
     pub fn set_share_volume(&self, volume: Volume) {
         self.gains.set_share(volume.gain());
+    }
+
+    /// Lossy: drops silently if the Ink channel queue is full or the transport is stopping.
+    pub fn send_ink(&self, batch: InkBatch) {
+        let _ = self.ink.try_send(batch);
     }
 
     /// The microphone or the speakers move to `choice` now, mid-call.

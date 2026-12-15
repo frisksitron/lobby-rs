@@ -4,7 +4,7 @@ use axum::extract::ws::{Message, Utf8Bytes};
 use futures_util::{FutureExt as _, Sink, Stream, StreamExt as _};
 use lobby_protocol::{
     Ack, ClientMsg, DecodeError, ErrorBody, ErrorCode, Hello, Identify, PROTOCOL_VERSION,
-    PresenceSet, RawClientFrame, Rid, ServerMsg, UnixMs, UserId, limits::INK_POINTS_MAX,
+    PresenceSet, RawClientFrame, Rid, ServerMsg, UnixMs, UserId,
 };
 use tokio::{
     sync::mpsc,
@@ -19,8 +19,8 @@ use crate::{
     domain::{Authenticated, WriteError},
     limits::{SlidingWindow, retry_error},
     lobby::{
-        CloseReason, Conn, EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, INK_QUEUE_BATCHES, InkQueue,
-        Kick, RegisterError, SyncRead,
+        CloseReason, Conn, EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, InkQueue, Kick,
+        RegisterError, SyncRead,
     },
     refusal,
     server::App,
@@ -47,13 +47,11 @@ where
     let kick = Kick::child_of(&app.conns.tier.token);
     let (out_tx, out_rx) = mpsc::channel::<Utf8Bytes>(ws.outbound_queue);
     let ephemeral = InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
-    let ink = InkQueue::new(INK_QUEUE_BATCHES);
     let writer = app.conns.tier.tracker.spawn(
         writer::run(
             sink,
             out_rx,
             ephemeral.clone(),
-            ink.clone(),
             kick.clone(),
             ws.ping_interval,
             ws.write_timeout,
@@ -69,7 +67,6 @@ where
     let out = Out {
         tx: out_tx,
         ephemeral,
-        ink,
         kick: kick.clone(),
     };
     out.send(&hello);
@@ -136,7 +133,6 @@ where
 struct Out {
     tx: mpsc::Sender<Utf8Bytes>,
     ephemeral: InkQueue,
-    ink: InkQueue,
     kick: Kick,
 }
 
@@ -299,7 +295,6 @@ impl Connection<'_> {
                 session: authed.session,
                 tx: self.out.tx.clone(),
                 ephemeral: self.out.ephemeral.clone(),
-                ink: self.out.ink.clone(),
                 kick: self.out.kick.clone(),
                 auth_epoch,
             };
@@ -464,10 +459,6 @@ impl Connection<'_> {
                         .error(ErrorCode::InvalidRequest, "Unknown command", rid);
                     return Next::Continue;
                 }
-                Err(DecodeError::BadPayload { t, .. }) if t == "INK" => {
-                    debug!("malformed ink batch dropped");
-                    return Next::Continue;
-                }
                 Err(e) => {
                     debug!(error = %e, "bad payload");
                     let message = match &e {
@@ -554,11 +545,6 @@ impl Connection<'_> {
                 },
                 ClientMsg::ScreenShareUnwatch => VoiceCommand::Unwatch,
                 ClientMsg::DrawingSet(d) => VoiceCommand::SetDrawing(d.enabled),
-                ClientMsg::Ink(batch) if batch.points.len() > INK_POINTS_MAX => {
-                    debug!(points = batch.points.len(), "oversized ink batch dropped");
-                    return Next::Continue;
-                }
-                ClientMsg::Ink(batch) => VoiceCommand::Ink(batch),
             };
             self.voice(identity, rid, cmd)
         }
@@ -618,7 +604,6 @@ impl Connection<'_> {
                 Some(Next::Continue)
             }
             ClientMsg::Typing => take(&mut budgets.typing).map(|_| Next::Continue),
-            ClientMsg::Ink(_) => (!budgets.take_ink(now)).then_some(Next::Continue),
             ClientMsg::MessageSend(_)
             | ClientMsg::MessageEdit(_)
             | ClientMsg::MessageDelete(_)

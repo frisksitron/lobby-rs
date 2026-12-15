@@ -640,7 +640,6 @@ impl Session {
                 self.voice_ended_seen.push(*ended);
                 self.on_voice_ended(ended);
             }
-            ServerMsg::Ink(relay) => self.on_ink(relay, now),
             _ => {}
         }
         fx.0.extend(news);

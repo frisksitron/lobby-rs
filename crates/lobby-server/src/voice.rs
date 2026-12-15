@@ -11,9 +11,8 @@
 use std::{collections::HashMap, time::Duration};
 
 use lobby_protocol::{
-    Ack, DrawingEpoch, InkBatch, InkRelay, Quality, Rid, RtcOffer, ScreenShare, Sdp, ServerMsg,
-    ShareId, ShareStart, SourceSize, UserId, VoiceEndReason, VoiceEnded, VoiceSessionId,
-    VoiceState, WatchDropped,
+    Ack, DrawingEpoch, Quality, Rid, RtcOffer, ScreenShare, Sdp, ServerMsg, ShareId, ShareStart,
+    SourceSize, UserId, VoiceEndReason, VoiceEnded, VoiceSessionId, VoiceState, WatchDropped,
 };
 use tokio::time::Instant;
 
@@ -122,9 +121,8 @@ impl Share {
         self.epoch = DrawingEpoch(self.epoch.0.wrapping_add(1));
     }
 
-    /// Whether a batch drawn against `id` and `epoch` is current.
-    fn takes_ink(&self, id: ShareId, epoch: DrawingEpoch) -> bool {
-        self.streaming() && self.drawing && self.id == id && self.epoch == epoch
+    fn drawing_active(&self) -> Option<(ShareId, DrawingEpoch)> {
+        (self.streaming() && self.drawing).then_some((self.id, self.epoch))
     }
 }
 
@@ -191,15 +189,13 @@ pub(crate) enum VoiceCommand {
     Unwatch,
     /// `DRAWING_SET`: the Sharer's "Let viewers draw".
     SetDrawing(bool),
-    /// `INK`: lossy, so a refused batch is dropped without an answer.
-    Ink(InkBatch),
 }
 
 impl VoiceCommand {
-    /// Every command but the Sharer's reports and `INK` needs a rid, so its terminal outcome can
+    /// Every command but the Sharer's source size reports needs a rid, so its terminal outcome can
     /// be matched.
     pub(crate) fn needs_rid(&self) -> bool {
-        !matches!(self, VoiceCommand::ShareSource(_) | VoiceCommand::Ink(_))
+        !matches!(self, VoiceCommand::ShareSource(_))
     }
 }
 
@@ -246,11 +242,6 @@ pub(crate) enum VoiceEffect {
         conn: ConnId,
         rid: Option<Rid>,
         refusal: VoiceRefusal,
-    },
-    /// Ink goes to each connection's ink queue, which drops it before it kicks anyone.
-    Ink {
-        to: Vec<(UserId, ConnId)>,
-        relay: InkRelay,
     },
 }
 
@@ -517,11 +508,15 @@ impl VoiceMachine {
                 {
                     share.source = Some(size);
                     share.advance_epoch();
+                    let active = share.drawing_active();
                     if share.streaming() {
                         fx.push(VoiceEffect::MemberChanged(user.clone()));
                     }
                     let vsid = s.id;
                     sfu(fx, &user, vsid, SfuOp::ShareSource { size });
+                    if active.is_some() {
+                        sfu(fx, &user, vsid, SfuOp::SetDrawing { active });
+                    }
                 }
                 ack(fx, &user, conn, rid);
             }
@@ -550,65 +545,21 @@ impl VoiceMachine {
             }
             VoiceCommand::SetDrawing(enabled) => {
                 let s = self.active(&user, conn).ok_or(VoiceRefusal::NotInVoice)?;
+                let vsid = s.id;
                 let share = s.share.as_mut().ok_or(VoiceRefusal::ShareNotAvailable)?;
                 if share.drawing != enabled {
                     share.drawing = enabled;
                     share.advance_epoch();
                     if share.streaming() {
+                        let active = share.drawing_active();
                         fx.push(VoiceEffect::MemberChanged(user.clone()));
+                        sfu(fx, &user, vsid, SfuOp::SetDrawing { active });
                     }
                 }
                 ack(fx, &user, conn, rid);
             }
-            VoiceCommand::Ink(batch) => self.ink(&user, conn, batch, fx),
         }
         Ok(())
-    }
-
-    /// `INK`: relayed to the Sharer and the Watchers of the share, never back to the author.
-    /// Anything that does not fit the share's current state is dropped silently.
-    fn ink(&self, author: &UserId, conn: ConnId, batch: InkBatch, fx: &mut Vec<VoiceEffect>) {
-        let Some(me) = self
-            .sessions
-            .get(author)
-            .filter(|s| s.conn == conn && s.phase == Phase::Active)
-        else {
-            return;
-        };
-        // A Sharer may watch another share meanwhile: the batch's share id says which one.
-        let sharer = if me.share.is_some_and(|sh| sh.id == batch.share_id) {
-            author
-        } else if let Some(watched) = &me.watching {
-            watched
-        } else {
-            return;
-        };
-        let current = self
-            .sessions
-            .get(sharer)
-            .and_then(|s| s.share)
-            .is_some_and(|sh| sh.takes_ink(batch.share_id, batch.epoch));
-        if !current {
-            return;
-        }
-        let to: Vec<(UserId, ConnId)> = self
-            .sessions
-            .iter()
-            .filter(|(user, s)| {
-                *user != author
-                    && s.phase == Phase::Active
-                    && (*user == sharer || s.watching.as_ref() == Some(sharer))
-            })
-            .map(|(user, s)| (user.clone(), s.conn))
-            .collect();
-        if to.is_empty() {
-            return;
-        }
-        let relay = InkRelay {
-            author_id: author.clone(),
-            batch,
-        };
-        fx.push(VoiceEffect::Ink { to, relay });
     }
 
     /// `SCREEN_SHARE_START`: Pending until the SFU sees video; starting again only updates `audio`.
@@ -752,7 +703,11 @@ impl VoiceMachine {
                     && !share.streaming()
                 {
                     share.stage = ShareStage::Streaming;
-                    fx.push(VoiceEffect::MemberChanged(user));
+                    let active = share.drawing_active();
+                    fx.push(VoiceEffect::MemberChanged(user.clone()));
+                    if active.is_some() {
+                        sfu(fx, &user, vsid, SfuOp::SetDrawing { active });
+                    }
                 }
             }
         }

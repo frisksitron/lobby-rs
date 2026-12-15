@@ -30,11 +30,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lobby_protocol::{RtcTrack, Sdp, UserId, VoiceSessionId, encoder::bps_for};
+use lobby_protocol::{
+    INK_BUFFERED_AMOUNT_MAX, INK_CHANNEL_LABEL, INK_MAX_MESSAGE_BYTES, InkBatch, InkRelay,
+    RtcTrack, Sdp, UserId, VoiceSessionId, encoder::bps_for,
+};
 use str0m::{
     Event, IceConnectionState, Input, Output, Rtc,
     bwe::BweKind,
     change::SdpOffer,
+    channel::ChannelId,
     format::Codec,
     media::{Pt, Writer},
     net::{Protocol, Receive},
@@ -150,6 +154,8 @@ struct Counters {
 pub(crate) struct RtcTask {
     me: UserId,
     cmds: mpsc::Receiver<RtcCmd>,
+    ink_rx: mpsc::Receiver<InkBatch>,
+    ink_channel: Option<ChannelId>,
     events: VoiceEvents,
     cancel: CancellationToken,
     view: Arc<TransportView>,
@@ -198,6 +204,7 @@ impl RtcTask {
     pub fn new(
         me: UserId,
         cmds: mpsc::Receiver<RtcCmd>,
+        ink_rx: mpsc::Receiver<InkBatch>,
         frames: rtrb::Consumer<EncodedFrame>,
         frames_ready: Arc<Notify>,
         feed: PlayoutFeed,
@@ -212,6 +219,8 @@ impl RtcTask {
         Self {
             me,
             cmds,
+            ink_rx,
+            ink_channel: None,
             events,
             cancel,
             view,
@@ -287,6 +296,10 @@ impl RtcTask {
                 biased;
                 () = self.cancel.cancelled() => break None,
                 Some(cmd) = self.cmds.recv() => self.on_cmd(cmd).await,
+                Some(batch) = self.ink_rx.recv() => {
+                    self.on_ink_send(batch);
+                    Ok(())
+                }
                 () = self.voice.frames_ready.notified() => {
                     let rtc = connected_rtc(&mut self.transport, self.connected);
                     self.voice.send_frames(rtc);
@@ -414,7 +427,41 @@ impl RtcTask {
                 trace!(%estimate, "uplink estimate");
                 self.tally.uplink_estimate(estimate.as_u64());
             }
+            Event::ChannelOpen(cid, label) if label == INK_CHANNEL_LABEL => {
+                debug!("ink channel open");
+                self.ink_channel = Some(cid);
+            }
+            Event::ChannelClose(cid) if self.ink_channel == Some(cid) => {
+                self.ink_channel = None;
+            }
+            Event::ChannelData(cd) if self.ink_channel == Some(cd.id) => {
+                if cd.data.len() <= INK_MAX_MESSAGE_BYTES
+                    && let Ok(relay) = serde_json::from_slice::<InkRelay>(&cd.data)
+                {
+                    let _ = self.events.try_send(VoiceEvent::Ink(relay));
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn on_ink_send(&mut self, batch: InkBatch) {
+        if !self.connected {
+            return;
+        }
+        let (Some(cid), Some(t)) = (self.ink_channel, self.transport.as_mut()) else {
+            return;
+        };
+        let Ok(bytes) = serde_json::to_vec(&batch) else {
+            return;
+        };
+        if bytes.len() > INK_MAX_MESSAGE_BYTES {
+            return;
+        }
+        if let Some(mut ch) = t.rtc.channel(cid)
+            && ch.buffered_amount().saturating_add(bytes.len()) <= INK_BUFFERED_AMOUNT_MAX
+        {
+            let _ = ch.write(false, &bytes);
         }
     }
 

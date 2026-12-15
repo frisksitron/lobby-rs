@@ -30,15 +30,11 @@ use crate::{
     session::SessionEvent,
 };
 
-mod ink_lane;
 mod redial;
 mod transport;
 
 pub use self::redial::ReconnectPolicy;
-use self::{
-    ink_lane::InkLane,
-    redial::{AfterClose, Ended, Hold, Redial, Refresh, Step, Stop, Woken},
-};
+use self::redial::{AfterClose, Ended, Hold, Redial, Refresh, Step, Stop, Woken};
 
 const HANDSHAKE_BUDGET: Duration = Duration::from_secs(20);
 /// A token that takes longer than this (a refresh on a dead pooled connection) gets a fresh
@@ -147,8 +143,6 @@ pub(crate) struct Signals {
     /// The Session's current chat sync cursor, sent on every first IDENTIFY so READY carries only
     /// what follows.
     pub(crate) sync: std::sync::Mutex<Option<SyncCursor>>,
-    /// Ink waits here, not among the commands.
-    pub(crate) ink: InkLane,
 }
 
 /// The presence reported on the active socket's IDENTIFY (`None` while disconnected).
@@ -300,20 +294,6 @@ impl Connection {
             mpsc::error::TrySendError::Full(_) => ConnError::QueueFull,
             mpsc::error::TrySendError::Closed(_) => ConnError::NotConnected,
         })
-    }
-
-    /// Ink is lossy: it waits apart from the commands, only the newest two frames are kept, and
-    /// a frame still waiting when the socket is replaced is dropped.
-    pub fn send_ink(&self, frame: &ClientFrame) -> Result<(), ConnError> {
-        let socket = self.socket.load(Ordering::SeqCst);
-        if socket == NO_SOCKET {
-            return Err(ConnError::NotConnected);
-        }
-        self.signals.ink.push(Command {
-            socket,
-            text: frame.encode(),
-        });
-        Ok(())
     }
 
     pub fn retry_now(&self) {
@@ -753,13 +733,6 @@ impl Actor {
                     }
                     if !self.write(ws, Message::text(cmd.text)).await? {
                         return Ok(SessionEnd::Closed(None));
-                    }
-                }
-                () = self.signals.ink.ready() => {
-                    while let Some(text) = self.signals.ink.pop(socket) {
-                        if !self.write(ws, Message::text(text)).await? {
-                            return Ok(SessionEnd::Closed(None));
-                        }
                     }
                 }
                 frame = ws.next() => {
