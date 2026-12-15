@@ -59,6 +59,10 @@ pub struct LobbyConfig {
 pub struct HttpConfig {
     pub bind: SocketAddr,
     pub trusted_proxy_cidrs: Vec<IpNet>,
+    /// Allowed browser `Origin` headers (exact `scheme://host[:port]`). Empty rejects all browser
+    /// origins while still allowing native clients (which send no `Origin` header).
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
     /// The per-IP REST limits and the per-Member send throttle. Off only for tests and closed
     /// networks.
     pub rate_limits: bool,
@@ -211,6 +215,7 @@ impl Default for Config {
             http: HttpConfig {
                 bind: SocketAddr::from(([0, 0, 0, 0], 8080)),
                 trusted_proxy_cidrs: Vec::new(),
+                allowed_origins: Vec::new(),
                 rate_limits: true,
             },
             ws: WsConfig {
@@ -448,6 +453,15 @@ impl Config {
             self.ws.outbound_queue > 0,
             "ws.outbound_queue must be greater than 0",
         );
+        for origin in &self.http.allowed_origins {
+            check(
+                is_valid_allowed_origin(origin),
+                &format!(
+                    "http.allowed_origins entry {origin:?} must be an exact scheme://host[:port] \
+                     (http or https, no path, trailing slash, wildcard, or null)"
+                ),
+            );
+        }
         check(
             self.ws.max_frame_bytes > 0,
             "ws.max_frame_bytes must be greater than 0",
@@ -528,6 +542,22 @@ impl From<OptionalPath> for String {
     fn from(p: OptionalPath) -> String {
         p.0.map(|p| p.display().to_string()).unwrap_or_default()
     }
+}
+
+fn is_valid_allowed_origin(raw: &str) -> bool {
+    if raw.is_empty() || raw == "*" || raw == "null" || raw.ends_with('/') {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && parsed.has_host()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && parsed.origin().ascii_serialization() == raw
 }
 
 #[cfg(test)]
@@ -746,5 +776,29 @@ mod tests {
                 .extract()
                 .unwrap();
         assert_eq!(from_file, Config::default());
+    }
+
+    #[test]
+    fn allowed_origins_accepts_only_canonical_http_or_https_origins() {
+        for ok in [
+            "https://lobby.example.com",
+            "http://localhost:5173",
+            "http://127.0.0.1:8080",
+        ] {
+            assert!(is_valid_allowed_origin(ok), "expected valid: {ok}");
+        }
+        for bad in [
+            "",
+            "*",
+            "null",
+            "https://lobby.example.com/",
+            "https://lobby.example.com/chat",
+            "https://lobby.example.com?a=1",
+            "https://user:pass@lobby.example.com",
+            "ftp://lobby.example.com",
+            "https://lobby.example.com:443",
+        ] {
+            assert!(!is_valid_allowed_origin(bad), "expected invalid: {bad}");
+        }
     }
 }

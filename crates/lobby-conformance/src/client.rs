@@ -7,11 +7,11 @@ use futures_util::{Stream, StreamExt as _};
 use http::{HeaderMap, StatusCode, header};
 use lobby_protocol::{
     AccessToken, ConnId, Email, JoinTicket, MagicChallenge, MagicCode, MessageId, Nonce, Presence,
-    RefreshToken, Username,
+    RefreshToken, UserId, Username,
     generated::{
         ErrorEnvelope, JoinOutcome, JoinRequest, LobbyInfo, MagicCodeRequest, MagicCodeRequested,
-        MagicCodeVerify, Message, MessagePage, MessageSend, Operation, RefreshRequest,
-        SessionTokens, SseEvent, VerifyOutcome, paths,
+        MagicCodeVerify, Message, MessageEdit, MessagePage, MessageSend, Operation, PresenceSet,
+        ReactionEmoji, ReactionSet, RefreshRequest, SessionTokens, SseEvent, VerifyOutcome, paths,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -83,6 +83,10 @@ impl ConformanceClient {
 
     pub fn validator(&self) -> &Validator {
         &self.validator
+    }
+
+    pub fn raw_http(&self) -> &reqwest::Client {
+        &self.http
     }
 
     fn url(&self, path: &str) -> Result<Url> {
@@ -243,6 +247,50 @@ impl ConformanceClient {
         Ok((status, Some(err)))
     }
 
+    pub async fn set_presence(
+        &self,
+        token: &AccessToken,
+        conn_id: &ConnId,
+        presence: Presence,
+    ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
+        let path = paths::set_presence(conn_id);
+        let resp = self
+            .http
+            .put(self.url(&path)?)
+            .bearer_auth(token.expose())
+            .json(&PresenceSet { presence })
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status == StatusCode::NO_CONTENT {
+            return Ok((status, None));
+        }
+        let err: ErrorEnvelope = self.validate_and_decode("setPresence", "ErrorEnvelope", &text)?;
+        Ok((status, Some(err)))
+    }
+
+    pub async fn send_typing(
+        &self,
+        token: &AccessToken,
+        conn_id: &ConnId,
+    ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
+        let path = paths::send_typing(conn_id);
+        let resp = self
+            .http
+            .post(self.url(&path)?)
+            .bearer_auth(token.expose())
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status == StatusCode::NO_CONTENT {
+            return Ok((status, None));
+        }
+        let err: ErrorEnvelope = self.validate_and_decode("sendTyping", "ErrorEnvelope", &text)?;
+        Ok((status, Some(err)))
+    }
+
     pub async fn send_message(
         &self,
         token: &AccessToken,
@@ -319,6 +367,111 @@ impl ConformanceClient {
             });
         }
         self.validate_and_decode("getMessage", "Message", &text)
+    }
+
+    pub async fn edit_message(
+        &self,
+        token: &AccessToken,
+        id: MessageId,
+        content: String,
+    ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
+        let path = paths::edit_message(&id);
+        let resp = self
+            .http
+            .patch(self.url(&path)?)
+            .bearer_auth(token.expose())
+            .json(&MessageEdit { content })
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status == StatusCode::NO_CONTENT {
+            return Ok((status, None));
+        }
+        let err: ErrorEnvelope = self.validate_and_decode("editMessage", "ErrorEnvelope", &text)?;
+        Ok((status, Some(err)))
+    }
+
+    pub async fn delete_message(
+        &self,
+        token: &AccessToken,
+        id: MessageId,
+    ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
+        let path = paths::delete_message(&id);
+        let resp = self
+            .http
+            .delete(self.url(&path)?)
+            .bearer_auth(token.expose())
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status == StatusCode::NO_CONTENT {
+            return Ok((status, None));
+        }
+        let err: ErrorEnvelope =
+            self.validate_and_decode("deleteMessage", "ErrorEnvelope", &text)?;
+        Ok((status, Some(err)))
+    }
+
+    pub async fn set_reaction(
+        &self,
+        token: &AccessToken,
+        id: MessageId,
+        emoji: &str,
+        active: bool,
+    ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
+        let path = paths::set_reaction(&id);
+        let resp = self
+            .http
+            .put(self.url(&path)?)
+            .bearer_auth(token.expose())
+            .json(&ReactionSet {
+                active,
+                emoji: ReactionEmoji::new(emoji),
+            })
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status == StatusCode::NO_CONTENT {
+            return Ok((status, None));
+        }
+        let err: ErrorEnvelope = self.validate_and_decode("setReaction", "ErrorEnvelope", &text)?;
+        Ok((status, Some(err)))
+    }
+
+    pub async fn search_messages(
+        &self,
+        token: &AccessToken,
+        q: &str,
+        author: Option<&UserId>,
+    ) -> Result<MessagePage> {
+        let mut url = self.url(Operation::SearchMessages.path())?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("q", q);
+            if let Some(a) = author {
+                pairs.append_pair("author", a.as_str());
+            }
+        }
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(token.expose())
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status != StatusCode::OK {
+            return Err(ConformanceError::Status {
+                op: "searchMessages",
+                expected: "200".into(),
+                actual: status,
+                body: text,
+            });
+        }
+        self.validate_and_decode("searchMessages", "MessagePage", &text)
     }
 
     pub async fn open_events(

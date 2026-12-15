@@ -164,6 +164,7 @@ pub fn media_headers(
         header::CACHE_CONTROL,
         HeaderValue::from_static(MEDIA_CACHE_CONTROL),
     );
+    h.insert(header::VARY, HeaderValue::from_static("Origin"));
     h.insert(header::ETAG, etag(id, variant));
     h.remove(header::LAST_MODIFIED);
     h.insert(

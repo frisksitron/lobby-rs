@@ -25,6 +25,21 @@ pub enum AccessRequestOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AccessRequestRemoved {
+    pub handled_at: crate::UnixMs,
+    pub handled_by: crate::UserId,
+    pub id: crate::AccessRequestId,
+    pub outcome: AccessRequestOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessRequestUpsert {
+    pub request: AccessRequest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Attachment {
     pub id: crate::BlobId,
     pub mime_type: MimeType,
@@ -197,6 +212,29 @@ pub struct Emote {
     pub name: crate::EmoteName,
     pub seven_tv_id: crate::SevenTvId,
     pub width: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmoteAdd {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub animated: bool,
+    pub height: u16,
+    pub name: crate::EmoteName,
+    pub seven_tv_id: crate::SevenTvId,
+    pub width: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmoteRemoved {
+    pub name: crate::EmoteName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmoteUpsert {
+    pub emote: Emote,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +433,12 @@ impl fmt::Display for LobbyName {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LobbyUpdate {
+    pub lobby: LobbyInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MagicCodeRequest {
     pub email: crate::Email,
 }
@@ -429,6 +473,12 @@ pub struct Member {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MemberRemoved {
+    pub user_id: crate::UserId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MemberUpsert {
     pub member: Member,
 }
@@ -450,6 +500,13 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<Box<ReplyRef>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageEdit {
+    /// Replacement Markdown content; length and nesting enforced by the domain layer.
+    pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -503,8 +560,21 @@ pub enum NotificationLevel {
     Muted,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerTransfer {
+    pub user_id: crate::UserId,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pong {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceSet {
+    /// Requested presence: `online`, `idle`, or `dnd`; `offline` is rejected with `400`.
+    pub presence: crate::Presence,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -534,6 +604,15 @@ impl fmt::Display for PushEndpoint {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSubscriptionRequest {
+    pub device_id: DeviceId,
+    pub endpoint: PushEndpoint,
+    pub level: NotificationLevel,
+    pub token: PushToken,
+}
+
 /// Push subscription authentication token (generated secret newtype).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -559,6 +638,17 @@ impl fmt::Debug for PushToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PushToken(***)")
     }
+}
+
+/// Opaque wake-up payload POSTed by the server to a device's registered push endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushWakeup {
+    pub kind: PushWakeupKind,
+    pub lobby_instance_id: crate::LobbyInstanceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<crate::MessageId>,
+    pub token: PushToken,
 }
 
 /// Why a Lobby woke a device via push.
@@ -602,6 +692,13 @@ impl fmt::Display for ReactionEmoji {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionSet {
+    pub active: bool,
+    pub emoji: ReactionEmoji,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,11 +879,23 @@ pub enum TrackPurpose {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TypingStart {
+    pub user_id: crate::UserId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct User {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<crate::BlobId>,
     pub created_at: crate::UnixMs,
     pub id: crate::UserId,
+    pub username: crate::Username,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsernameChange {
     pub username: crate::Username,
 }
 
@@ -845,37 +954,74 @@ pub enum SseDecodeError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseEvent {
+    AccessRequestRemoved(AccessRequestRemoved),
+    AccessRequestUpsert(AccessRequestUpsert),
     Chat(SequencedEvent),
     Closed(Closed),
+    EmoteRemoved(EmoteRemoved),
+    EmoteUpsert(EmoteUpsert),
+    LobbyUpdate(LobbyUpdate),
+    MemberRemoved(MemberRemoved),
     MemberUpsert(MemberUpsert),
     Pong(Pong),
     Ready(Box<Ready>),
+    TypingStart(TypingStart),
 }
 
 impl SseEvent {
     pub fn event_name(&self) -> &'static str {
         match self {
+            Self::AccessRequestRemoved(_) => "access_request_removed",
+            Self::AccessRequestUpsert(_) => "access_request_upsert",
             Self::Chat(_) => "chat",
             Self::Closed(_) => "closed",
+            Self::EmoteRemoved(_) => "emote_removed",
+            Self::EmoteUpsert(_) => "emote_upsert",
+            Self::LobbyUpdate(_) => "lobby_update",
+            Self::MemberRemoved(_) => "member_removed",
             Self::MemberUpsert(_) => "member_upsert",
             Self::Pong(_) => "pong",
             Self::Ready(_) => "ready",
+            Self::TypingStart(_) => "typing_start",
         }
     }
 
     pub fn encode(&self) -> (&'static str, String) {
         let data = match self {
+            Self::AccessRequestRemoved(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::AccessRequestUpsert(v) => serde_json::to_string(v).expect("SseEvent serializes"),
             Self::Chat(v) => serde_json::to_string(v).expect("SseEvent serializes"),
             Self::Closed(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::EmoteRemoved(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::EmoteUpsert(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::LobbyUpdate(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::MemberRemoved(v) => serde_json::to_string(v).expect("SseEvent serializes"),
             Self::MemberUpsert(v) => serde_json::to_string(v).expect("SseEvent serializes"),
             Self::Pong(v) => serde_json::to_string(v).expect("SseEvent serializes"),
             Self::Ready(v) => serde_json::to_string(v).expect("SseEvent serializes"),
+            Self::TypingStart(v) => serde_json::to_string(v).expect("SseEvent serializes"),
         };
         (self.event_name(), data)
     }
 
     pub fn decode(event_name: &str, data: &str) -> Result<Option<Self>, SseDecodeError> {
         let parsed = match event_name {
+            "access_request_removed" => Self::AccessRequestRemoved(
+                serde_json::from_str::<AccessRequestRemoved>(data).map_err(|source| {
+                    SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    }
+                })?,
+            ),
+            "access_request_upsert" => Self::AccessRequestUpsert(
+                serde_json::from_str::<AccessRequestUpsert>(data).map_err(|source| {
+                    SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    }
+                })?,
+            ),
             "chat" => Self::Chat(serde_json::from_str::<SequencedEvent>(data).map_err(
                 |source| SseDecodeError::BadPayload {
                     event: event_name.to_owned(),
@@ -888,6 +1034,38 @@ impl SseEvent {
                     source,
                 }
             })?),
+            "emote_removed" => {
+                Self::EmoteRemoved(serde_json::from_str::<EmoteRemoved>(data).map_err(
+                    |source| SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    },
+                )?)
+            }
+            "emote_upsert" => {
+                Self::EmoteUpsert(serde_json::from_str::<EmoteUpsert>(data).map_err(|source| {
+                    SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    }
+                })?)
+            }
+            "lobby_update" => {
+                Self::LobbyUpdate(serde_json::from_str::<LobbyUpdate>(data).map_err(|source| {
+                    SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    }
+                })?)
+            }
+            "member_removed" => {
+                Self::MemberRemoved(serde_json::from_str::<MemberRemoved>(data).map_err(
+                    |source| SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    },
+                )?)
+            }
             "member_upsert" => {
                 Self::MemberUpsert(serde_json::from_str::<MemberUpsert>(data).map_err(
                     |source| SseDecodeError::BadPayload {
@@ -908,6 +1086,14 @@ impl SseEvent {
                     source,
                 },
             )?)),
+            "typing_start" => {
+                Self::TypingStart(serde_json::from_str::<TypingStart>(data).map_err(|source| {
+                    SseDecodeError::BadPayload {
+                        event: event_name.to_owned(),
+                        source,
+                    }
+                })?)
+            }
             _ => return Ok(None),
         };
         Ok(Some(parsed))
@@ -916,84 +1102,199 @@ impl SseEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operation {
+    AddEmote,
     CheckJoinStatus,
     ConnectionHeartbeat,
+    DeclineAccessRequest,
+    DeleteMessage,
+    DeletePushSubscription,
+    EditMessage,
     GetLobby,
+    GetMedia,
+    GetMediaPreview,
     GetMessage,
     JoinLobby,
+    LeaveLobby,
     ListMessages,
     RefreshSession,
+    RemoveAvatar,
+    RemoveEmote,
+    RemoveLobbyIcon,
+    RemoveMember,
+    RenameMe,
     RequestMagicCode,
+    SearchMessages,
     SendMessage,
+    SendTyping,
+    SetAvatar,
+    SetLobbyIcon,
+    SetPresence,
+    SetReaction,
     SignOut,
     StreamEvents,
+    TransferOwnership,
+    UploadAttachment,
+    UpsertPushSubscription,
     VerifyMagicCode,
+    VouchAccessRequest,
 }
 
 impl Operation {
     pub const ALL: &'static [Operation] = &[
+        Operation::AddEmote,
         Operation::CheckJoinStatus,
         Operation::ConnectionHeartbeat,
+        Operation::DeclineAccessRequest,
+        Operation::DeleteMessage,
+        Operation::DeletePushSubscription,
+        Operation::EditMessage,
         Operation::GetLobby,
+        Operation::GetMedia,
+        Operation::GetMediaPreview,
         Operation::GetMessage,
         Operation::JoinLobby,
+        Operation::LeaveLobby,
         Operation::ListMessages,
         Operation::RefreshSession,
+        Operation::RemoveAvatar,
+        Operation::RemoveEmote,
+        Operation::RemoveLobbyIcon,
+        Operation::RemoveMember,
+        Operation::RenameMe,
         Operation::RequestMagicCode,
+        Operation::SearchMessages,
         Operation::SendMessage,
+        Operation::SendTyping,
+        Operation::SetAvatar,
+        Operation::SetLobbyIcon,
+        Operation::SetPresence,
+        Operation::SetReaction,
         Operation::SignOut,
         Operation::StreamEvents,
+        Operation::TransferOwnership,
+        Operation::UploadAttachment,
+        Operation::UpsertPushSubscription,
         Operation::VerifyMagicCode,
+        Operation::VouchAccessRequest,
     ];
 
     pub const fn method(self) -> &'static str {
         match self {
+            Operation::AddEmote => "POST",
             Operation::CheckJoinStatus => "POST",
             Operation::ConnectionHeartbeat => "POST",
+            Operation::DeclineAccessRequest => "POST",
+            Operation::DeleteMessage => "DELETE",
+            Operation::DeletePushSubscription => "DELETE",
+            Operation::EditMessage => "PATCH",
             Operation::GetLobby => "GET",
+            Operation::GetMedia => "GET",
+            Operation::GetMediaPreview => "GET",
             Operation::GetMessage => "GET",
             Operation::JoinLobby => "POST",
+            Operation::LeaveLobby => "DELETE",
             Operation::ListMessages => "GET",
             Operation::RefreshSession => "POST",
+            Operation::RemoveAvatar => "DELETE",
+            Operation::RemoveEmote => "DELETE",
+            Operation::RemoveLobbyIcon => "DELETE",
+            Operation::RemoveMember => "POST",
+            Operation::RenameMe => "PATCH",
             Operation::RequestMagicCode => "POST",
+            Operation::SearchMessages => "GET",
             Operation::SendMessage => "POST",
+            Operation::SendTyping => "POST",
+            Operation::SetAvatar => "PUT",
+            Operation::SetLobbyIcon => "PUT",
+            Operation::SetPresence => "PUT",
+            Operation::SetReaction => "PUT",
             Operation::SignOut => "POST",
             Operation::StreamEvents => "GET",
+            Operation::TransferOwnership => "POST",
+            Operation::UploadAttachment => "POST",
+            Operation::UpsertPushSubscription => "PUT",
             Operation::VerifyMagicCode => "POST",
+            Operation::VouchAccessRequest => "POST",
         }
     }
 
     pub const fn path(self) -> &'static str {
         match self {
+            Operation::AddEmote => "/api/v1/emotes",
             Operation::CheckJoinStatus => "/api/v1/auth/join/status",
             Operation::ConnectionHeartbeat => "/api/v1/connections/{connId}/heartbeat",
+            Operation::DeclineAccessRequest => "/api/v1/access-requests/{id}/decline",
+            Operation::DeleteMessage => "/api/v1/messages/{id}",
+            Operation::DeletePushSubscription => "/api/v1/push/subscription/{deviceId}",
+            Operation::EditMessage => "/api/v1/messages/{id}",
             Operation::GetLobby => "/api/v1/lobby",
+            Operation::GetMedia => "/media/{id}",
+            Operation::GetMediaPreview => "/media/{id}/preview",
             Operation::GetMessage => "/api/v1/messages/{id}",
             Operation::JoinLobby => "/api/v1/auth/join",
+            Operation::LeaveLobby => "/api/v1/users/me",
             Operation::ListMessages => "/api/v1/messages",
             Operation::RefreshSession => "/api/v1/auth/refresh",
+            Operation::RemoveAvatar => "/api/v1/users/me/avatar",
+            Operation::RemoveEmote => "/api/v1/emotes/{name}",
+            Operation::RemoveLobbyIcon => "/api/v1/lobby/icon",
+            Operation::RemoveMember => "/api/v1/members/{id}/remove",
+            Operation::RenameMe => "/api/v1/users/me",
             Operation::RequestMagicCode => "/api/v1/auth/magic-code",
+            Operation::SearchMessages => "/api/v1/messages/search",
             Operation::SendMessage => "/api/v1/messages",
+            Operation::SendTyping => "/api/v1/connections/{connId}/typing",
+            Operation::SetAvatar => "/api/v1/users/me/avatar",
+            Operation::SetLobbyIcon => "/api/v1/lobby/icon",
+            Operation::SetPresence => "/api/v1/connections/{connId}/presence",
+            Operation::SetReaction => "/api/v1/messages/{id}/reactions",
             Operation::SignOut => "/api/v1/auth/sign-out",
             Operation::StreamEvents => "/api/v1/events",
+            Operation::TransferOwnership => "/api/v1/lobby/owner",
+            Operation::UploadAttachment => "/api/v1/uploads",
+            Operation::UpsertPushSubscription => "/api/v1/push/subscription",
             Operation::VerifyMagicCode => "/api/v1/auth/magic-code/verify",
+            Operation::VouchAccessRequest => "/api/v1/access-requests/{id}/vouch",
         }
     }
 
     pub const fn capability(self) -> Option<&'static str> {
         match self {
+            Operation::AddEmote => Some("emotes_7tv"),
             Operation::CheckJoinStatus => None,
             Operation::ConnectionHeartbeat => None,
+            Operation::DeclineAccessRequest => None,
+            Operation::DeleteMessage => None,
+            Operation::DeletePushSubscription => Some("push"),
+            Operation::EditMessage => None,
             Operation::GetLobby => None,
+            Operation::GetMedia => None,
+            Operation::GetMediaPreview => None,
             Operation::GetMessage => None,
             Operation::JoinLobby => None,
+            Operation::LeaveLobby => None,
             Operation::ListMessages => None,
             Operation::RefreshSession => None,
+            Operation::RemoveAvatar => None,
+            Operation::RemoveEmote => Some("emotes_7tv"),
+            Operation::RemoveLobbyIcon => None,
+            Operation::RemoveMember => None,
+            Operation::RenameMe => None,
             Operation::RequestMagicCode => None,
+            Operation::SearchMessages => None,
             Operation::SendMessage => None,
+            Operation::SendTyping => None,
+            Operation::SetAvatar => None,
+            Operation::SetLobbyIcon => None,
+            Operation::SetPresence => None,
+            Operation::SetReaction => None,
             Operation::SignOut => None,
             Operation::StreamEvents => None,
+            Operation::TransferOwnership => None,
+            Operation::UploadAttachment => None,
+            Operation::UpsertPushSubscription => Some("push"),
             Operation::VerifyMagicCode => None,
+            Operation::VouchAccessRequest => None,
         }
     }
 }
@@ -1017,8 +1318,71 @@ pub mod paths {
         path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
         path
     }
+    pub fn decline_access_request(id: &crate::AccessRequestId) -> String {
+        let mut path = "/api/v1/access-requests/{id}/decline".to_owned();
+        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
+    pub fn delete_message(id: &crate::MessageId) -> String {
+        let mut path = "/api/v1/messages/{id}".to_owned();
+        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
+    pub fn delete_push_subscription(device_id: &super::DeviceId) -> String {
+        let mut path = "/api/v1/push/subscription/{deviceId}".to_owned();
+        path = path.replace(
+            "{deviceId}",
+            &percent_encode_segment(&device_id.to_string()),
+        );
+        path
+    }
+    pub fn edit_message(id: &crate::MessageId) -> String {
+        let mut path = "/api/v1/messages/{id}".to_owned();
+        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
+    pub fn get_media(id: &crate::BlobId) -> String {
+        let mut path = "/media/{id}".to_owned();
+        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
+    pub fn get_media_preview(id: &crate::BlobId) -> String {
+        let mut path = "/media/{id}/preview".to_owned();
+        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
     pub fn get_message(id: &crate::MessageId) -> String {
         let mut path = "/api/v1/messages/{id}".to_owned();
+        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
+    pub fn remove_emote(name: &crate::EmoteName) -> String {
+        let mut path = "/api/v1/emotes/{name}".to_owned();
+        path = path.replace("{name}", &percent_encode_segment(&name.to_string()));
+        path
+    }
+    pub fn remove_member(id: &crate::UserId) -> String {
+        let mut path = "/api/v1/members/{id}/remove".to_owned();
+        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
+    pub fn send_typing(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/typing".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
+    pub fn set_presence(conn_id: &crate::ConnId) -> String {
+        let mut path = "/api/v1/connections/{connId}/presence".to_owned();
+        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
+        path
+    }
+    pub fn set_reaction(id: &crate::MessageId) -> String {
+        let mut path = "/api/v1/messages/{id}/reactions".to_owned();
+        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
+        path
+    }
+    pub fn vouch_access_request(id: &crate::AccessRequestId) -> String {
+        let mut path = "/api/v1/access-requests/{id}/vouch".to_owned();
         path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
         path
     }

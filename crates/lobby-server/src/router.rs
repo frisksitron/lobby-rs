@@ -8,8 +8,8 @@ use std::{any::Any, sync::Arc, time::Duration};
 use axum::{
     Extension, Json, Router,
     extract::{MatchedPath, Request, State},
-    http::{StatusCode, header},
-    middleware::{Next, from_fn, from_fn_with_state, map_response},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{Next, from_fn_with_state, map_response},
     response::{IntoResponse, Response},
     routing::{MethodRouter, delete, get, patch, post, put},
 };
@@ -115,7 +115,20 @@ fn table() -> Vec<Route> {
             PerWindow(300),
             get(chat::history).post(chat::send_rest),
         ),
-        route(Json, routes::MESSAGE, PerWindow(300), get(chat::get_one)),
+        route(
+            Json,
+            routes::MESSAGE,
+            PerWindow(300),
+            get(chat::get_one)
+                .patch(chat::edit_rest)
+                .delete(chat::delete_rest),
+        ),
+        route(
+            Json,
+            Operation::SetReaction.path(),
+            PerWindow(300),
+            put(chat::react_rest),
+        ),
         route(
             Json,
             routes::MESSAGE_SEARCH,
@@ -164,6 +177,18 @@ fn table() -> Vec<Route> {
             Operation::ConnectionHeartbeat.path(),
             PerWindow(600),
             post(events::heartbeat),
+        ),
+        route(
+            Json,
+            Operation::SetPresence.path(),
+            PerWindow(300),
+            put(events::set_presence),
+        ),
+        route(
+            Json,
+            Operation::SendTyping.path(),
+            PerWindow(600),
+            post(events::typing),
         ),
         route(
             Uploads,
@@ -285,8 +310,8 @@ pub(crate) fn router(app: App) -> Router {
         .layer(CatchPanicLayer::custom(handler_panicked))
         .layer(map_response(json_error_body))
         .layer(from_fn_with_state(app.clone(), refuse_while_draining))
+        .layer(from_fn_with_state(app.clone(), cors_origin))
         .layer(from_fn_with_state(app.clone(), client_ip::resolve))
-        .layer(from_fn(reject_origin))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(move |req: &Request| http_span(req, &proxies))
@@ -335,12 +360,77 @@ pub(crate) fn handler_panicked(panic: Box<dyn Any + Send + 'static>) -> Response
     ApiError::internal().into_response()
 }
 
-/// The only client is native and native HTTP never sends `Origin`; a browser always does.
-async fn reject_origin(req: Request, next: Next) -> Response {
-    if req.headers().contains_key(header::ORIGIN) {
+const CORS_METHODS: &str = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+const CORS_HEADERS: &str = "Authorization, Content-Type, Last-Event-ID";
+const CORS_MAX_AGE: &str = "600";
+const MEDIA_EXPOSE_HEADERS: &str = "Content-Range, Accept-Ranges, ETag";
+
+fn attach_cors_headers(headers: &mut HeaderMap, origin: &HeaderValue, is_media: bool) {
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static(CORS_METHODS),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(CORS_HEADERS),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static(CORS_MAX_AGE),
+    );
+    if is_media {
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(MEDIA_EXPOSE_HEADERS),
+        );
+    }
+}
+
+/// Native clients send no `Origin` header and pass through. Browsers send `Origin`: exact match
+/// against `http.allowed_origins` adds CORS headers (including on errors and `OPTIONS` preflight
+/// behind the baseline per-IP rate limit); anything else (including `Origin: null`) gets `403`.
+async fn cors_origin(
+    State(app): State<App>,
+    Extension(client): Extension<ClientIp>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(origin_hdr) = req.headers().get(header::ORIGIN).cloned() else {
+        return next.run(req).await;
+    };
+    let allowed = origin_hdr.to_str().is_ok_and(|origin| {
+        origin != "null"
+            && app
+                .cfg
+                .http
+                .allowed_origins
+                .iter()
+                .any(|entry| entry == origin)
+    });
+    if !allowed {
         return ApiError::forbidden("Browser origins are not allowed").into_response();
     }
-    next.run(req).await
+    let is_media = req.uri().path().starts_with("/media/");
+    if req.method() == Method::OPTIONS {
+        let now = tokio::time::Instant::now();
+        let Limit::PerWindow(baseline) = BASELINE else {
+            unreachable!()
+        };
+        let mut resp = match app.limits.try_acquire("OPTIONS", baseline, client, now) {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(retry_at) => {
+                ApiError::rate_limited("Too many requests", retry_at.saturating_duration_since(now))
+                    .into_response()
+            }
+        };
+        attach_cors_headers(resp.headers_mut(), &origin_hdr, is_media);
+        return resp;
+    }
+    let mut resp = next.run(req).await;
+    attach_cors_headers(resp.headers_mut(), &origin_hdr, is_media);
+    resp
 }
 
 async fn refuse_while_draining(State(app): State<App>, req: Request, next: Next) -> Response {

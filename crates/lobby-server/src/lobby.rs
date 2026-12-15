@@ -37,7 +37,7 @@ pub use crate::db::messages::SyncRead;
 use crate::{
     config::VoiceConfig,
     db::{sessions::SessionId, users::Profile},
-    limits::TokenBucket,
+    limits::{SlidingWindow, TokenBucket},
     refusal,
     sfu::{SfuCmd, SfuEvent, SfuHandle, SfuOp},
     tiers::ConnId,
@@ -93,10 +93,15 @@ impl Revoked {
     }
 }
 
+/// Typing indicator budget per Member: at most one broadcast every 2 s, reset when the Member
+/// sends a Message.
+const TYPING_BUDGET_WINDOW: Duration = Duration::from_secs(2);
+
 struct MemberRow {
     profile: Profile,
     presence: Presence,
     send_throttle: TokenBucket,
+    typing_budget: SlidingWindow,
 }
 
 impl MemberRow {
@@ -105,6 +110,7 @@ impl MemberRow {
             profile,
             presence: Presence::Offline,
             send_throttle: TokenBucket::new(send_every, SEND_BURST),
+            typing_budget: SlidingWindow::new(1, TYPING_BUDGET_WINDOW),
         }
     }
 }
@@ -179,6 +185,67 @@ fn sse_for_server_msg(instance_id: &LobbyInstanceId, msg: &ServerMsg) -> Option<
                 event: "member_upsert",
                 id: None,
                 data: serde_json::to_string(&Payload { member }).expect("MemberUpsert serializes"),
+                chat_cursor: None,
+            })
+        }
+        ServerMsg::MemberRemoved(removed) => Some(SseFrame {
+            event: "member_removed",
+            id: None,
+            data: serde_json::to_string(removed).expect("MemberRemoved serializes"),
+            chat_cursor: None,
+        }),
+        ServerMsg::AccessRequestUpsert { request } => {
+            #[derive(serde::Serialize)]
+            struct Payload<'a> {
+                request: &'a AccessRequest,
+            }
+            Some(SseFrame {
+                event: "access_request_upsert",
+                id: None,
+                data: serde_json::to_string(&Payload { request })
+                    .expect("AccessRequestUpsert serializes"),
+                chat_cursor: None,
+            })
+        }
+        ServerMsg::AccessRequestRemoved(removed) => Some(SseFrame {
+            event: "access_request_removed",
+            id: None,
+            data: serde_json::to_string(removed).expect("AccessRequestRemoved serializes"),
+            chat_cursor: None,
+        }),
+        ServerMsg::LobbyUpdate { lobby } => {
+            #[derive(serde::Serialize)]
+            struct Payload<'a> {
+                lobby: &'a LobbyInfo,
+            }
+            Some(SseFrame {
+                event: "lobby_update",
+                id: None,
+                data: serde_json::to_string(&Payload { lobby }).expect("LobbyUpdate serializes"),
+                chat_cursor: None,
+            })
+        }
+        ServerMsg::EmoteUpsert { emote } => {
+            #[derive(serde::Serialize)]
+            struct Payload<'a> {
+                emote: &'a Emote,
+            }
+            Some(SseFrame {
+                event: "emote_upsert",
+                id: None,
+                data: serde_json::to_string(&Payload { emote }).expect("EmoteUpsert serializes"),
+                chat_cursor: None,
+            })
+        }
+        ServerMsg::EmoteRemoved { name } => {
+            #[derive(serde::Serialize)]
+            struct Payload<'a> {
+                name: &'a EmoteName,
+            }
+            Some(SseFrame {
+                event: "emote_removed",
+                id: None,
+                data: serde_json::to_string(&Payload { name }).expect("EmoteRemoved serializes"),
                 chat_cursor: None,
             })
         }
@@ -522,6 +589,77 @@ impl Lobby {
         };
         live.presence = presence;
         state.recompute_presence(user)
+    }
+
+    /// REST presence update bound to `(user, session, conn)`.
+    pub fn set_presence_for_session(
+        &self,
+        user: &UserId,
+        session: SessionId,
+        conn: ConnId,
+        presence: Presence,
+    ) -> Result<bool, HeartbeatError> {
+        let mut state = self.lock();
+        let Some(live) = state.conns.get_mut(user, conn) else {
+            return Err(HeartbeatError::ConnectionClosed);
+        };
+        if live.session != session {
+            return Err(HeartbeatError::ConnectionClosed);
+        }
+        if !presence.is_settable() {
+            return Ok(false);
+        }
+        live.presence = presence;
+        Ok(state.recompute_presence(user))
+    }
+
+    /// Resets `user`'s typing throttle after they send a Message, so typing immediately after
+    /// sending is not suppressed by the prior typing window.
+    pub fn reset_typing(&self, user: &UserId) {
+        if let Some(row) = self.lock().members.get_mut(user) {
+            row.typing_budget = SlidingWindow::new(1, TYPING_BUDGET_WINDOW);
+        }
+    }
+
+    /// REST typing indicator bound to `(user, session, conn)` with per-Member rate limiting.
+    pub fn typing_for_session(
+        &self,
+        user: &UserId,
+        session: SessionId,
+        conn: ConnId,
+        now: Instant,
+        limits_enabled: bool,
+    ) -> Result<(), HeartbeatError> {
+        let payload = TypingStart {
+            user_id: user.clone(),
+        };
+        let ws_frame = Utf8Bytes::from(ServerMsg::TypingStart(payload.clone()).encode());
+        let sse_frame = SseFrame {
+            event: "typing_start",
+            id: None,
+            data: serde_json::to_string(&payload).expect("TypingStart serializes"),
+            chat_cursor: None,
+        };
+        let mut state = self.lock();
+        let Some(live) = state.conns.get(user, conn) else {
+            return Err(HeartbeatError::ConnectionClosed);
+        };
+        if live.session != session {
+            return Err(HeartbeatError::ConnectionClosed);
+        }
+        if limits_enabled
+            && let Some(row) = state.members.get_mut(user)
+            && row.typing_budget.try_acquire(now).is_err()
+        {
+            return Ok(());
+        }
+        for (_, c) in state.conns.iter().filter(|(u, _)| *u != user) {
+            match &c.sink {
+                ConnSink::Ws { ephemeral, .. } => ephemeral.push(ws_frame.clone(), now),
+                ConnSink::Sse { ephemeral, .. } => ephemeral.push(sse_frame.clone(), now),
+            }
+        }
+        Ok(())
     }
 
     /// Read this before an auth lookup and hand it to [`Lobby::register`] or

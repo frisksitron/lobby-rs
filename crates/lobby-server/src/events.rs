@@ -26,7 +26,7 @@ use tracing::{debug, info};
 
 use crate::{
     auth::{self, AuthError, AuthUser},
-    error::{ApiError, AppPath},
+    error::{ApiError, AppJson, AppPath},
     lobby::{
         CloseReason, EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, HeartbeatError, Kick, Lobby,
         RegisterError, SseConn, SseEphemeralQueue, SseFrame, SseHeartbeat,
@@ -40,6 +40,8 @@ use crate::{
 const EVENTS_PER_MEMBER_LIMIT: usize = 30;
 /// Per-Member heartbeat limit per `ROUTE_WINDOW` (generous for multi-device + OS resume probes).
 const HEARTBEAT_PER_MEMBER_LIMIT: usize = 120;
+/// Per-Member presence update limit per `ROUTE_WINDOW`.
+const PRESENCE_PER_MEMBER_LIMIT: usize = 60;
 const SYNC_STALE_RETRIES: usize = 3;
 
 #[derive(Deserialize)]
@@ -308,6 +310,59 @@ pub(crate) async fn heartbeat(
         server_conn,
         who.access_expires_at,
         now,
+    ) {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(HeartbeatError::ConnectionClosed) => Err(ApiError::connection_closed()),
+    }
+}
+
+pub(crate) async fn set_presence(
+    State(app): State<App>,
+    AuthUser(who): AuthUser,
+    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
+    AppJson(cmd): AppJson<lobby_protocol::generated::PresenceSet>,
+) -> Result<StatusCode, ApiError> {
+    if !cmd.presence.is_settable() {
+        return Err(ApiError::invalid_request("Presence cannot be 'offline'"));
+    }
+    let now = Instant::now();
+    if let Err(retry_at) = app.limits.try_acquire_member(
+        Operation::SetPresence.path(),
+        PRESENCE_PER_MEMBER_LIMIT,
+        &who.user,
+        now,
+    ) {
+        return Err(ApiError::rate_limited(
+            "Too many presence updates",
+            retry_at.saturating_duration_since(now),
+        ));
+    }
+    let Some(server_conn) = conn_id.as_str().parse::<u64>().ok().map(ConnId) else {
+        return Err(ApiError::connection_closed());
+    };
+    match app
+        .lobby
+        .set_presence_for_session(&who.user, who.session, server_conn, cmd.presence)
+    {
+        Ok(_) => Ok(StatusCode::NO_CONTENT),
+        Err(HeartbeatError::ConnectionClosed) => Err(ApiError::connection_closed()),
+    }
+}
+
+pub(crate) async fn typing(
+    State(app): State<App>,
+    AuthUser(who): AuthUser,
+    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
+) -> Result<StatusCode, ApiError> {
+    let Some(server_conn) = conn_id.as_str().parse::<u64>().ok().map(ConnId) else {
+        return Err(ApiError::connection_closed());
+    };
+    match app.lobby.typing_for_session(
+        &who.user,
+        who.session,
+        server_conn,
+        Instant::now(),
+        app.limits.enabled(),
     ) {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(HeartbeatError::ConnectionClosed) => Err(ApiError::connection_closed()),

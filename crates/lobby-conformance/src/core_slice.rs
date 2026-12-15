@@ -190,8 +190,82 @@ where
         ));
     }
 
+    // 6b. Chat mutations: edit (`PATCH 204`), react (`PUT 204`), search, delete (`DELETE 204`)
+    let (edit_st, _) = client
+        .edit_message(&tokens.access_token, msg1.id, "edited v1 text".into())
+        .await?;
+    if edit_st != StatusCode::NO_CONTENT {
+        return Err(ConformanceError::Assertion(format!(
+            "expected 204 on editMessage, got {edit_st}"
+        )));
+    }
+    let edit_ev = sse.next_event(WAIT, "chat edited").await?;
+    match edit_ev.event {
+        Some(SseEvent::Chat(seq)) => match seq.event {
+            ChatEvent::Edited {
+                message_id,
+                content,
+                ..
+            } if message_id == msg1.id && content == "edited v1 text" => {}
+            other => {
+                return Err(ConformanceError::Assertion(format!(
+                    "expected ChatEvent::Edited, got {other:?}"
+                )));
+            }
+        },
+        other => {
+            return Err(ConformanceError::Assertion(format!(
+                "expected event: chat(edited), got {other:?}"
+            )));
+        }
+    }
+
+    let (react_st, _) = client
+        .set_reaction(&tokens.access_token, msg1.id, "👍", true)
+        .await?;
+    if react_st != StatusCode::NO_CONTENT {
+        return Err(ConformanceError::Assertion(format!(
+            "expected 204 on setReaction, got {react_st}"
+        )));
+    }
+    let react_ev = sse.next_event(WAIT, "chat reaction").await?;
+    let last_id_before_disconnect = react_ev
+        .id
+        .clone()
+        .ok_or_else(|| ConformanceError::Assertion("reaction chat event missing id".into()))?;
+    let last_cursor_before_disconnect = match react_ev.event {
+        Some(SseEvent::Chat(seq)) => match &seq.event {
+            ChatEvent::ReactionSet {
+                message_id,
+                emoji,
+                active,
+                ..
+            } if *message_id == msg1.id && emoji.as_str() == "👍" && *active => seq.cursor,
+            other => {
+                return Err(ConformanceError::Assertion(format!(
+                    "expected ChatEvent::ReactionSet, got {other:?}"
+                )));
+            }
+        },
+        other => {
+            return Err(ConformanceError::Assertion(format!(
+                "expected event: chat(reactionSet), got {other:?}"
+            )));
+        }
+    };
+
+    let search = client
+        .search_messages(&tokens.access_token, "edited v1", Some(&signed_in.user.id))
+        .await?;
+    if !search.messages.iter().any(|m| m.id == msg1.id) {
+        return Err(ConformanceError::Assertion(
+            "GET /messages/search did not find edited message".into(),
+        ));
+    }
+
     // 7. Disconnect, post msg2, reconnect with `Last-Event-ID` -> `sync: delta` + replayed `chat`
     drop(sse);
+    let _ = chat1_id;
     let nonce2: Nonce = "conformance-nonce-0002".parse().expect("valid Nonce");
     let (st2, msg2) = client
         .send_message(&tokens.access_token, nonce2, "missed while away".into())
@@ -205,7 +279,7 @@ where
         .open_events(
             &tokens.access_token,
             Some(Presence::Online),
-            Some(&chat1_id),
+            Some(&last_id_before_disconnect),
         )
         .await?;
     let ready2_ev = sse2.next_event(WAIT, "ready2").await?;
@@ -213,11 +287,11 @@ where
         return Err(ConformanceError::Assertion("expected ready2".into()));
     };
     match ready2.sync {
-        ReadySync::Delta { through } if through.get() > seq1.cursor.get() => {}
+        ReadySync::Delta { through } if through.get() > last_cursor_before_disconnect.get() => {}
         other => {
             return Err(ConformanceError::Assertion(format!(
                 "expected ReadySync::Delta advancing past {}, got {other:?}",
-                seq1.cursor
+                last_cursor_before_disconnect
             )));
         }
     }
@@ -234,6 +308,30 @@ where
         other => {
             return Err(ConformanceError::Assertion(format!(
                 "expected replayed event: chat, got {other:?}"
+            )));
+        }
+    }
+
+    // 7b. Delete msg2 (`DELETE 204`) -> live `ChatEvent::Deleted`
+    let (del_st, _) = client.delete_message(&tokens.access_token, msg2.id).await?;
+    if del_st != StatusCode::NO_CONTENT {
+        return Err(ConformanceError::Assertion(format!(
+            "expected 204 on deleteMessage, got {del_st}"
+        )));
+    }
+    let del_ev = sse2.next_event(WAIT, "chat deleted").await?;
+    match del_ev.event {
+        Some(SseEvent::Chat(seq)) => match seq.event {
+            ChatEvent::Deleted { message_id } if message_id == msg2.id => {}
+            other => {
+                return Err(ConformanceError::Assertion(format!(
+                    "expected ChatEvent::Deleted, got {other:?}"
+                )));
+            }
+        },
+        other => {
+            return Err(ConformanceError::Assertion(format!(
+                "expected event: chat(deleted), got {other:?}"
             )));
         }
     }

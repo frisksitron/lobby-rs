@@ -3,6 +3,10 @@ import "@typespec/openapi";
 import "./scalars.tsp";
 import "./models.tsp";
 import "./core_slice.tsp";
+import "./chat.tsp";
+import "./presence.tsp";
+import "./admission_media.tsp";
+import "./emotes_push.tsp";
 
 using TypeSpec.Http;
 using TypeSpec.OpenAPI;
@@ -21,4 +25,11 @@ model SseEvents {
   closed: Closed;
   chat: SequencedEvent;
   member_upsert: MemberUpsert;
+  member_removed: MemberRemoved;
+  access_request_upsert: AccessRequestUpsert;
+  access_request_removed: AccessRequestRemoved;
+  lobby_update: LobbyUpdate;
+  emote_upsert: EmoteUpsert;
+  emote_removed: EmoteRemoved;
+  typing_start: TypingStart;
 }

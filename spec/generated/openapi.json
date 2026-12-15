@@ -6,6 +6,66 @@
   },
   "tags": [],
   "paths": {
+    "/api/v1/access-requests/{id}/decline": {
+      "post": {
+        "operationId": "declineAccessRequest",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AccessRequestId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/access-requests/{id}/vouch": {
+      "post": {
+        "operationId": "vouchAccessRequest",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/AccessRequestId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/join": {
       "post": {
         "operationId": "joinLobby",
@@ -257,6 +317,146 @@
         }
       }
     },
+    "/api/v1/connections/{connId}/presence": {
+      "put": {
+        "operationId": "setPresence",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresenceSet"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connId}/typing": {
+      "post": {
+        "operationId": "sendTyping",
+        "parameters": [
+          {
+            "name": "connId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/emotes": {
+      "post": {
+        "operationId": "addEmote",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Emote"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmoteAdd"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "emotes_7tv"
+      }
+    },
+    "/api/v1/emotes/{name}": {
+      "delete": {
+        "operationId": "removeEmote",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/EmoteName"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "emotes_7tv"
+      }
+    },
     "/api/v1/events": {
       "get": {
         "operationId": "streamEvents",
@@ -317,6 +517,141 @@
                 }
               }
             }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/lobby/icon": {
+      "put": {
+        "operationId": "setLobbyIcon",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/FileName"
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LobbyInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeLobbyIcon",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LobbyInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/lobby/owner": {
+      "post": {
+        "operationId": "transferOwnership",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerTransfer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/members/{id}/remove": {
+      "post": {
+        "operationId": "removeMember",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
           },
           "default": {
             "description": "An unexpected error response.",
@@ -425,6 +760,72 @@
         }
       }
     },
+    "/api/v1/messages/search": {
+      "get": {
+        "operationId": "searchMessages",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "explode": false
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            },
+            "explode": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "uint8"
+            },
+            "explode": false
+          },
+          {
+            "name": "author",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UserId"
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessagePage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/messages/{id}": {
       "get": {
         "operationId": "getMessage",
@@ -445,6 +846,437 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "editMessage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageEdit"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMessage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/messages/{id}/reactions": {
+      "put": {
+        "operationId": "setReaction",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/MessageId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReactionSet"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/push/subscription": {
+      "put": {
+        "operationId": "upsertPushSubscription",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushSubscriptionRequest"
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "push"
+      }
+    },
+    "/api/v1/push/subscription/{deviceId}": {
+      "delete": {
+        "operationId": "deletePushSubscription",
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/DeviceId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "x-lobby-capability": "push"
+      }
+    },
+    "/api/v1/uploads": {
+      "post": {
+        "operationId": "uploadAttachment",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/FileName"
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The request has succeeded and a new resource has been created as a result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Attachment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/me": {
+      "patch": {
+        "operationId": "renameMe",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsernameChange"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "leaveLobby",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "There is no content to send for this request, but the headers may be useful."
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/me/avatar": {
+      "put": {
+        "operationId": "setAvatar",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/FileName"
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeAvatar",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media/{id}": {
+      "get": {
+        "operationId": "getMedia",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/BlobId"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "explode": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/media/{id}/preview": {
+      "get": {
+        "operationId": "getMediaPreview",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/BlobId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "contentMediaType": "image/jpeg"
                 }
               }
             }
@@ -508,6 +1340,40 @@
           "declined"
         ],
         "description": "Outcome of an Ask to Join request."
+      },
+      "AccessRequestRemoved": {
+        "type": "object",
+        "required": [
+          "id",
+          "outcome",
+          "handledBy",
+          "handledAt"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AccessRequestId"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AccessRequestOutcome"
+          },
+          "handledBy": {
+            "$ref": "#/components/schemas/UserId"
+          },
+          "handledAt": {
+            "$ref": "#/components/schemas/UnixMs"
+          }
+        }
+      },
+      "AccessRequestUpsert": {
+        "type": "object",
+        "required": [
+          "request"
+        ],
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/AccessRequest"
+          }
+        }
       },
       "AccessToken": {
         "type": "string",
@@ -809,6 +1675,34 @@
           }
         }
       },
+      "EmoteAdd": {
+        "type": "object",
+        "required": [
+          "name",
+          "sevenTvId",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/EmoteName"
+          },
+          "sevenTvId": {
+            "$ref": "#/components/schemas/SevenTvId"
+          },
+          "width": {
+            "type": "integer",
+            "format": "uint16"
+          },
+          "height": {
+            "type": "integer",
+            "format": "uint16"
+          },
+          "animated": {
+            "type": "boolean"
+          }
+        }
+      },
       "EmoteName": {
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,32}$",
@@ -822,6 +1716,28 @@
           "kekw",
           "Cat_Jam-1"
         ]
+      },
+      "EmoteRemoved": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/EmoteName"
+          }
+        }
+      },
+      "EmoteUpsert": {
+        "type": "object",
+        "required": [
+          "emote"
+        ],
+        "properties": {
+          "emote": {
+            "$ref": "#/components/schemas/Emote"
+          }
+        }
       },
       "ErrorBody": {
         "type": "object",
@@ -1137,6 +2053,17 @@
         "type": "string",
         "description": "Human-readable Lobby title."
       },
+      "LobbyUpdate": {
+        "type": "object",
+        "required": [
+          "lobby"
+        ],
+        "properties": {
+          "lobby": {
+            "$ref": "#/components/schemas/LobbyInfo"
+          }
+        }
+      },
       "MagicChallenge": {
         "type": "string",
         "format": "password",
@@ -1228,6 +2155,17 @@
           }
         }
       },
+      "MemberRemoved": {
+        "type": "object",
+        "required": [
+          "userId"
+        ],
+        "properties": {
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          }
+        }
+      },
       "MemberUpsert": {
         "type": "object",
         "required": [
@@ -1282,6 +2220,18 @@
           },
           "editedAt": {
             "$ref": "#/components/schemas/UnixMs"
+          }
+        }
+      },
+      "MessageEdit": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "Replacement Markdown content; length and nesting enforced by the domain layer."
           }
         }
       },
@@ -1390,6 +2340,17 @@
         "format": "uint32",
         "description": "Monotonic SDP offer revision within a Voice session."
       },
+      "OwnerTransfer": {
+        "type": "object",
+        "required": [
+          "userId"
+        ],
+        "properties": {
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          }
+        }
+      },
       "Pong": {
         "type": "object"
       },
@@ -1402,6 +2363,18 @@
           "offline"
         ],
         "description": "Member presence state. `offline` cannot be set by a client."
+      },
+      "PresenceSet": {
+        "type": "object",
+        "required": [
+          "presence"
+        ],
+        "properties": {
+          "presence": {
+            "$ref": "#/components/schemas/Presence",
+            "description": "Requested presence: `online`, `idle`, or `dnd`; `offline` is rejected with `400`."
+          }
+        }
       },
       "Preview": {
         "type": "object",
@@ -1424,10 +2397,56 @@
         "type": "string",
         "description": "Push relay HTTPS URL registered by a client device."
       },
+      "PushSubscriptionRequest": {
+        "type": "object",
+        "required": [
+          "deviceId",
+          "endpoint",
+          "token",
+          "level"
+        ],
+        "properties": {
+          "deviceId": {
+            "$ref": "#/components/schemas/DeviceId"
+          },
+          "endpoint": {
+            "$ref": "#/components/schemas/PushEndpoint"
+          },
+          "token": {
+            "$ref": "#/components/schemas/PushToken"
+          },
+          "level": {
+            "$ref": "#/components/schemas/NotificationLevel"
+          }
+        }
+      },
       "PushToken": {
         "type": "string",
         "format": "password",
         "description": "Push subscription authentication token (generated secret newtype)."
+      },
+      "PushWakeup": {
+        "type": "object",
+        "required": [
+          "token",
+          "lobbyInstanceId",
+          "kind"
+        ],
+        "properties": {
+          "token": {
+            "$ref": "#/components/schemas/PushToken"
+          },
+          "lobbyInstanceId": {
+            "$ref": "#/components/schemas/LobbyInstanceId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PushWakeupKind"
+          },
+          "messageId": {
+            "$ref": "#/components/schemas/MessageId"
+          }
+        },
+        "description": "Opaque wake-up payload POSTed by the server to a device's registered push endpoint."
       },
       "PushWakeupKind": {
         "type": "string",
@@ -1470,6 +2489,21 @@
       "ReactionEmoji": {
         "type": "string",
         "description": "Reaction emoji string (Unicode grapheme or `7tv:<SevenTvId>`). Domain handler validates."
+      },
+      "ReactionSet": {
+        "type": "object",
+        "required": [
+          "emoji",
+          "active"
+        ],
+        "properties": {
+          "emoji": {
+            "$ref": "#/components/schemas/ReactionEmoji"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        }
       },
       "Ready": {
         "type": "object",
@@ -1790,7 +2824,14 @@
           "pong",
           "closed",
           "chat",
-          "member_upsert"
+          "member_upsert",
+          "member_removed",
+          "access_request_upsert",
+          "access_request_removed",
+          "lobby_update",
+          "emote_upsert",
+          "emote_removed",
+          "typing_start"
         ],
         "properties": {
           "ready": {
@@ -1807,6 +2848,27 @@
           },
           "member_upsert": {
             "$ref": "#/components/schemas/MemberUpsert"
+          },
+          "member_removed": {
+            "$ref": "#/components/schemas/MemberRemoved"
+          },
+          "access_request_upsert": {
+            "$ref": "#/components/schemas/AccessRequestUpsert"
+          },
+          "access_request_removed": {
+            "$ref": "#/components/schemas/AccessRequestRemoved"
+          },
+          "lobby_update": {
+            "$ref": "#/components/schemas/LobbyUpdate"
+          },
+          "emote_upsert": {
+            "$ref": "#/components/schemas/EmoteUpsert"
+          },
+          "emote_removed": {
+            "$ref": "#/components/schemas/EmoteRemoved"
+          },
+          "typing_start": {
+            "$ref": "#/components/schemas/TypingStart"
           }
         },
         "description": "Registry schema mapping every SSE `event:` name to its JSON payload model.\nNever sent as a single JSON object on the wire."
@@ -1828,6 +2890,17 @@
         ],
         "description": "Semantic role of an RTP m-line inside an `RtcOffer`.",
         "x-lobby-extensible": true
+      },
+      "TypingStart": {
+        "type": "object",
+        "required": [
+          "userId"
+        ],
+        "properties": {
+          "userId": {
+            "$ref": "#/components/schemas/UserId"
+          }
+        }
       },
       "UnixMs": {
         "type": "integer",
@@ -1884,6 +2957,17 @@
           "Bob_42",
           "foo-bar"
         ]
+      },
+      "UsernameChange": {
+        "type": "object",
+        "required": [
+          "username"
+        ],
+        "properties": {
+          "username": {
+            "$ref": "#/components/schemas/Username"
+          }
+        }
       },
       "VerifyAskToJoin": {
         "type": "object",

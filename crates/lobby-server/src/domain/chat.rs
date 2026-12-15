@@ -47,6 +47,7 @@ fn publish_new_message(
         .as_deref()
         .and_then(|r| r.author.as_ref())
         .map(|a| a.id.clone());
+    w.lobby.reset_typing(&message.author.id);
     w.lobby.broadcast_chat_event(stored.into_event());
     let (instance_id, recipients) = w.lobby.push_context();
     w.pusher.notify_message(

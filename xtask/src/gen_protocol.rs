@@ -1108,7 +1108,14 @@ fn emit_operations(out: &mut String, paths: &Map<String, Value>) -> Result<(), S
         let args: Vec<String> = op
             .params
             .iter()
-            .map(|(n, ty)| format!("{}: &{ty}", to_snake_case(n)))
+            .map(|(n, ty)| {
+                let qualified = if ty.starts_with("crate::") || ty.starts_with("std::") {
+                    ty.clone()
+                } else {
+                    format!("super::{ty}")
+                };
+                format!("{}: &{qualified}", to_snake_case(n))
+            })
             .collect();
         writeln!(
             out,

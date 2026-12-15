@@ -254,6 +254,52 @@ pub async fn send_rest(
     Ok((status, Json(message)))
 }
 
+pub async fn edit_rest(
+    State(app): State<App>,
+    AuthUser(who): AuthUser,
+    AppPath(id): AppPath<MessageId>,
+    AppJson(cmd): AppJson<lobby_protocol::generated::MessageEdit>,
+) -> Result<StatusCode, ApiError> {
+    edit(
+        &app,
+        &who.user,
+        MessageEdit {
+            message_id: id,
+            content: cmd.content,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn delete_rest(
+    State(app): State<App>,
+    AuthUser(who): AuthUser,
+    AppPath(id): AppPath<MessageId>,
+) -> Result<StatusCode, ApiError> {
+    delete(&app, &who.user, MessageDelete { message_id: id }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn react_rest(
+    State(app): State<App>,
+    AuthUser(who): AuthUser,
+    AppPath(id): AppPath<MessageId>,
+    AppJson(cmd): AppJson<lobby_protocol::generated::ReactionSet>,
+) -> Result<StatusCode, ApiError> {
+    react(
+        &app,
+        &who.user,
+        ReactionSet {
+            message_id: id,
+            emoji: cmd.emoji.as_str().to_owned(),
+            active: cmd.active,
+        },
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn search(
     State(app): State<App>,
     AuthUser(who): AuthUser,

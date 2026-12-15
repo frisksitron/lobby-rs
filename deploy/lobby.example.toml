@@ -16,6 +16,7 @@ name = "Lobby"
 [http]
 bind = "0.0.0.0:8080"
 trusted_proxy_cidrs = []              # ["127.0.0.1/32", "::1/128"]: Caddy on the same host (compose)
+allowed_origins = []                  # exact browser Origin entries: ["https://web.example.com"]
 # Per-IP REST limits and the send throttle; off only for tests.
 rate_limits = true
 
