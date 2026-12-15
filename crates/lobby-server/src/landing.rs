@@ -1,11 +1,14 @@
 //! `GET /`: the page a Lobby's address opens in a browser. It names the Lobby, links to the app
 //! with `lobby://<host>` and to the installer. It shows nothing about what is inside.
 
+use std::sync::LazyLock;
+
 use axum::{
     extract::State,
     http::{HeaderName, HeaderValue, header},
     response::IntoResponse,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::server::App;
 
@@ -15,16 +18,40 @@ pub(crate) const PATH: &str = "/";
 const DOWNLOAD_URL: &str =
     "https://github.com/frisksitron/lobby-rs/releases/latest/download/LobbySetup.exe";
 
-const PAGE: &str = include_str!("landing.html");
+// Embed the website assets once so a self-hosted Lobby needs no other web server.
+static PAGE: LazyLock<String> = LazyLock::new(|| {
+    include_str!("landing.html")
+        .replace("{{download}}", DOWNLOAD_URL)
+        .replace("{{license}}", include_str!("../../../docs/OFL.txt"))
+        .replace(
+            "{{icon}}",
+            &STANDARD.encode(include_bytes!("../../../docs/lobby-128.png")),
+        )
+        .replace(
+            "{{forest}}",
+            &STANDARD.encode(include_bytes!("../../../docs/forest.png")),
+        )
+        .replace(
+            "{{wide}}",
+            &STANDARD.encode(include_bytes!("../../../docs/wide.png")),
+        )
+        .replace(
+            "{{regular}}",
+            &STANDARD.encode(include_bytes!("../../../docs/Figtree-Regular.woff2")),
+        )
+        .replace(
+            "{{bold}}",
+            &STANDARD.encode(include_bytes!("../../../docs/Figtree-Bold.woff2")),
+        )
+});
 
 /// The page has no external request of any kind, so nothing else is allowed.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; \
-     script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+     script-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'none'";
 
 pub(crate) async fn page(State(app): State<App>) -> impl IntoResponse {
-    let body = PAGE
-        .replace("{{download}}", DOWNLOAD_URL)
-        .replace("{{name}}", &escape(&app.lobby.info().name));
+    let body = PAGE.replace("{{name}}", &escape(&app.lobby.info().name));
     (
         [
             (
