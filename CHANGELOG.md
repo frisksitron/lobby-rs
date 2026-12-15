@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2 (2026-12-15)
+
+### New
+
+- Guide friends through installing Lobby and joining from a browser
+
 ## 0.5.1 (2026-12-13)
 
 ### New
