@@ -165,6 +165,27 @@ pub enum ClosedReason {
     Unknown,
 }
 
+/// Client-chosen opaque device identifier for push subscriptions.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DeviceId(Box<str>);
+
+impl DeviceId {
+    pub fn new(value: impl Into<Box<str>>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Emote {
@@ -471,6 +492,17 @@ impl fmt::Display for MimeType {
     }
 }
 
+/// Per-device notification preference for push wake-ups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NotificationLevel {
+    #[serde(rename = "mentions")]
+    Mentions,
+    #[serde(rename = "all")]
+    All,
+    #[serde(rename = "muted")]
+    Muted,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pong {}
 
@@ -479,6 +511,27 @@ pub struct Pong {}
 pub struct Preview {
     pub height: u32,
     pub width: u32,
+}
+
+/// Push relay HTTPS URL registered by a client device.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PushEndpoint(Box<str>);
+
+impl PushEndpoint {
+    pub fn new(value: impl Into<Box<str>>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PushEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// Push subscription authentication token (generated secret newtype).
@@ -506,6 +559,21 @@ impl fmt::Debug for PushToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PushToken(***)")
     }
+}
+
+/// Why a Lobby woke a device via push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PushWakeupKind {
+    #[serde(rename = "mention")]
+    Mention,
+    #[serde(rename = "reply")]
+    Reply,
+    #[serde(rename = "message")]
+    Message,
+    #[serde(rename = "access_request")]
+    AccessRequest,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -602,6 +670,27 @@ impl fmt::Display for RequesterLabel {
     }
 }
 
+/// WebRTC SDP media identifier (`a=mid:<mid>`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RtcMid(Box<str>);
+
+impl RtcMid {
+    pub fn new(value: impl Into<Box<str>>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RtcMid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenShare {
@@ -674,6 +763,23 @@ pub struct SourceSize {
     pub width: std::num::NonZeroU32,
 }
 
+/// Semantic role of an RTP m-line inside an `RtcOffer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TrackPurpose {
+    #[serde(rename = "voice-audio")]
+    VoiceAudio,
+    #[serde(rename = "screen-video")]
+    ScreenVideo,
+    #[serde(rename = "screen-audio")]
+    ScreenAudio,
+    #[serde(rename = "watch-video")]
+    WatchVideo,
+    #[serde(rename = "watch-audio")]
+    WatchAudio,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct User {
@@ -695,6 +801,25 @@ pub enum VerifyOutcome {
     PendingApproval { wait_token: crate::WaitToken },
     #[serde(rename = "session", rename_all = "camelCase")]
     Session { session: SignedIn },
+}
+
+/// Why the server ended a Member's Voice session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VoiceEndReason {
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "connection_lost")]
+    ConnectionLost,
+    #[serde(rename = "replaced")]
+    Replaced,
+    #[serde(rename = "kicked")]
+    Kicked,
+    #[serde(rename = "shutdown")]
+    Shutdown,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

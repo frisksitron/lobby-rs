@@ -741,6 +741,10 @@
           "550e8400-e29b-41d4-a716-446655440000"
         ]
       },
+      "DeviceId": {
+        "type": "string",
+        "description": "Client-chosen opaque device identifier for push subscriptions."
+      },
       "DrawingEpoch": {
         "type": "integer",
         "format": "uint32",
@@ -1372,6 +1376,15 @@
           "n1"
         ]
       },
+      "NotificationLevel": {
+        "type": "string",
+        "enum": [
+          "mentions",
+          "all",
+          "muted"
+        ],
+        "description": "Per-device notification preference for push wake-ups."
+      },
       "OfferRev": {
         "type": "integer",
         "format": "uint32",
@@ -1407,10 +1420,25 @@
           }
         }
       },
+      "PushEndpoint": {
+        "type": "string",
+        "description": "Push relay HTTPS URL registered by a client device."
+      },
       "PushToken": {
         "type": "string",
         "format": "password",
         "description": "Push subscription authentication token (generated secret newtype)."
+      },
+      "PushWakeupKind": {
+        "type": "string",
+        "enum": [
+          "mention",
+          "reply",
+          "message",
+          "access_request"
+        ],
+        "description": "Why a Lobby woke a device via push.",
+        "x-lobby-extensible": true
       },
       "Quality": {
         "type": "string",
@@ -1613,6 +1641,10 @@
         "type": "string",
         "description": "Masked email label shown on an Ask to Join request."
       },
+      "RtcMid": {
+        "type": "string",
+        "description": "WebRTC SDP media identifier (`a=mid:<mid>`)."
+      },
       "ScreenShare": {
         "type": "object",
         "required": [
@@ -1639,6 +1671,11 @@
             "$ref": "#/components/schemas/Quality"
           }
         }
+      },
+      "Sdp": {
+        "type": "string",
+        "format": "password",
+        "description": "WebRTC Session Description Protocol payload."
       },
       "SequencedEvent": {
         "type": "object",
@@ -1773,6 +1810,24 @@
           }
         },
         "description": "Registry schema mapping every SSE `event:` name to its JSON payload model.\nNever sent as a single JSON object on the wire."
+      },
+      "StrokeId": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "description": "Author-chosen Ink stroke identifier, unique per author per share."
+      },
+      "TrackPurpose": {
+        "type": "string",
+        "enum": [
+          "voice-audio",
+          "screen-video",
+          "screen-audio",
+          "watch-video",
+          "watch-audio"
+        ],
+        "description": "Semantic role of an RTP m-line inside an `RtcOffer`.",
+        "x-lobby-extensible": true
       },
       "UnixMs": {
         "type": "integer",
@@ -1927,6 +1982,19 @@
             "$ref": "#/components/schemas/SignedIn"
           }
         }
+      },
+      "VoiceEndReason": {
+        "type": "string",
+        "enum": [
+          "timeout",
+          "failed",
+          "connection_lost",
+          "replaced",
+          "kicked",
+          "shutdown"
+        ],
+        "description": "Why the server ended a Member's Voice session.",
+        "x-lobby-extensible": true
       },
       "VoiceSessionId": {
         "type": "integer",

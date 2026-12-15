@@ -73,6 +73,10 @@ scalar ShareId extends uint64;
 @extension("x-lobby-examples-invalid", #[-1])
 scalar DrawingEpoch extends uint32;
 
+/** Author-chosen Ink stroke identifier, unique per author per share. */
+@minValue(0)
+scalar StrokeId extends uint32;
+
 /** Positive pixel dimension. */
 @minValue(1)
 @extension("x-lobby-examples-valid", #[1, 1920])
@@ -144,6 +148,10 @@ scalar WaitToken extends string;
 @secret
 scalar PushToken extends string;
 
+/** WebRTC Session Description Protocol payload. */
+@secret
+scalar Sdp extends string;
+
 // --- Generated non-secret branded scalars ---
 
 /** Human-readable Lobby title. */
@@ -163,6 +171,15 @@ scalar RequesterLabel extends string;
 
 /** Reaction emoji string (Unicode grapheme or `7tv:<SevenTvId>`). Domain handler validates. */
 scalar ReactionEmoji extends string;
+
+/** Client-chosen opaque device identifier for push subscriptions. */
+scalar DeviceId extends string;
+
+/** Push relay HTTPS URL registered by a client device. */
+scalar PushEndpoint extends string;
+
+/** WebRTC SDP media identifier (`a=mid:<mid>`). */
+scalar RtcMid extends string;
 
 // --- Enums ---
 
@@ -185,6 +202,43 @@ enum Quality {
 enum AccessRequestOutcome {
   vouched_in: "vouched_in",
   declined: "declined",
+}
+
+/** Per-device notification preference for push wake-ups. */
+enum NotificationLevel {
+  mentions: "mentions",
+  all: "all",
+  muted: "muted",
+}
+
+/** Why a Lobby woke a device via push. */
+@extension("x-lobby-extensible", true)
+enum PushWakeupKind {
+  mention: "mention",
+  reply: "reply",
+  message: "message",
+  access_request: "access_request",
+}
+
+/** Semantic role of an RTP m-line inside an `RtcOffer`. */
+@extension("x-lobby-extensible", true)
+enum TrackPurpose {
+  voice_audio: "voice-audio",
+  screen_video: "screen-video",
+  screen_audio: "screen-audio",
+  watch_video: "watch-video",
+  watch_audio: "watch-audio",
+}
+
+/** Why the server ended a Member's Voice session. */
+@extension("x-lobby-extensible", true)
+enum VoiceEndReason {
+  timeout: "timeout",
+  failed: "failed",
+  connection_lost: "connection_lost",
+  replaced: "replaced",
+  kicked: "kicked",
+  shutdown: "shutdown",
 }
 
 /** Stable wire error codes shared across all HTTP endpoints. */
