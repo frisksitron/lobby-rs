@@ -262,6 +262,8 @@ fn check_supported_keys(name: &str, obj: &Map<String, Value>) -> Result<(), Stri
         "pattern",
         "minimum",
         "maximum",
+        "minLength",
+        "maxLength",
         "properties",
         "required",
         "enum",

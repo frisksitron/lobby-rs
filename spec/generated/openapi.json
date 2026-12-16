@@ -33,7 +33,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/access-requests/{id}/vouch": {
@@ -63,7 +68,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/auth/join": {
@@ -284,7 +294,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/connections/{connId}/heartbeat": {
@@ -314,7 +329,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/connections/{connId}/presence": {
@@ -354,7 +374,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/connections/{connId}/screen-share": {
@@ -395,6 +420,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "screen_share"
       },
       "patch": {
@@ -434,6 +464,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "screen_share"
       },
       "delete": {
@@ -463,6 +498,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "screen_share"
       }
     },
@@ -493,7 +533,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/connections/{connId}/voice": {
@@ -541,6 +586,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "voice"
       },
       "patch": {
@@ -587,6 +637,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "voice"
       },
       "delete": {
@@ -616,6 +671,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "voice"
       }
     },
@@ -657,6 +717,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "voice"
       }
     },
@@ -698,6 +763,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "voice"
       }
     },
@@ -739,6 +809,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "screen_share"
       },
       "delete": {
@@ -768,6 +843,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "screen_share"
       }
     },
@@ -807,6 +887,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "emotes_7tv"
       }
     },
@@ -838,6 +923,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "emotes_7tv"
       }
     },
@@ -884,7 +974,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/lobby": {
@@ -960,7 +1055,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       },
       "delete": {
         "operationId": "removeLobbyIcon",
@@ -986,7 +1086,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/lobby/owner": {
@@ -1017,7 +1122,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/members/{id}/remove": {
@@ -1047,17 +1157,24 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/messages": {
       "get": {
         "operationId": "listMessages",
+        "description": "Returns messages in ascending `id` order (oldest first), default limit 50, max 100.",
         "parameters": [
           {
             "name": "before",
             "in": "query",
             "required": false,
+            "description": "Exclusive upper bound (`id < before`).",
             "schema": {
               "$ref": "#/components/schemas/MessageId"
             },
@@ -1095,7 +1212,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       },
       "post": {
         "operationId": "sendMessage",
@@ -1141,12 +1263,18 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/messages/search": {
       "get": {
         "operationId": "searchMessages",
+        "description": "Full-text search returning matches in descending `id` order (newest first), default limit 25, max 50.",
         "parameters": [
           {
             "name": "q",
@@ -1161,6 +1289,7 @@
             "name": "before",
             "in": "query",
             "required": false,
+            "description": "Exclusive upper bound (`id < before`).",
             "schema": {
               "$ref": "#/components/schemas/MessageId"
             },
@@ -1207,7 +1336,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/messages/{id}": {
@@ -1244,7 +1378,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       },
       "patch": {
         "operationId": "editMessage",
@@ -1282,7 +1421,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       },
       "delete": {
         "operationId": "deleteMessage",
@@ -1310,7 +1454,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/messages/{id}/reactions": {
@@ -1350,7 +1499,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/push/subscription": {
@@ -1382,6 +1536,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "push"
       }
     },
@@ -1413,6 +1572,11 @@
             }
           }
         },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "x-lobby-capability": "push"
       }
     },
@@ -1461,7 +1625,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/users/me": {
@@ -1499,7 +1668,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       },
       "delete": {
         "operationId": "leaveLobby",
@@ -1518,7 +1692,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/users/me/avatar": {
@@ -1566,7 +1745,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       },
       "delete": {
         "operationId": "removeAvatar",
@@ -1592,12 +1776,18 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
       }
     },
     "/media/{id}": {
       "get": {
         "operationId": "getMedia",
+        "description": "Serves the blob with its sniffed MIME `Content-Type`; supports `HEAD`, `Range`/`If-Range` (`206`/`416`), `ETag`/`If-None-Match` (`304`), and `?download=1`.",
         "parameters": [
           {
             "name": "id",
@@ -1644,6 +1834,7 @@
     "/media/{id}/preview": {
       "get": {
         "operationId": "getMediaPreview",
+        "description": "Serves the JPEG preview thumbnail; supports `HEAD` and `ETag`/`If-None-Match` (`304`).",
         "parameters": [
           {
             "name": "id",
@@ -1849,7 +2040,7 @@
         "type": "integer",
         "format": "uint64",
         "minimum": 0,
-        "description": "Monotonic chat event log cursor (`0` before the first chat event)."
+        "description": "Monotonic chat event log cursor (`0` before the first chat event, `<= 2^53 - 1`)."
       },
       "ChatDeleted": {
         "type": "object",
@@ -1917,7 +2108,7 @@
             "created": "#/components/schemas/ChatCreated",
             "edited": "#/components/schemas/ChatEdited",
             "deleted": "#/components/schemas/ChatDeleted",
-            "reactionSet": "#/components/schemas/ChatReactionSet"
+            "reaction_set": "#/components/schemas/ChatReactionSet"
           }
         },
         "x-lobby-extensible": true
@@ -1935,7 +2126,7 @@
           "kind": {
             "type": "string",
             "enum": [
-              "reactionSet"
+              "reaction_set"
             ]
           },
           "messageId": {
@@ -1994,7 +2185,8 @@
       },
       "DeviceId": {
         "type": "string",
-        "description": "Client-chosen opaque device identifier for push subscriptions."
+        "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+        "description": "Client-chosen opaque device identifier for push subscriptions (1-128 chars)."
       },
       "DrawingEpoch": {
         "type": "integer",
@@ -2012,6 +2204,7 @@
       },
       "Email": {
         "type": "string",
+        "maxLength": 254,
         "description": "Normalized email address (`local@domain.tld`, up to 254 chars).",
         "x-lobby-examples-invalid": [
           "",
@@ -2043,11 +2236,15 @@
           },
           "width": {
             "type": "integer",
-            "format": "uint16"
+            "format": "uint16",
+            "minimum": 1,
+            "maximum": 512
           },
           "height": {
             "type": "integer",
-            "format": "uint16"
+            "format": "uint16",
+            "minimum": 1,
+            "maximum": 512
           },
           "animated": {
             "type": "boolean",
@@ -2078,11 +2275,15 @@
           },
           "width": {
             "type": "integer",
-            "format": "uint16"
+            "format": "uint16",
+            "minimum": 1,
+            "maximum": 512
           },
           "height": {
             "type": "integer",
-            "format": "uint16"
+            "format": "uint16",
+            "minimum": 1,
+            "maximum": 512
           },
           "animated": {
             "type": "boolean",
@@ -2699,7 +2900,7 @@
         "type": "integer",
         "format": "int64",
         "minimum": 1,
-        "description": "Positive message sequence number in the Lobby's single chat.",
+        "description": "Positive message sequence number in the Lobby's single chat (monotonic, `<= 2^53 - 1`).",
         "x-lobby-examples-invalid": [
           0,
           -1
@@ -2739,7 +2940,7 @@
         ],
         "properties": {
           "nonce": {
-            "$ref": "#/components/schemas/Nonce"
+            "$ref": "#/components/schemas/SendNonce"
           },
           "content": {
             "type": "string"
@@ -2775,7 +2976,7 @@
       "Nonce": {
         "type": "string",
         "pattern": "^[A-Za-z0-9_-]{1,64}$",
-        "description": "Client-chosen idempotency key (`POST /messages` requires 16-64 chars).",
+        "description": "Client-chosen idempotency key returned on `Message` (1-64 chars).",
         "x-lobby-examples-invalid": [
           "",
           "bad nonce",
@@ -2855,7 +3056,9 @@
       },
       "PushEndpoint": {
         "type": "string",
-        "description": "Push relay HTTPS URL registered by a client device."
+        "minLength": 1,
+        "maxLength": 512,
+        "description": "Push relay HTTPS URL registered by a client device (1-512 chars)."
       },
       "PushSubscriptionRequest": {
         "type": "object",
@@ -2882,8 +3085,10 @@
       },
       "PushToken": {
         "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
         "format": "password",
-        "description": "Push subscription authentication token (generated secret newtype)."
+        "description": "Push subscription authentication token (generated secret newtype, 1-512 chars)."
       },
       "PushWakeup": {
         "type": "object",
@@ -3248,6 +3453,19 @@
         "format": "password",
         "description": "WebRTC Session Description Protocol payload."
       },
+      "SendNonce": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{16,64}$",
+        "description": "Client-chosen idempotency key required by `POST /api/v1/messages` (16-64 chars).",
+        "x-lobby-examples-invalid": [
+          "",
+          "too-short",
+          "bad nonce 0123456789"
+        ],
+        "x-lobby-examples-valid": [
+          "nonce-0123456789abcdef"
+        ]
+      },
       "SequencedEvent": {
         "type": "object",
         "required": [
@@ -3307,7 +3525,7 @@
         "type": "integer",
         "format": "uint64",
         "minimum": 1,
-        "description": "Positive server-assigned Screen Share identifier.",
+        "description": "Positive server-assigned Screen Share identifier (monotonic, `<= 2^53 - 1`).",
         "x-lobby-examples-invalid": [
           0
         ],
@@ -3499,7 +3717,7 @@
       "UnixMs": {
         "type": "integer",
         "format": "int64",
-        "description": "Milliseconds since the Unix epoch."
+        "description": "Milliseconds since the Unix epoch (`<= 2^53 - 1`)."
       },
       "User": {
         "type": "object",
@@ -3727,7 +3945,7 @@
         "type": "integer",
         "format": "uint64",
         "minimum": 1,
-        "description": "Positive server-assigned Voice session identifier.",
+        "description": "Positive server-assigned Voice session identifier (monotonic, `<= 2^53 - 1`).",
         "x-lobby-examples-invalid": [
           0
         ],
@@ -3797,6 +4015,12 @@
             "format": "uint64"
           }
         }
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "Bearer"
       }
     }
   }

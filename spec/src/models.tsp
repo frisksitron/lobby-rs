@@ -93,7 +93,11 @@ model AccessRequest {
 model Emote {
   name: EmoteName;
   sevenTvId: SevenTvId;
+  @minValue(1)
+  @maxValue(512)
   width: uint16;
+  @minValue(1)
+  @maxValue(512)
   height: uint16;
   animated?: boolean = false;
   addedBy: UserId;
@@ -172,7 +176,7 @@ model ChatDeleted {
 }
 
 model ChatReactionSet {
-  kind: "reactionSet";
+  kind: "reaction_set";
   messageId: MessageId;
   userId: UserId;
   emoji: ReactionEmoji;
@@ -185,7 +189,7 @@ union ChatEvent {
   created: ChatCreated,
   edited: ChatEdited,
   deleted: ChatDeleted,
-  reactionSet: ChatReactionSet,
+  reaction_set: ChatReactionSet,
 }
 
 model SequencedEvent {
@@ -305,7 +309,7 @@ model SignOutRequest {
 // --- Chat Request DTOs ---
 
 model MessageSend {
-  nonce: Nonce;
+  nonce: SendNonce;
   content: string;
   attachmentIds?: BlobId[];
   replyTo?: MessageId;

@@ -23,8 +23,8 @@ pub use auth::{
     MagicCodeVerify, RefreshRequest, SessionTokens, SignOutRequest, SignedIn, VerifyOutcome,
 };
 pub use drawing::{
-    DrawingEpoch, DrawingSet, INK_BUFFERED_AMOUNT_MAX, INK_CHANNEL_LABEL, INK_MAX_MESSAGE_BYTES,
-    InkBatch, InkPoint, InkRelay, StrokeId,
+    DrawingEpoch, DrawingSet, INK_BUFFERED_AMOUNT_MAX, INK_CHANNEL_LABEL, INK_MAX_BATCH_BYTES,
+    INK_MAX_MESSAGE_BYTES, InkBatch, InkPoint, InkRelay, StrokeId,
 };
 pub use encoder::Quality;
 pub use entities::{

@@ -78,7 +78,7 @@ pub enum ChatEvent {
         edited_at: crate::UnixMs,
         message_id: crate::MessageId,
     },
-    #[serde(rename = "reactionSet", rename_all = "camelCase")]
+    #[serde(rename = "reaction_set", rename_all = "camelCase")]
     ReactionSet {
         active: bool,
         emoji: ReactionEmoji,
@@ -131,7 +131,7 @@ impl<'de> Deserialize<'de> for ChatEvent {
                     message_id: f.message_id,
                 })
             }
-            "reactionSet" => {
+            "reaction_set" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct Fields {
@@ -180,7 +180,7 @@ pub enum ClosedReason {
     Unknown,
 }
 
-/// Client-chosen opaque device identifier for push subscriptions.
+/// Client-chosen opaque device identifier for push subscriptions (1-128 chars).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DeviceId(Box<str>);
@@ -553,7 +553,7 @@ pub struct MessageSend {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachment_ids: Vec<crate::BlobId>,
     pub content: String,
-    pub nonce: crate::Nonce,
+    pub nonce: SendNonce,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<crate::MessageId>,
 }
@@ -613,7 +613,7 @@ pub struct Preview {
     pub width: u32,
 }
 
-/// Push relay HTTPS URL registered by a client device.
+/// Push relay HTTPS URL registered by a client device (1-512 chars).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PushEndpoint(Box<str>);
@@ -643,7 +643,7 @@ pub struct PushSubscriptionRequest {
     pub token: PushToken,
 }
 
-/// Push subscription authentication token (generated secret newtype).
+/// Push subscription authentication token (generated secret newtype, 1-512 chars).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PushToken(String);
@@ -862,6 +862,27 @@ pub struct ScreenShare {
     /// Absent until the Sharer reports the source size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceSize>,
+}
+
+/// Client-chosen idempotency key required by `POST /api/v1/messages` (16-64 chars).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SendNonce(Box<str>);
+
+impl SendNonce {
+    pub fn new(value: impl Into<Box<str>>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SendNonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

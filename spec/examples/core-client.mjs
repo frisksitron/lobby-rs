@@ -165,6 +165,7 @@ let heldCursor = null;
 const sse1 = await openEvents(token);
 const ready1 = await sse1.nextEvent();
 assert.equal(ready1.event, "ready");
+assert.equal(ready1.id, null);
 assert.equal(ready1.data.sync.kind, "reset");
 const connId = ready1.data.connId;
 
@@ -226,6 +227,7 @@ assert.equal(missedRes.status, 201);
 const sse2 = await openEvents(token, lastEventId);
 const ready2 = await sse2.nextEvent();
 assert.equal(ready2.event, "ready");
+assert.equal(ready2.id, null);
 assert.equal(ready2.data.sync.kind, "delta");
 assert.ok(ready2.data.sync.through > heldCursor);
 

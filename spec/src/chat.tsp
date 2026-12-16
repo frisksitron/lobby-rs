@@ -18,6 +18,7 @@ model ReactionSet {
 }
 
 @route("/api/v1/messages")
+@useAuth(BearerAuth)
 interface MessagesMutations {
   @route("/{id}")
   @patch(#{ implicitOptionality: false })
@@ -34,11 +35,13 @@ interface MessagesMutations {
   @operationId("setReaction")
   setReaction(@path id: MessageId, @body body: ReactionSet): NoContentResponse | ErrorEnvelope;
 
+  /** Full-text search returning matches in descending `id` order (newest first), default limit 25, max 50. */
   @route("/search")
   @get
   @operationId("searchMessages")
   searchMessages(
     @query q: string,
+    /** Exclusive upper bound (`id < before`). */
     @query before?: MessageId,
     @query limit?: uint8,
     @query author?: UserId,

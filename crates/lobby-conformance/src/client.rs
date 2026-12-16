@@ -11,7 +11,8 @@ use lobby_protocol::{
     generated::{
         ErrorEnvelope, JoinOutcome, JoinRequest, LobbyInfo, MagicCodeRequest, MagicCodeRequested,
         MagicCodeVerify, Message, MessageEdit, MessagePage, MessageSend, Operation, PresenceSet,
-        ReactionEmoji, ReactionSet, RefreshRequest, SessionTokens, SseEvent, VerifyOutcome, paths,
+        ReactionEmoji, ReactionSet, RefreshRequest, SendNonce, SessionTokens, SseEvent,
+        VerifyOutcome, paths,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -304,7 +305,7 @@ impl ConformanceClient {
             &MessageSend {
                 attachment_ids: Vec::new(),
                 content,
-                nonce,
+                nonce: SendNonce::new(nonce.as_str()),
                 reply_to: None,
             },
             &[StatusCode::CREATED, StatusCode::OK],
@@ -520,7 +521,7 @@ impl ConformanceClient {
         Ok(SseStream {
             headers,
             bytes,
-            buf: String::new(),
+            buf: Vec::new(),
             validator: self.validator.clone(),
         })
     }
@@ -539,7 +540,7 @@ type ByteStream =
 pub struct SseStream {
     headers: HeaderMap,
     bytes: ByteStream,
-    buf: String,
+    buf: Vec<u8>,
     validator: Arc<Validator>,
 }
 
@@ -580,26 +581,31 @@ impl SseStream {
             }
             match self.bytes.next().await {
                 Some(Ok(chunk)) => {
-                    self.buf.push_str(&String::from_utf8_lossy(&chunk));
+                    self.buf.extend_from_slice(&chunk);
                 }
                 Some(Err(e)) => return Some(Err(ConformanceError::Http(e))),
-                None => {
-                    if self.buf.trim().is_empty() {
-                        return None;
-                    }
-                    let rest = std::mem::take(&mut self.buf);
-                    return Some(self.parse_frame(&rest));
-                }
+                None => return None,
             }
         }
     }
 
     fn take_frame(&mut self) -> Option<String> {
-        let normalized = self.buf.replace("\r\n", "\n");
-        if let Some(pos) = normalized.find("\n\n") {
-            let frame = normalized[..pos].to_owned();
-            self.buf = normalized[pos + 2..].to_owned();
-            return Some(frame);
+        let mut i = 0;
+        while i + 1 < self.buf.len() {
+            if self.buf[i] == b'\n' && self.buf[i + 1] == b'\n' {
+                let raw = self.buf.drain(..i + 2).collect::<Vec<u8>>();
+                return Some(String::from_utf8_lossy(&raw[..raw.len() - 2]).into_owned());
+            }
+            if i + 3 < self.buf.len()
+                && self.buf[i] == b'\r'
+                && self.buf[i + 1] == b'\n'
+                && self.buf[i + 2] == b'\r'
+                && self.buf[i + 3] == b'\n'
+            {
+                let raw = self.buf.drain(..i + 4).collect::<Vec<u8>>();
+                return Some(String::from_utf8_lossy(&raw[..raw.len() - 4]).into_owned());
+            }
+            i += 1;
         }
         None
     }

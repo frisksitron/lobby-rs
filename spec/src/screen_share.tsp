@@ -51,6 +51,7 @@ model InkRelay {
 }
 
 @route("/api/v1/connections/{connId}")
+@useAuth(BearerAuth)
 interface ScreenShareOps {
   @route("/screen-share")
   @post

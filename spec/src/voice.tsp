@@ -53,6 +53,7 @@ model VoiceEnded {
 }
 
 @route("/api/v1/connections/{connId}/voice")
+@useAuth(BearerAuth)
 interface Voice {
   @post
   @operationId("joinVoice")

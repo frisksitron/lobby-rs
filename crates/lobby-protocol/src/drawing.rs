@@ -7,7 +7,9 @@ use crate::{ShareId, UserId};
 
 /// Label of the server-offered unreliable unordered SCTP DataChannel carrying Ink JSON frames.
 pub const INK_CHANNEL_LABEL: &str = "ink";
-/// Maximum UTF-8 JSON size of a single Ink DataChannel message (`InkBatch` or `InkRelay`).
+/// Maximum UTF-8 JSON size of a single inbound `InkBatch` (leaves headroom for `InkRelay` wrap).
+pub const INK_MAX_BATCH_BYTES: usize = 3968;
+/// Maximum UTF-8 JSON size of a single Ink DataChannel message (`InkRelay` on the wire).
 pub const INK_MAX_MESSAGE_BYTES: usize = 4096;
 /// Drop outbound Ink batches on a peer's SCTP channel once its send buffer exceeds this size.
 pub const INK_BUFFERED_AMOUNT_MAX: usize = 32 * 1024;

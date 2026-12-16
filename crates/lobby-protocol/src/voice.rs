@@ -1,5 +1,5 @@
-//! Voice signalling payloads. The server is the only SDP offerer: it sends
-//! `RTC_OFFER` with the full mid table, the client answers with `RTC_ANSWER`.
+//! Voice signaling payloads. The server is the only SDP offerer: it emits `event: rtc_offer`
+//! with the full mid table, and the client answers via `POST /connections/{connId}/voice/answer`.
 
 use std::{fmt, num::NonZeroU32, time::Duration};
 
@@ -33,8 +33,8 @@ impl fmt::Debug for Sdp {
     }
 }
 
-/// `VOICE_JOIN` and `VOICE_STATE_SET`. The server normalizes: `deafened ⇒ muted`, and unmuting
-/// while Deafened also undeafens.
+/// Body of `POST /voice` and `PATCH /voice`. The server normalizes: `deafened => muted`, and
+/// unmuting while Deafened also undeafens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceFlags {
@@ -47,7 +47,7 @@ pub struct VoiceFlags {
 /// sender's VAD holds the flag through pauses itself; this only covers the gap.
 pub const SPEAKING_HANGOVER: Duration = Duration::from_millis(200);
 
-/// The server's `VOICE_SPEAKING`, to everyone, only while the Member is Active and not Muted.
+/// Server SSE `event: voice_speaking`, broadcast while the Member is Active and not Muted.
 /// The SFU decides it from the V flag of the Member's voice packets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +68,7 @@ pub enum TrackPurpose {
     WatchAudio,
 }
 
-/// `SCREEN_SHARE_START`. Starting while already sharing only updates `audio`: the quality stays.
+/// Body of `POST /screen-share`. Starting while already sharing updates `audio`; quality stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareStart {
@@ -126,8 +126,8 @@ pub struct RtcAnswer {
     pub sdp: Sdp,
 }
 
-/// `RTC_RESTART`: the client's media path broke (or its network changed) while the WebSocket
-/// lives. The SFU answers with an `RTC_OFFER` that restarts ICE; refused with
+/// Body of `POST /voice/restart`: the client's media path broke (or its network changed) while
+/// the SSE stream lives. The SFU answers with `event: rtc_offer` that restarts ICE; refused with
 /// `VOICE_NEGOTIATION_INVALID_STATE` unless the session is the sender's current, active one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,8 +173,8 @@ pub enum VoiceEndReason {
     Shutdown,
 }
 
-/// `VOICE_ENDED`: the client tears its media down. Never the answer to the client's own
-/// `VOICE_LEAVE`, whose outcome is its `ACK`.
+/// Server SSE `event: voice_ended`: the client tears its media down. Never emitted in response
+/// to the client's own `DELETE /voice`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceEnded {
@@ -182,7 +182,7 @@ pub struct VoiceEnded {
     pub reason: VoiceEndReason,
 }
 
-/// `WATCH_DROPPED`: to a Viewer, once a second while the SFU drops frames of the watched share
+/// Server SSE `event: watch_dropped`: sent to a Viewer once a second while the SFU drops frames
 /// because the Viewer's downlink is behind, or while a hole on the Sharer's uplink waits for the
 /// next keyframe. Those frames leave no hole the Viewer could see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,5 +190,6 @@ pub struct VoiceEnded {
 pub struct WatchDropped {
     pub frames: u32,
     /// The SFU's estimate of the Viewer's downlink, in bits per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downlink_bps: Option<u64>,
 }

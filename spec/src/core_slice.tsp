@@ -43,11 +43,13 @@ interface Auth {
 
   @route("/sign-out")
   @post
+  @useAuth(BearerAuth)
   @operationId("signOut")
   signOut(@body body: SignOutRequest): NoContentResponse | ErrorEnvelope;
 }
 
 @route("/api/v1/events")
+@useAuth(BearerAuth)
 interface Events {
   @get
   @operationId("streamEvents")
@@ -62,6 +64,7 @@ interface Events {
 }
 
 @route("/api/v1/connections/{connId}")
+@useAuth(BearerAuth)
 interface ConnectionCore {
   @route("/heartbeat")
   @post
@@ -70,10 +73,13 @@ interface ConnectionCore {
 }
 
 @route("/api/v1/messages")
+@useAuth(BearerAuth)
 interface MessagesCore {
+  /** Returns messages in ascending `id` order (oldest first), default limit 50, max 100. */
   @get
   @operationId("listMessages")
   listMessages(
+    /** Exclusive upper bound (`id < before`). */
     @query before?: MessageId,
     @query limit?: uint8,
   ): MessagePage | ErrorEnvelope;

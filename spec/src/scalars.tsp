@@ -36,23 +36,29 @@ scalar LobbyInstanceId extends string;
 @extension("x-lobby-examples-invalid", #["", "has space", "a/b"])
 scalar ConnId extends string;
 
-/** Client-chosen idempotency key (`POST /messages` requires 16-64 chars). */
+/** Client-chosen idempotency key returned on `Message` (1-64 chars). */
 @pattern("^[A-Za-z0-9_-]{1,64}$")
 @extension("x-lobby-examples-valid", #["nonce-0123456789abcdef", "n1"])
 @extension("x-lobby-examples-invalid", #["", "bad nonce", "a/b"])
 scalar Nonce extends string;
 
-/** Positive message sequence number in the Lobby's single chat. */
+/** Client-chosen idempotency key required by `POST /api/v1/messages` (16-64 chars). */
+@pattern("^[A-Za-z0-9_-]{16,64}$")
+@extension("x-lobby-examples-valid", #["nonce-0123456789abcdef"])
+@extension("x-lobby-examples-invalid", #["", "too-short", "bad nonce 0123456789"])
+scalar SendNonce extends string;
+
+/** Positive message sequence number in the Lobby's single chat (monotonic, `<= 2^53 - 1`). */
 @minValue(1)
 @extension("x-lobby-examples-valid", #[1, 42])
 @extension("x-lobby-examples-invalid", #[0, -1])
 scalar MessageId extends int64;
 
-/** Monotonic chat event log cursor (`0` before the first chat event). */
+/** Monotonic chat event log cursor (`0` before the first chat event, `<= 2^53 - 1`). */
 @minValue(0)
 scalar ChatCursor extends uint64;
 
-/** Positive server-assigned Voice session identifier. */
+/** Positive server-assigned Voice session identifier (monotonic, `<= 2^53 - 1`). */
 @minValue(1)
 @extension("x-lobby-examples-valid", #[1, 99])
 @extension("x-lobby-examples-invalid", #[0])
@@ -61,7 +67,7 @@ scalar VoiceSessionId extends uint64;
 /** Monotonic SDP offer revision within a Voice session. */
 scalar OfferRev extends uint32;
 
-/** Positive server-assigned Screen Share identifier. */
+/** Positive server-assigned Screen Share identifier (monotonic, `<= 2^53 - 1`). */
 @minValue(1)
 @extension("x-lobby-examples-valid", #[1, 7])
 @extension("x-lobby-examples-invalid", #[0])
@@ -83,10 +89,11 @@ scalar StrokeId extends uint32;
 @extension("x-lobby-examples-invalid", #[0])
 scalar NonZeroU32 extends uint32;
 
-/** Milliseconds since the Unix epoch. */
+/** Milliseconds since the Unix epoch (`<= 2^53 - 1`). */
 scalar UnixMs extends int64;
 
 /** Normalized email address (`local@domain.tld`, up to 254 chars). */
+@maxLength(254)
 @extension("x-lobby-examples-valid", #["alice@example.com", "a+tag@sub.example.org"])
 @extension("x-lobby-examples-invalid", #["", "alice", "@example.com", "alice@example"])
 scalar Email extends string;
@@ -144,8 +151,10 @@ scalar JoinTicket extends string;
 @secret
 scalar WaitToken extends string;
 
-/** Push subscription authentication token (generated secret newtype). */
+/** Push subscription authentication token (generated secret newtype, 1-512 chars). */
 @secret
+@minLength(1)
+@maxLength(512)
 scalar PushToken extends string;
 
 /** WebRTC Session Description Protocol payload. */
@@ -172,10 +181,13 @@ scalar RequesterLabel extends string;
 /** Reaction emoji string (Unicode grapheme or `7tv:<SevenTvId>`). Domain handler validates. */
 scalar ReactionEmoji extends string;
 
-/** Client-chosen opaque device identifier for push subscriptions. */
+/** Client-chosen opaque device identifier for push subscriptions (1-128 chars). */
+@pattern("^[A-Za-z0-9_.-]{1,128}$")
 scalar DeviceId extends string;
 
-/** Push relay HTTPS URL registered by a client device. */
+/** Push relay HTTPS URL registered by a client device (1-512 chars). */
+@minLength(1)
+@maxLength(512)
 scalar PushEndpoint extends string;
 
 /** WebRTC SDP media identifier (`a=mid:<mid>`). */

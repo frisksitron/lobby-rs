@@ -221,6 +221,28 @@ impl Validator {
             });
             return;
         };
+        if let Some(min_len) = obj.get("minLength").and_then(Value::as_u64)
+            && (s.chars().count() as u64) < min_len
+        {
+            errors.push(SchemaViolation {
+                path: path.to_owned(),
+                message: format!(
+                    "string length {} is less than minLength {min_len}",
+                    s.chars().count()
+                ),
+            });
+        }
+        if let Some(max_len) = obj.get("maxLength").and_then(Value::as_u64)
+            && (s.chars().count() as u64) > max_len
+        {
+            errors.push(SchemaViolation {
+                path: path.to_owned(),
+                message: format!(
+                    "string length {} exceeds maxLength {max_len}",
+                    s.chars().count()
+                ),
+            });
+        }
         if let Some(pat) = obj.get("pattern").and_then(Value::as_str)
             && let Some(re) = self.patterns.get(pat)
             && !re.is_match(s)
@@ -379,6 +401,8 @@ fn check_known_keywords(obj: &Map<String, Value>) -> Result<(), String> {
         "pattern",
         "minimum",
         "maximum",
+        "minLength",
+        "maxLength",
         "properties",
         "required",
         "enum",

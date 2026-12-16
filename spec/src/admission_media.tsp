@@ -35,6 +35,7 @@ model LobbyUpdate {
 }
 
 @route("/api/v1/users/me")
+@useAuth(BearerAuth)
 interface UsersMe {
   @patch(#{ implicitOptionality: false })
   @operationId("renameMe")
@@ -60,6 +61,7 @@ interface UsersMe {
 }
 
 @route("/api/v1/lobby")
+@useAuth(BearerAuth)
 interface LobbyAdmin {
   @route("/owner")
   @post
@@ -82,6 +84,7 @@ interface LobbyAdmin {
 }
 
 @route("/api/v1/access-requests/{id}")
+@useAuth(BearerAuth)
 interface AccessRequests {
   @route("/vouch")
   @post
@@ -95,6 +98,7 @@ interface AccessRequests {
 }
 
 @route("/api/v1/members/{id}")
+@useAuth(BearerAuth)
 interface MembersAdmin {
   @route("/remove")
   @post
@@ -103,6 +107,7 @@ interface MembersAdmin {
 }
 
 @route("/api/v1/uploads")
+@useAuth(BearerAuth)
 interface Uploads {
   @post
   @operationId("uploadAttachment")
@@ -116,8 +121,10 @@ interface Uploads {
   } | ErrorEnvelope;
 }
 
+/** Unauthenticated capability URLs serving uploaded media (see PROTOCOL.md §7). */
 @route("/media/{id}")
 interface Media {
+  /** Serves the blob with its sniffed MIME `Content-Type`; supports `HEAD`, `Range`/`If-Range` (`206`/`416`), `ETag`/`If-None-Match` (`304`), and `?download=1`. */
   @get
   @operationId("getMedia")
   getMedia(@path id: BlobId, @query download?: string): {
@@ -126,6 +133,7 @@ interface Media {
     @body body: bytes;
   } | ErrorEnvelope;
 
+  /** Serves the JPEG preview thumbnail; supports `HEAD` and `ETag`/`If-None-Match` (`304`). */
   @route("/preview")
   @get
   @operationId("getMediaPreview")

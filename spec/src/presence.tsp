@@ -17,6 +17,7 @@ model TypingStart {
 }
 
 @route("/api/v1/connections/{connId}")
+@useAuth(BearerAuth)
 interface ConnectionPresence {
   @route("/presence")
   @put

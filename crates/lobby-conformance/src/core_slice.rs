@@ -97,10 +97,9 @@ where
             ready.sync
         )));
     }
-    let expected_ready_id = format!("{}:{}", ready.lobby.instance_id, ready.cursor);
-    if ready_ev.id.as_deref() != Some(expected_ready_id.as_str()) {
+    if ready_ev.id.is_some() {
         return Err(ConformanceError::Assertion(format!(
-            "expected ready id {expected_ready_id:?}, got {:?}",
+            "event: ready must omit SSE id:, got {:?}",
             ready_ev.id
         )));
     }
@@ -249,7 +248,7 @@ where
         },
         other => {
             return Err(ConformanceError::Assertion(format!(
-                "expected event: chat(reactionSet), got {other:?}"
+                "expected event: chat(reaction_set), got {other:?}"
             )));
         }
     };

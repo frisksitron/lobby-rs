@@ -10,7 +10,11 @@ namespace Lobby;
 model EmoteAdd {
   name: EmoteName;
   sevenTvId: SevenTvId;
+  @minValue(1)
+  @maxValue(512)
   width: uint16;
+  @minValue(1)
+  @maxValue(512)
   height: uint16;
   animated?: boolean = false;
 }
@@ -39,6 +43,7 @@ model PushWakeup {
 }
 
 @route("/api/v1/emotes")
+@useAuth(BearerAuth)
 interface Emotes {
   @post
   @operationId("addEmote")
@@ -56,6 +61,7 @@ interface Emotes {
 }
 
 @route("/api/v1/push/subscription")
+@useAuth(BearerAuth)
 interface Push {
   @put
   @operationId("upsertPushSubscription")
