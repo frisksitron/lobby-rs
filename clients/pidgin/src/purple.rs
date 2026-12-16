@@ -10,7 +10,10 @@ use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void},
     ptr,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub const PURPLE_PLUGIN_MAGIC: c_uint = 5;
@@ -465,18 +468,49 @@ struct IdleTask {
 }
 
 static PENDING_IDLES: OnceLock<Mutex<HashMap<c_uint, usize>>> = OnceLock::new();
+static UNLOADING: AtomicBool = AtomicBool::new(false);
 
 fn pending_idles() -> &'static Mutex<HashMap<c_uint, usize>> {
     PENDING_IDLES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub fn mark_loaded() {
+    let _guard = pending_idles().lock().unwrap_or_else(|e| e.into_inner());
+    UNLOADING.store(false, Ordering::SeqCst);
+}
+
+/// Marks the plugin as unloading and cancels all queued GLib idle callbacks so no new idle
+/// callbacks can be scheduled after this returns.
+pub fn mark_unloading() {
+    let Some(api) = api() else {
+        UNLOADING.store(true, Ordering::SeqCst);
+        return;
+    };
+    let ids: Vec<c_uint> = {
+        let mut guard = pending_idles().lock().unwrap_or_else(|e| e.into_inner());
+        UNLOADING.store(true, Ordering::SeqCst);
+        guard.drain().map(|(id, _)| id).collect()
+    };
+    for id in ids {
+        unsafe {
+            (api.g_source_remove)(id);
+        }
+    }
+}
+
 /// Schedules a closure to run once on GLib's main loop thread (safe to call from any thread),
 /// associated with `owner` so pending sources can be removed on connection close or plugin unload.
 pub fn run_on_main_thread(owner: usize, f: impl FnOnce() + Send + 'static) {
+    if UNLOADING.load(Ordering::SeqCst) {
+        return;
+    }
     let Some(api) = api() else {
         return;
     };
     let mut guard = pending_idles().lock().unwrap_or_else(|e| e.into_inner());
+    if UNLOADING.load(Ordering::SeqCst) {
+        return;
+    }
     let boxed = Box::new(IdleTask {
         source_id: 0,
         task: Some(Box::new(f)),
