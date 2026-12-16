@@ -89,6 +89,11 @@ pub struct EventsConfig {
 #[serde(deny_unknown_fields)]
 pub struct DatabaseConfig {
     pub path: PathBuf,
+    /// Test-only: skip per-commit OS `fsync` (`redb::Durability::None`) so parallel integration
+    /// tests on Windows CI do not serialize behind NTFS `FlushFileBuffers`.
+    #[cfg(feature = "test-support")]
+    #[serde(skip)]
+    pub fast_writes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -226,6 +231,8 @@ impl Default for Config {
             },
             database: DatabaseConfig {
                 path: "./data/lobby.redb".into(),
+                #[cfg(feature = "test-support")]
+                fast_writes: false,
             },
             storage: StorageConfig {
                 blob_root: "./data/blobs".into(),

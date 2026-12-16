@@ -322,7 +322,7 @@ fn uncleanly_closed_server_redb_repairs_on_db_open() {
     let live = Database::builder()
         .create_with_backend(SnapshotBackend(Arc::clone(&bytes)))
         .unwrap();
-    super::init_fresh(&live).unwrap();
+    super::init_fresh(&live, false).unwrap();
     let expected_instance = {
         use redb::ReadableDatabase as _;
         let tx = live.begin_read().unwrap();

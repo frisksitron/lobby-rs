@@ -71,6 +71,14 @@ pub enum StartError {
 pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, StartError> {
     let cfg = Arc::new(cfg);
     let local_addr = sockets.tcp.local_addr().map_err(StartError::Bind)?;
+    #[cfg(feature = "test-support")]
+    let db = if cfg.database.fast_writes {
+        Db::open_fast(&cfg.database.path)
+    } else {
+        Db::open(&cfg.database.path)
+    }
+    .map_err(StartError::Db)?;
+    #[cfg(not(feature = "test-support"))]
     let db = Db::open(&cfg.database.path).map_err(StartError::Db)?;
     let tiers = Tiers::default();
     let blobs =

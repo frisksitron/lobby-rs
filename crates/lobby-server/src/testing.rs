@@ -42,6 +42,7 @@ pub fn test_config(data_dir: &Path) -> Config {
     cfg.lobby.name = "Test Lobby".into();
     cfg.http.bind = SocketAddr::from(([127, 0, 0, 1], 0));
     cfg.database.path = data_dir.join("lobby.redb");
+    cfg.database.fast_writes = true;
     cfg.storage.blob_root = data_dir.join("blobs");
     cfg.smtp.host = "127.0.0.1".into();
     cfg.smtp.port = 1025;
@@ -281,7 +282,7 @@ async fn seed_members_at(database: &Path, names: &[&str]) -> Vec<Profile> {
 }
 
 fn seed_members_sync(database: &Path, names: &[&str]) -> Vec<Profile> {
-    let db = crate::db::Db::open(database).expect("open the database");
+    let db = crate::db::Db::open_fast(database).expect("open the database");
     let tx = db.write().expect("begin write");
     let mut profiles = Vec::new();
     for name in names {
@@ -304,7 +305,7 @@ fn seed_members_sync(database: &Path, names: &[&str]) -> Vec<Profile> {
 
 async fn seed_history(config: &Config, author: &UserId, count: usize) {
     const SPACING_MS: i64 = 3 * 60 * 1000;
-    let db = crate::db::Db::open(&config.database.path).expect("open the database");
+    let db = crate::db::Db::open_fast(&config.database.path).expect("open the database");
     let tx = db.write().expect("begin write");
     let now = UnixMs::now();
     for i in 1..=count {

@@ -58,12 +58,25 @@ pub enum DbOpenError {
 #[derive(Clone)]
 pub struct Db {
     inner: Arc<Database>,
+    #[cfg(feature = "test-support")]
+    fast_writes: bool,
 }
 
 impl Db {
     /// Opens or initializes the `redb` file at `path`, refusing foreign files before writing a
     /// single byte, verifying the schema version, and running `redb`'s integrity check.
     pub fn open(path: &Path) -> Result<Db, DbOpenError> {
+        Self::open_inner(path, false)
+    }
+
+    /// Test-only: opens `path` with `redb::Durability::None` on write transactions so parallel
+    /// integration tests do not serialize behind OS `fsync` / `FlushFileBuffers`.
+    #[cfg(feature = "test-support")]
+    pub fn open_fast(path: &Path) -> Result<Db, DbOpenError> {
+        Self::open_inner(path, true)
+    }
+
+    fn open_inner(path: &Path, fast_writes: bool) -> Result<Db, DbOpenError> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|source| DbOpenError::Dir {
                 path: dir.to_owned(),
@@ -116,16 +129,23 @@ impl Db {
         };
 
         if !initialized {
-            init_fresh(&db).map_err(|e| DbOpenError::Open {
+            init_fresh(&db, fast_writes).map_err(|e| DbOpenError::Open {
                 path: path.to_owned(),
                 detail: e.to_string(),
             })?;
         } else {
             // Ensure tables added in newer versions exist on upgraded databases.
-            let tx = db.begin_write().map_err(|e| DbOpenError::Open {
+            let mut tx = db.begin_write().map_err(|e| DbOpenError::Open {
                 path: path.to_owned(),
                 detail: e.to_string(),
             })?;
+            if fast_writes {
+                tx.set_durability(redb::Durability::None)
+                    .map_err(|e| DbOpenError::Open {
+                        path: path.to_owned(),
+                        detail: e.to_string(),
+                    })?;
+            }
             schema::ensure_tables(&tx).map_err(|e| DbOpenError::Open {
                 path: path.to_owned(),
                 detail: e.to_string(),
@@ -144,8 +164,12 @@ impl Db {
             info!(path = %path.display(), "database repaired after unclean exit");
         }
         info!(path = %path.display(), fresh = !existed, "database ready");
+        #[cfg(not(feature = "test-support"))]
+        let _ = fast_writes;
         Ok(Db {
             inner: Arc::new(db),
+            #[cfg(feature = "test-support")]
+            fast_writes,
         })
     }
 
@@ -167,7 +191,14 @@ impl Db {
     }
 
     pub fn write(&self) -> Result<WriteTransaction, DbError> {
-        Ok(self.inner.begin_write()?)
+        #[cfg_attr(not(feature = "test-support"), allow(unused_mut))]
+        let mut tx = self.inner.begin_write()?;
+        #[cfg(feature = "test-support")]
+        if self.fast_writes {
+            tx.set_durability(redb::Durability::None)
+                .map_err(|e| DbError::Storage(e.to_string()))?;
+        }
+        Ok(tx)
     }
 
     pub fn ping(&self) -> bool {
@@ -283,8 +314,12 @@ fn verify_meta_tx(path: &Path, tx: &ReadTransaction) -> Result<bool, DbOpenError
     Ok(true)
 }
 
-fn init_fresh(db: &Database) -> Result<(), DbError> {
-    let tx = db.begin_write()?;
+fn init_fresh(db: &Database, fast_writes: bool) -> Result<(), DbError> {
+    let mut tx = db.begin_write()?;
+    if fast_writes {
+        tx.set_durability(redb::Durability::None)
+            .map_err(|e| DbError::Storage(e.to_string()))?;
+    }
     schema::ensure_tables(&tx)?;
     {
         let mut meta = tx.open_table(META)?;
