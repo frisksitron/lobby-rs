@@ -1,0 +1,28 @@
+[package]
+name = "lobby-pidgin"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+description = "Standalone Pidgin 2.14 (libpurple 2) protocol plugin for Lobby Protocol v1."
+
+[lib]
+name = "lobby_pidgin"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "pidgin-probe"
+path = "src/bin/probe.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "2.12", default-features = false, features = ["json", "native-tls"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "2.12", default-features = false, features = ["json", "tls", "native-certs"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

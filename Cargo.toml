@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
-# The check-deps negative fixture is its own workspace; vendored patches are not ours to lint.
-exclude = ["xtask/fixtures", "vendor"]
+# The check-deps negative fixture is its own workspace; vendored patches and standalone third-party
+# proof clients are not part of the main workspace.
+exclude = ["xtask/fixtures", "vendor", "clients/pidgin"]
 
 [workspace.package]
 version = "0.5.2"
