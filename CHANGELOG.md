@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 (2026-12-16)
+
+### Breaking
+
+- Replace WebSockets with REST and SSE
+
+### New
+
+- Add standalone Pidgin 2.14 plugin for Lobby Protocol v1
+
 ## 0.5.2 (2026-12-15)
 
 ### New
