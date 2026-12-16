@@ -1467,3 +1467,42 @@ fn keyboard_tabbing_navigates_settings_and_restores_focus(cx: &mut TestAppContex
         "mouse-driven Settings close returns focus to composer"
     );
 }
+
+/// A core-only Lobby (`capabilities: []`) hides Voice, Screen Share, Ink, and 7TV emote controls
+/// cleanly and remains usable in the 480x400 small window.
+#[gpui::test]
+fn chat_only_lobby_fits_small_window_without_optional_controls(cx: &mut TestAppContext) {
+    let w = common::scripted::in_lobby_with(
+        cx,
+        FakeBehavior {
+            me: "alice".into(),
+            members: vec![("bob".into(), Presence::Online)],
+            capabilities: Some(vec![]),
+            ..FakeBehavior::default()
+        },
+    );
+    resize(cx, &w.o, 480., 400.);
+    let window = Bounds::new(gpui::Point::default(), size(px(480.), px(400.)));
+    for name in ["feed", "composer"] {
+        let b = one(cx, &w.o, name);
+        assert!(
+            inside(b, window),
+            "{name} fits inside 480x400 small window: {b:?}"
+        );
+    }
+    // Open the narrow Members sheet and verify Voice / Share controls are absent.
+    click(cx, &w.o, "members-toggle");
+    assert!(!drawn(cx, &w.o, "voice-section"));
+    assert!(!drawn(cx, &w.o, "voice-join"));
+    assert!(!drawn(cx, &w.o, "share-screen"));
+    press(cx, &w.o, "escape");
+
+    // Live chat message arrives and renders cleanly in the 480x400 chat-only Lobby.
+    w.lobby
+        .emit(frames::message(1, "bob", "hello core lobby", "n-core-1"));
+    settle_until(cx, &w.o, "core chat message rendered", |m| {
+        m["lobby"]["feed"]
+            .as_array()
+            .is_some_and(|xs| xs.len() == 1 && xs[0]["text"] == "hello core lobby")
+    });
+}

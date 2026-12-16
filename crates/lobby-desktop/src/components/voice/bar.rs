@@ -29,6 +29,7 @@ pub struct VoiceCall {
     pub deafened: bool,
     pub members: usize,
     pub share: ShareControl,
+    pub can_share: bool,
     pub reconnecting: bool,
     pub mute_nudges: u32,
 }
@@ -61,6 +62,7 @@ pub fn voice_bar_model(state: &LobbyState) -> VoiceBarModel {
                         source: s.name.clone().into(),
                     },
                 },
+                can_share: state.capabilities.screen_share,
                 reconnecting,
                 mute_nudges: state.voice.mute_nudges,
             }),
@@ -173,6 +175,7 @@ mod tests {
             deafened: false,
             members: 1,
             share: ShareControl::Off,
+            can_share: true,
             reconnecting: false,
             mute_nudges: 0,
         };

@@ -594,3 +594,116 @@ fn emptying_cached_tail_while_has_older_clears_cache_instead_of_stranding() {
         .unwrap();
     assert!(store.load_lobby_cache(&one).unwrap().is_none());
 }
+
+/// Regression guard: committed CBOR shape snapshot of cached entities (`CachedLobbyRow` carrying
+/// `LobbyInfo`, `Member`, `Emote`, plus `Message`). Any field rename or structural drift breaks
+/// this test so `CACHE_SCHEMA_VERSION` is bumped rather than silently breaking existing caches.
+#[test]
+fn cached_entity_cbor_shape_snapshot() {
+    use super::codec::{decode, encode};
+    use super::schema::CachedLobbyRow;
+    use lobby_protocol::{Attachment, Emote, Preview, ReplyRef};
+
+    let me: UserId = "usr_0123456789abcdef01234567".parse().unwrap();
+    let blob: lobby_protocol::BlobId = "blb_0123456789abcdef01234567".parse().unwrap();
+    let row = CachedLobbyRow {
+        info: info("Snapshot Lobby", INST_A),
+        me: me.clone(),
+        members: vec![Member {
+            id: me.clone(),
+            username: "alice".parse().unwrap(),
+            avatar: Some(blob.clone()),
+            created_at: UnixMs(1_700_000_000_000),
+            presence: Presence::Offline,
+            voice: None,
+        }],
+        emotes: vec![Emote {
+            name: "KEKW".parse().unwrap(),
+            seven_tv_id: "01F6N3E8B000083C5C6K2B5Y9X".parse().unwrap(),
+            animated: true,
+            width: 32,
+            height: 32,
+            added_by: me.clone(),
+            created_at: UnixMs(1_700_000_000_001),
+        }],
+        cursor: 42,
+        oldest_cached: Some(1),
+        has_older: true,
+    };
+    let mut message = msg(1, &me, "hello :KEKW:");
+    message.attachments.push(Attachment {
+        id: blob.clone(),
+        name: "pic.png".into(),
+        mime_type: "image/png".into(),
+        size: 1234,
+        preview: Some(Preview {
+            width: 4,
+            height: 3,
+        }),
+    });
+    message.reply_to = Some(Box::new(ReplyRef {
+        id: MessageId::new(1).unwrap(),
+        author: Some(AuthorRef {
+            id: me.clone(),
+            username: "alice".into(),
+            avatar: Some(blob),
+            deactivated: false,
+        }),
+        content: Some("earlier".into()),
+        deleted: false,
+    }));
+    message.reactions.push(Reaction {
+        emoji: "👍".into(),
+        users: vec![me],
+    });
+
+    // Pin exact CBOR key sets for `CachedLobbyRow` and `Message` via round-tripped JSON values.
+    let row_bytes = encode(&row).expect("encode row");
+    let row_back: CachedLobbyRow = decode(&row_bytes).expect("decode row");
+    assert_eq!(row_back, row);
+    let row_val: serde_json::Value = decode(&row_bytes).expect("row as generic value");
+    let row_keys: BTreeSet<&str> = row_val
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        row_keys,
+        BTreeSet::from([
+            "cursor",
+            "emotes",
+            "has_older",
+            "info",
+            "me",
+            "members",
+            "oldest_cached",
+        ]),
+        "bump CACHE_SCHEMA_VERSION in store/schema.rs when changing CachedLobbyRow"
+    );
+
+    let msg_bytes = encode(&message).expect("encode message");
+    let msg_back: Message = decode(&msg_bytes).expect("decode message");
+    assert_eq!(msg_back, message);
+    let msg_val: serde_json::Value = decode(&msg_bytes).expect("message as generic value");
+    let msg_keys: BTreeSet<&str> = msg_val
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        msg_keys,
+        BTreeSet::from([
+            "attachments",
+            "author",
+            "content",
+            "createdAt",
+            "id",
+            "nonce",
+            "reactions",
+            "replyTo",
+        ]),
+        "bump CACHE_SCHEMA_VERSION in store/schema.rs when changing Message"
+    );
+}

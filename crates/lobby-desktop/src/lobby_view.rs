@@ -821,6 +821,14 @@ impl LobbyView {
     }
 
     pub fn open_emote_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .session
+            .read(cx)
+            .state()
+            .is_some_and(|s| s.capabilities.emotes_7tv)
+        {
+            return;
+        }
         open_emote_manager(
             self.session.clone(),
             self.emotes.clone(),
@@ -1325,7 +1333,11 @@ impl Render for LobbyView {
             share: self.share_settle_until().is_some_and(|until| now < until),
             ..Waits::of(state, now)
         };
-        let list_voice = voice_face(&model, waits, ready);
+        let list_voice = state
+            .capabilities
+            .voice
+            .then(|| voice_face(&model, waits, ready))
+            .flatten();
         let title_bar = self.title_bar(state, &placed, window, cx);
         let lobby = div()
             .id("lobby")

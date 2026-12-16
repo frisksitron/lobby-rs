@@ -250,11 +250,40 @@ pub struct SearchState {
     pub error: Option<String>,
 }
 
+/// Capabilities resolved from `LobbyInfo.capabilities` with the strict dependency ladder
+/// enforced (`voice` -> `screen_share` -> `ink`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Capabilities {
+    pub emotes_7tv: bool,
+    pub push: bool,
+    pub voice: bool,
+    pub screen_share: bool,
+    pub ink: bool,
+}
+
+impl Capabilities {
+    pub fn from_advertised(advertised: &[String]) -> Self {
+        let has = |name: &str| advertised.iter().any(|c| c == name);
+        let voice = has("voice");
+        let screen_share = voice && has("screen_share");
+        let ink = screen_share && has("ink");
+        Self {
+            emotes_7tv: has("emotes_7tv"),
+            push: has("push"),
+            voice,
+            screen_share,
+            ink,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LobbyState {
     pub phase: Phase,
     pub me: Option<UserId>,
     pub lobby: Option<LobbyInfo>,
+    /// Resolved capabilities advertised by the Lobby (re-read on every `ready` and `lobby_update`).
+    pub capabilities: Capabilities,
     /// Shared, so message, typing and media rounds neither compare nor copy the roster.
     pub members: Shared<BTreeMap<UserId, Member>>,
     /// Lobby-wide 7TV emotes, keyed by lowercase name.
@@ -294,6 +323,7 @@ impl Default for LobbyState {
             phase: Phase::Connecting { attempt: 0 },
             me: None,
             lobby: None,
+            capabilities: Capabilities::default(),
             members: Shared::default(),
             emotes: Shared::default(),
             chat: Shared::default(),
@@ -337,6 +367,7 @@ impl LobbyState {
         self.typing.clear();
         self.me = Some(ready.me.clone());
         self.account.email = Some(ready.email.clone());
+        self.capabilities = Capabilities::from_advertised(&ready.lobby.capabilities);
         self.lobby = Some(ready.lobby.clone());
         self.members = Shared::from(
             ready
@@ -423,6 +454,7 @@ impl LobbyState {
                 Applied::Nothing
             }
             LiveEvent::LobbyUpdate(lobby) => {
+                self.capabilities = Capabilities::from_advertised(&lobby.capabilities);
                 self.lobby = Some((**lobby).clone());
                 Applied::Nothing
             }
@@ -458,9 +490,11 @@ impl LobbyState {
                 .map(|e| (e.name.as_str().to_lowercase(), e))
                 .collect::<BTreeMap<_, _>>(),
         );
+        let capabilities = Capabilities::from_advertised(&cached.info.capabilities);
         let mut state = LobbyState {
             me: Some(cached.me),
             lobby: Some(cached.info),
+            capabilities,
             members,
             emotes,
             chat: Shared::from(cached.messages),
@@ -597,12 +631,14 @@ impl LobbyState {
         &'a self,
         watch: Option<&'a WatchUi>,
     ) -> impl Iterator<Item = (ShareId, DrawingEpoch)> + 'a {
+        let enabled = self.capabilities.ink;
         [
             watch.filter(|w| w.coming.is_none()).map(|w| &w.sharer),
             self.me.as_ref(),
         ]
         .into_iter()
         .flatten()
+        .filter(move |_| enabled)
         .filter_map(|user| self.share_of(user))
         .filter_map(|s| Some((s.share_id, s.drawing?)))
     }

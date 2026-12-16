@@ -1,7 +1,8 @@
 # Working in lobby-rs
 
-Rules for anyone changing this repository, human or agent. The code is the source of truth: there
-is no separate spec, and the Rust types in `lobby-protocol` are the wire contract.
+Rules for anyone changing this repository, human or agent. Lobby Protocol v1 is spec-first:
+TypeSpec sources in `spec/src/` compile to `spec/generated/openapi.json` (the wire contract) and
+generate `crates/lobby-protocol/src/generated.rs`, paired with normative `spec/PROTOCOL.md`.
 
 ## Product
 
@@ -29,6 +30,8 @@ is no separate spec, and the Rust types in `lobby-protocol` are the wire contrac
 - gpui appears only in `lobby-desktop`. axum appears only in `lobby-server` and `lobby-push`.
   `redb` appears only in `lobby-server` and `lobby-client`; `sqlx` must not appear.
 - `lobby-protocol` has no tokio, no reqwest and no IO. The server never depends on reqwest or cpal.
+  `lobby-conformance` is a black-box client and never depends on `lobby-server`, `axum`, `gpui`,
+  `redb`, `sqlx` or `cpal`.
 - rustls-graviola is the only rustls provider: `ring`, `aws-lc-rs` and `aws-lc-sys` must not appear.
 - Exact versions are pinned in the root `Cargo.toml`. Change a pin only on purpose.
 - A binary's `main` builds its Tokio runtime. Elsewhere only the two media threads build one: the
@@ -111,6 +114,7 @@ format, and `cargo xtask changelog` previews the entry.
 | Conventional commit subjects for `CHANGELOG.md` | `cargo xtask check-commits` |
 | Crate dependency graph & `rustls-graviola` only | `cargo xtask check-deps` |
 | No `pub async fn` on `lobby-client` outside `testing` | `cargo xtask check-api` |
+| TypeSpec, `openapi.json`, and `generated.rs` stay in sync | `cargo xtask check-spec` |
 | No `unsafe`, `MutexGuard` across `.await`, `dbg!`, `todo!`, etc. | `[workspace.lints]` + `cargo clippy -- -D warnings` |
 | Linux-only `#[cfg(target_os = "linux")]` compile & clippy parity | `cargo xtask check-linux` (WSL on Windows; CI Linux) |
 | Third-party crate licenses accepted in `packaging/notices/about.toml` | `cargo xtask check-notices` |
@@ -130,6 +134,7 @@ cargo xtask check-cfg
 cargo xtask check-commits  # the subjects since the last tag
 cargo xtask check-deps
 cargo xtask check-api
+cargo xtask check-spec
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace -- -D warnings  # the shipped build: no tests, no automation, no server test-support
 cargo clippy -p xtask --features drive --all-targets -- -D warnings  # scenario driver behind xtask/drive
@@ -140,7 +145,7 @@ cargo xtask check-notices # cargo-about license check (mandatory in `release` pr
 ```
 
 All of the checks in `cargo xtask gates` must pass with no warnings before a change is done.
-`cargo xtask gates` runs the first 16 commands above in order, prints each step's time and stops
+`cargo xtask gates` runs the first 17 commands above in order, prints each step's time and stops
 at the first failure. Before pushing a cross-platform desktop/UI change or cutting a release, also
 run `cargo xtask check-linux` (`cargo xtask release` runs `gates`, `check-linux`, `check-notices`,
 and the GitHub signing secret check automatically). Use the single workspace target directory

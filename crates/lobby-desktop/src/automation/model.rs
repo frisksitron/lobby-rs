@@ -272,6 +272,7 @@ fn lobby(origin: String, view: &Entity<LobbyView>, window: &Window, cx: &App) ->
             deafened,
             members,
             share,
+            can_share: _,
             reconnecting,
             mute_nudges,
         }) => json!({

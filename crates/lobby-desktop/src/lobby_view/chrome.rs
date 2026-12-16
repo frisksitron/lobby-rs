@@ -87,7 +87,8 @@ impl LobbyView {
                 cx.emit(LobbyViewEvent::Switch(pick))
             }),
         )
-        .icons(icons_of(self.icons.clone()));
+        .icons(icons_of(self.icons.clone()))
+        .emotes_enabled(state.capabilities.emotes_7tv);
         let updates = div().children(
             crate::updates::AppUpdates::bar_control(window, cx)
                 .map(|pill| pill.icon_only(placed.narrow && self.page.is_none())),

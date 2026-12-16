@@ -155,6 +155,7 @@ pub struct LobbySwitcher {
     entries: Vec<SwitcherEntry>,
     on_pick: Callback<SwitcherPick>,
     icons: IconOf,
+    emotes_enabled: bool,
 }
 
 impl LobbySwitcher {
@@ -168,7 +169,13 @@ impl LobbySwitcher {
             entries,
             on_pick,
             icons: no_icons(),
+            emotes_enabled: true,
         }
+    }
+
+    pub fn emotes_enabled(mut self, enabled: bool) -> Self {
+        self.emotes_enabled = enabled;
+        self
     }
 
     pub fn icons(mut self, icons: IconOf) -> Self {
@@ -297,6 +304,7 @@ impl RenderOnce for LobbySwitcher {
                     &state,
                     reveal,
                     &self.on_pick,
+                    self.emotes_enabled,
                     window,
                     cx,
                 ))
@@ -354,6 +362,7 @@ fn lobby_menu(
     state: &Entity<LobbyMenu>,
     reveal: Reveal,
     on_pick: &Callback<SwitcherPick>,
+    emotes_enabled: bool,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -388,7 +397,7 @@ fn lobby_menu(
             .label(copy::REMOVE)
             .on_click(act(LobbyAction::RemoveIcon))
     });
-    let emotes = entry.current.then(|| {
+    let emotes = (entry.current && emotes_enabled).then(|| {
         card_line("lobby-menu-emotes", "7TV Emotes…", false, cx).map(|b| {
             if off {
                 dim(b.tooltip(copy::SIGN_IN_FIRST))

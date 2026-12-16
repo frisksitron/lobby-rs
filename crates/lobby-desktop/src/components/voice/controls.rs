@@ -158,7 +158,7 @@ pub(crate) fn voice_list_row(
     let well = ui::voice_control_well();
     let pill_w = leave_pill_width(active);
     let well_bg = well.alpha(well.a * (active * 1.5).clamp(0., 1.));
-    let ([mute, deafen, share], nudges) = match face {
+    let (mute, deafen, share, nudges) = match face {
         VoiceFace::Join(join) => {
             let row = join_voice_row(join, radius, active, join_hover, cx)
                 .on_click(single_clicks_only(&actions.join));
@@ -234,13 +234,14 @@ pub(crate) fn voice_list_row(
                 .child(ghost_controls)
                 .into_any_element();
         }
-        VoiceFace::Connecting => (connecting_keys(), 0),
+        VoiceFace::Connecting => {
+            let [m, d, s] = connecting_keys();
+            (m, d, Some(s), 0)
+        }
         VoiceFace::Controls { voice, waits } => {
             let press = ui::PressLink::new((motion_key, "deafen-press"), window, cx);
-            (
-                voice_keys(&voice, waits, actions, &press, cx),
-                voice.mute_nudges,
-            )
+            let (m, d, s) = voice_keys(&voice, waits, actions, &press, cx);
+            (m, d, s, voice.mute_nudges)
         }
     };
     let ring_opacity = join_ring_opacity(active);
@@ -294,7 +295,7 @@ pub(crate) fn voice_list_row(
         .when(active < 1., |d| d.opacity(active))
         .child(mute_slot(mute, nudges, cx))
         .child(deafen)
-        .child(share_slot(share, share_hint, window, cx));
+        .children(share.map(|s| share_slot(s, share_hint, window, cx)));
     div()
         .id("voice-controls")
         .debug_selector(|| "voice-controls".into())
@@ -384,12 +385,13 @@ fn voice_keys(
     actions: &VoiceBarActions,
     deafen_press: &ui::PressLink,
     cx: &App,
-) -> [ui::Button; 3] {
+) -> (ui::Button, ui::Button, Option<ui::Button>) {
     let unmute_wait = waits.unmute;
     let VoiceCall {
         muted,
         deafened,
         ref share,
+        can_share,
         reconnecting,
         ..
     } = *voice;
@@ -435,12 +437,14 @@ fn voice_keys(
         })
         .presses(deafen_press)
         .on_click(single_clicks_only(&actions.deafen));
-    let share_key = share_button(share, reconnecting, actions, cx)
-        .when(waits.share && matches!(share, ShareControl::Off), |b| {
-            b.disabled(true)
-        })
-        .toggled(!matches!(share, ShareControl::Off));
-    [mute, deafen, share_key]
+    let share_key = can_share.then(|| {
+        share_button(share, reconnecting, actions, cx)
+            .when(waits.share && matches!(share, ShareControl::Off), |b| {
+                b.disabled(true)
+            })
+            .toggled(!matches!(share, ShareControl::Off))
+    });
+    (mute, deafen, share_key)
 }
 
 fn share_button(

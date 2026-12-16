@@ -15,12 +15,46 @@ use std::{
     time::Duration,
 };
 
-use lobby_protocol::SessionTokens;
+use lobby_protocol::{AccessToken, RefreshToken, SessionTokens, UnixMs};
+use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "android"))]
 use sha2::{Digest as _, Sha256};
 use tokio::sync::oneshot;
 
 use crate::LobbyOrigin;
+
+/// Dedicated on-disk/keychain token format decoupled from wire DTO regeneration so wire edits
+/// cannot silently invalidate existing logins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredTokens {
+    access_token: AccessToken,
+    access_expires_at: UnixMs,
+    refresh_token: RefreshToken,
+    refresh_expires_at: UnixMs,
+}
+
+impl From<&SessionTokens> for StoredTokens {
+    fn from(t: &SessionTokens) -> Self {
+        Self {
+            access_token: t.access_token.clone(),
+            access_expires_at: t.access_expires_at,
+            refresh_token: t.refresh_token.clone(),
+            refresh_expires_at: t.refresh_expires_at,
+        }
+    }
+}
+
+impl From<StoredTokens> for SessionTokens {
+    fn from(t: StoredTokens) -> Self {
+        Self {
+            access_token: t.access_token,
+            access_expires_at: t.access_expires_at,
+            refresh_token: t.refresh_token,
+            refresh_expires_at: t.refresh_expires_at,
+        }
+    }
+}
 
 /// A keychain call slower than this counts as unavailable.
 const STORE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,16 +118,18 @@ fn unavailable(e: keyring::Error) -> TokenStoreError {
 impl TokenStore for KeyringTokenStore {
     fn load(&self, origin: &LobbyOrigin) -> Result<Option<SessionTokens>, TokenStoreError> {
         match self.entry(origin)?.get_password() {
-            Ok(json) => serde_json::from_str(&json).map(Some).map_err(|e| {
-                TokenStoreError::Unavailable(format!("stored tokens are unreadable: {e}"))
-            }),
+            Ok(json) => serde_json::from_str::<StoredTokens>(&json)
+                .map(|t| Some(SessionTokens::from(t)))
+                .map_err(|e| {
+                    TokenStoreError::Unavailable(format!("stored tokens are unreadable: {e}"))
+                }),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(unavailable(e)),
         }
     }
 
     fn save(&self, origin: &LobbyOrigin, tokens: &SessionTokens) -> Result<(), TokenStoreError> {
-        let json = serde_json::to_string(tokens).expect("tokens serialize");
+        let json = serde_json::to_string(&StoredTokens::from(tokens)).expect("tokens serialize");
         self.entry(origin)?.set_password(&json).map_err(unavailable)
     }
 
@@ -339,5 +375,20 @@ mod tests {
             Some(newest),
             "the newer save lands after the clear made before it"
         );
+    }
+
+    /// Regression guard: historical keychain JSON must always decode into `StoredTokens`.
+    #[test]
+    fn historical_keychain_json_decodes() {
+        const FIXTURE: &str = r#"{"accessToken":"atk_legacy_123","accessExpiresAt":1792000900000,"refreshToken":"rtk_legacy_456","refreshExpiresAt":1794592000000}"#;
+        let stored: StoredTokens =
+            serde_json::from_str(FIXTURE).expect("historical keychain fixture decodes");
+        let tokens = SessionTokens::from(stored);
+        assert_eq!(tokens.access_token.expose(), "atk_legacy_123");
+        assert_eq!(tokens.access_expires_at, UnixMs(1_792_000_900_000));
+        assert_eq!(tokens.refresh_token.expose(), "rtk_legacy_456");
+        assert_eq!(tokens.refresh_expires_at, UnixMs(1_794_592_000_000));
+        let roundtrip = serde_json::to_string(&StoredTokens::from(&tokens)).unwrap();
+        assert_eq!(roundtrip, FIXTURE);
     }
 }

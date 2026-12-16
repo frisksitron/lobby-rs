@@ -1033,6 +1033,11 @@ impl ComposerView {
         let emote_bounds = self.emote_button_bounds.clone();
         let emote_down_bounds = emote_bounds.clone();
         let emote_key_bounds = emote_bounds.clone();
+        let emotes_7tv = self
+            .session
+            .read(cx)
+            .state()
+            .is_some_and(|s| s.capabilities.emotes_7tv);
         let emote_btn = div()
             .on_prepaint(move |bounds, _, _| emote_bounds.set(Some(bounds)))
             .on_mouse_down(
@@ -1044,11 +1049,19 @@ impl ComposerView {
             )
             .child(composer_key(
                 ui::Button::new("emote-button")
-                    .accessibility_label("Emoji & emotes")
+                    .accessibility_label(if emotes_7tv {
+                        "Emoji & emotes"
+                    } else {
+                        "Emoji"
+                    })
                     .icon(IconName::FaceGrinning)
                     .size(ui::Size::Dock)
                     .text_color(ink)
-                    .tooltip("Emoji & 7TV emotes")
+                    .tooltip(if emotes_7tv {
+                        "Emoji & 7TV emotes"
+                    } else {
+                        "Emoji"
+                    })
                     .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
                         if ev.is_keyboard() {
                             cx.emit(ComposerEvent::OpenEmotePicker(emote_key_bounds.get()));

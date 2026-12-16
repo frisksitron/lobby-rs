@@ -86,8 +86,8 @@ pub use seventv::{
     sanitize_emote_name,
 };
 pub use state::{
-    AccountOp, History, LobbyState, Older, OwnerAction, PendingMessage, SearchState, Shortfall,
-    StrainCause, StrainRole, StrainWarning, VoicePhase, WatchUi,
+    AccountOp, Capabilities, History, LobbyState, Older, OwnerAction, PendingMessage, SearchState,
+    Shortfall, StrainCause, StrainRole, StrainWarning, VoicePhase, WatchUi,
 };
 pub use store::{ClientStore, LoadedLobbyCache, OpenedStore, schema::SavedBannerMeta};
 pub use task::{ClientTask, TaskGone};

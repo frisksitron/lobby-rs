@@ -190,3 +190,43 @@ fn from_cache_refreshes_author_names_and_deactivated_flag() {
     assert!(!state.chat[&m1.id].author.deactivated);
     assert!(state.chat[&m2.id].author.deactivated);
 }
+
+#[test]
+fn capabilities_enforce_the_strict_dependency_ladder() {
+    let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+
+    assert_eq!(Capabilities::from_advertised(&[]), Capabilities::default());
+    // `screen_share` and `ink` cannot be enabled without `voice`.
+    assert_eq!(
+        Capabilities::from_advertised(&s(&["screen_share", "ink"])),
+        Capabilities::default()
+    );
+    // `ink` cannot be enabled without `screen_share`.
+    assert_eq!(
+        Capabilities::from_advertised(&s(&["voice", "ink"])),
+        Capabilities {
+            voice: true,
+            ..Capabilities::default()
+        }
+    );
+    // Independent axes (`emotes_7tv`, `push`) work without `voice`.
+    assert_eq!(
+        Capabilities::from_advertised(&s(&["emotes_7tv", "push"])),
+        Capabilities {
+            emotes_7tv: true,
+            push: true,
+            ..Capabilities::default()
+        }
+    );
+    // Full ladder enables all three.
+    assert_eq!(
+        Capabilities::from_advertised(&s(&["emotes_7tv", "ink", "push", "screen_share", "voice"])),
+        Capabilities {
+            emotes_7tv: true,
+            push: true,
+            voice: true,
+            screen_share: true,
+            ink: true,
+        }
+    );
+}

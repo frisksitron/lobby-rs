@@ -116,7 +116,8 @@ pub fn member_groups(state: &LobbyState) -> MemberGroups {
         let sharing = voice.is_some() && state.share_of(&m.id).is_some();
         let is_me = Some(&m.id) == me;
         // One's own share is shown from this computer: the Lobby's word is not needed.
-        let shows = voice.is_some()
+        let shows = state.capabilities.screen_share
+            && voice.is_some()
             && if is_me {
                 state.share.sharing.is_some()
             } else {

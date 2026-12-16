@@ -529,6 +529,11 @@ impl Render for EmotePickerView {
                     .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
             );
 
+        let emotes_7tv = self
+            .session
+            .read(cx)
+            .state()
+            .is_some_and(|s| s.capabilities.emotes_7tv);
         let search_row = div()
             .flex()
             .items_center()
@@ -563,7 +568,7 @@ impl Render for EmotePickerView {
                         ),
                     ),
             )
-            .child(
+            .children(emotes_7tv.then(|| {
                 ui::Button::new("picker-manage-emotes")
                     .size(ui::Size::Bar)
                     .icon(IconName::Plus)
@@ -572,8 +577,8 @@ impl Render for EmotePickerView {
                     .text_color(muted)
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(EmotePickerEvent::Manage);
-                    })),
-            );
+                    }))
+            }));
 
         div()
             .w_full()

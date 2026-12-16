@@ -385,10 +385,32 @@ impl Session {
             Intent::AttachFailed(e) => self.attach_refused(&e),
             Intent::RetryAttachment(id) => self.retry_attachment(id),
             Intent::RemoveAttachment(id) => self.remove_attachment(id),
-            Intent::JoinVoice { media, volumes } => self.join_voice(*media, volumes, now),
-            Intent::LeaveVoice => self.leave_voice(now),
-            Intent::ToggleMute => self.toggle_mute(now),
-            Intent::ToggleDeafen => self.toggle_deafen(now),
+            Intent::JoinVoice { media, volumes } => {
+                if !self.state.capabilities.voice {
+                    self.raise(IssueKind::VoiceRefused, "This Lobby doesn't support Voice.");
+                } else {
+                    self.join_voice(*media, volumes, now);
+                }
+            }
+            Intent::LeaveVoice => {
+                if self.state.capabilities.voice {
+                    self.leave_voice(now);
+                }
+            }
+            Intent::ToggleMute => {
+                if !self.state.capabilities.voice {
+                    self.raise(IssueKind::VoiceRefused, "This Lobby doesn't support Voice.");
+                } else {
+                    self.toggle_mute(now);
+                }
+            }
+            Intent::ToggleDeafen => {
+                if !self.state.capabilities.voice {
+                    self.raise(IssueKind::VoiceRefused, "This Lobby doesn't support Voice.");
+                } else {
+                    self.toggle_deafen(now);
+                }
+            }
             Intent::MemberVolume { user, volume } => self.set_member_volume(user, volume),
             Intent::ShareVolume(volume) => self.set_share_volume(volume),
             Intent::ChooseDevice { kind, choice } => self.choose_device(kind, choice),
@@ -396,15 +418,61 @@ impl Session {
                 source,
                 quality,
                 audio,
-            } => self.start_share(source, quality, audio, now),
-            Intent::SetShareAudio(audio) => self.set_share_audio(audio, now),
-            Intent::StopShare => self.stop_share(now),
-            Intent::Watch(sharer) => self.watch(&sharer, now),
-            Intent::Unwatch => self.unwatch(now),
-            Intent::SetDrawing(enabled) => self.set_drawing(enabled, now),
-            Intent::PenDown { share, at } => self.pen_down(share, at, now),
-            Intent::PenTo(at) => self.pen_to(at, now),
-            Intent::PenUp(at) => self.pen_up(at, now),
+            } => {
+                if !self.state.capabilities.screen_share {
+                    self.raise(
+                        IssueKind::ShareFailed,
+                        "This Lobby doesn't support Screen Share.",
+                    );
+                } else {
+                    self.start_share(source, quality, audio, now);
+                }
+            }
+            Intent::SetShareAudio(audio) => {
+                if self.state.capabilities.screen_share {
+                    self.set_share_audio(audio, now);
+                }
+            }
+            Intent::StopShare => {
+                if self.state.capabilities.screen_share {
+                    self.stop_share(now);
+                }
+            }
+            Intent::Watch(sharer) => {
+                if !self.state.capabilities.screen_share {
+                    self.raise(
+                        IssueKind::ShareFailed,
+                        "This Lobby doesn't support Screen Share.",
+                    );
+                } else {
+                    self.watch(&sharer, now);
+                }
+            }
+            Intent::Unwatch => {
+                if self.state.capabilities.screen_share {
+                    self.unwatch(now);
+                }
+            }
+            Intent::SetDrawing(enabled) => {
+                if self.state.capabilities.ink {
+                    self.set_drawing(enabled, now);
+                }
+            }
+            Intent::PenDown { share, at } => {
+                if self.state.capabilities.ink {
+                    self.pen_down(share, at, now);
+                }
+            }
+            Intent::PenTo(at) => {
+                if self.state.capabilities.ink {
+                    self.pen_to(at, now);
+                }
+            }
+            Intent::PenUp(at) => {
+                if self.state.capabilities.ink {
+                    self.pen_up(at, now);
+                }
+            }
             Intent::SetDnd(on) => self.set_dnd(on, now),
             Intent::SetIdle(idle) => self.set_idle(idle, now),
             Intent::Vouch(id) => self.decide(&id, true),
@@ -417,8 +485,26 @@ impl Session {
             Intent::SetIcon(path) => self.set_icon(path),
             Intent::SetIconBytes(bytes) => self.set_icon_bytes(bytes),
             Intent::RemoveIcon => self.remove_icon(),
-            Intent::AddEmote(add) => self.request(Op::AddEmote(add)),
-            Intent::RemoveEmote(name) => self.request(Op::RemoveEmote(name)),
+            Intent::AddEmote(add) => {
+                if !self.state.capabilities.emotes_7tv {
+                    self.raise(
+                        IssueKind::EmoteFailed,
+                        "This Lobby doesn't support 7TV emotes.",
+                    );
+                } else {
+                    self.request(Op::AddEmote(add));
+                }
+            }
+            Intent::RemoveEmote(name) => {
+                if !self.state.capabilities.emotes_7tv {
+                    self.raise(
+                        IssueKind::EmoteFailed,
+                        "This Lobby doesn't support 7TV emotes.",
+                    );
+                } else {
+                    self.request(Op::RemoveEmote(name));
+                }
+            }
             Intent::LeaveLobby => self.leave_lobby_request(),
             Intent::HandOverAndLeave(heir) => self.hand_over_and_leave(heir),
             Intent::RetryNow => self.conn.retry_now(),
