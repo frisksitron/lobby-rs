@@ -158,7 +158,7 @@ async fn the_send_throttle_follows_the_rate_limits_switch() {
 
     let env = TestServer::start_with_members(&["alice"], |c| {
         c.http.rate_limits = true;
-        c.ws.send_every = SEND_EVERY_NEVER;
+        c.events.send_every = SEND_EVERY_NEVER;
     })
     .await;
     let (_sse, token) = member(&env, "alice").await;
@@ -384,12 +384,12 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
         .await;
         assert_eq!(res.status, 204, "{}", res.body);
     }
-    let ev = next_chat_event(&mut a, "reactionSet").await;
-    let _ = next_chat_event(&mut b, "reactionSet").await;
+    let ev = next_chat_event(&mut a, "reaction_set").await;
+    let _ = next_chat_event(&mut b, "reaction_set").await;
     assert_eq!(
         ev["event"],
         json!({
-            "kind": "reactionSet",
+            "kind": "reaction_set",
             "messageId": reply_id,
             "userId": &bob_id,
             "emoji": "👍",
@@ -407,8 +407,8 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
     )
     .await;
     assert_eq!(res.status, 204, "{}", res.body);
-    let ev = next_chat_event(&mut b, "reactionSet").await;
-    let _ = next_chat_event(&mut a, "reactionSet").await;
+    let ev = next_chat_event(&mut b, "reaction_set").await;
+    let _ = next_chat_event(&mut a, "reaction_set").await;
     assert_eq!(ev["event"]["userId"], alice_id.as_str());
     assert_eq!(ev["event"]["active"], true);
 
@@ -421,7 +421,7 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
     )
     .await;
     assert_eq!(res.status, 204, "{}", res.body);
-    let ev = next_chat_event(&mut a, "reactionSet").await;
+    let ev = next_chat_event(&mut a, "reaction_set").await;
     assert_eq!(ev["event"]["userId"], bob_id.as_str());
     assert_eq!(ev["event"]["active"], false);
 
@@ -635,7 +635,7 @@ async fn emotes_sync_live_and_work_as_reactions() {
     )
     .await;
     assert_eq!(react.status, 204, "{}", react.body);
-    let updated = next_chat_event(&mut a, "reactionSet").await;
+    let updated = next_chat_event(&mut a, "reaction_set").await;
     assert_eq!(updated["event"]["emoji"], "7tv:01F6MQ33FG000FFJ97ZB8MWV52");
 
     // Any Member can remove an emote; everyone receives emote_removed.

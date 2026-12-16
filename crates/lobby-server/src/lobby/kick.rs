@@ -60,4 +60,8 @@ impl Kick {
     pub async fn kicked(&self) {
         self.token.cancelled().await;
     }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.token.is_cancelled()
+    }
 }

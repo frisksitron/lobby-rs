@@ -112,8 +112,7 @@ impl World {
         let name = s.header.lobby_name.clone();
         let tweak = |c: &mut lobby_server::Config| {
             if let Some(every) = heartbeat {
-                c.ws.ping_interval = every;
-                c.ws.pong_timeout = every * 10;
+                c.events.heartbeat_interval = every;
             }
             if let Some(email) = &bootstrap {
                 c.auth.bootstrap_email = email.clone();

@@ -115,11 +115,30 @@ async fn next_sse_item(mut state: StreamState) -> Option<(Result<Event, Infallib
         return None;
     }
     // 1. Direct-stream `ready` + replayed `chat` events before reading the bounded live queue.
-    if let Some(frame) = state.initial.pop_front() {
+    // If already kicked (e.g. shutdown during a large delta replay), skip remaining replay frames.
+    if state.kick.is_cancelled() {
+        state.initial.clear();
+    } else if let Some(frame) = state.initial.pop_front() {
         return Some((Ok(sse_event_from_frame(frame)), state));
     }
 
     loop {
+        // Flush any already-queued live frames (e.g. `voice_ended` queued just before kick)
+        // before emitting `event: closed`.
+        if state.kick.is_cancelled() {
+            while let Ok(frame) = state.rx.try_recv() {
+                if frame
+                    .chat_cursor
+                    .is_some_and(|c| state.replay_through > 0 && c <= state.replay_through)
+                {
+                    continue;
+                }
+                return Some((Ok(sse_event_from_frame(frame)), state));
+            }
+            state.done = true;
+            return Some((Ok(closed_event(state.kick.reason().sse_reason())), state));
+        }
+
         let (last_beat, auth_deadline) = state.heartbeat.snapshot();
         let hb_deadline = last_beat + state.heartbeat_timeout;
         let auth_wait = Duration::from_millis(
@@ -128,31 +147,27 @@ async fn next_sse_item(mut state: StreamState) -> Option<(Result<Event, Infallib
 
         enum Action {
             Frame(SseFrame),
-            Closed(ClosedReason),
+            KickFired,
+            TimedOut(CloseReason),
             RefreshTimers,
         }
 
         let action = tokio::select! {
             biased;
-            _ = state.kick.kicked() => Action::Closed(state.kick.reason().sse_reason()),
             maybe = state.rx.recv() => match maybe {
                 Some(frame) => Action::Frame(frame),
-                None => Action::Closed(state.kick.reason().sse_reason()),
+                None => Action::KickFired,
             },
+            _ = state.kick.kicked() => Action::KickFired,
             frame = state.ephemeral.pop() => Action::Frame(frame),
             _ = state.heartbeat.notified() => Action::RefreshTimers,
-            _ = sleep_until(hb_deadline) => {
-                state.kick.kick(CloseReason::HeartbeatTimeout);
-                Action::Closed(ClosedReason::HeartbeatTimeout)
-            }
-            _ = sleep(auth_wait) => {
-                state.kick.kick(CloseReason::AuthExpired);
-                Action::Closed(ClosedReason::AuthExpired)
-            }
+            _ = sleep_until(hb_deadline) => Action::TimedOut(CloseReason::HeartbeatTimeout),
+            _ = sleep(auth_wait) => Action::TimedOut(CloseReason::AuthExpired),
         };
 
         match action {
             Action::RefreshTimers => continue,
+            Action::KickFired => continue,
             Action::Frame(frame) => {
                 if frame
                     .chat_cursor
@@ -162,9 +177,13 @@ async fn next_sse_item(mut state: StreamState) -> Option<(Result<Event, Infallib
                 }
                 return Some((Ok(sse_event_from_frame(frame)), state));
             }
-            Action::Closed(reason) => {
-                state.done = true;
-                return Some((Ok(closed_event(reason)), state));
+            Action::TimedOut(why) => {
+                state.kick.kick(why);
+                state
+                    ._unregister
+                    .lobby
+                    .unregister(&state._unregister.user, state._unregister.conn_id);
+                continue;
             }
         }
     }
@@ -208,11 +227,11 @@ pub(crate) async fn stream(
 
     let client_sync = parse_last_event_id(&headers);
     let conn_id = app.conns.next_id();
-    let heartbeat_interval = app.cfg.ws.ping_interval;
+    let heartbeat_interval = app.cfg.events.heartbeat_interval;
     let heartbeat_ms = u32::try_from(heartbeat_interval.as_millis())
         .unwrap_or(10_000)
         .max(50);
-    let heartbeat_timeout = heartbeat_interval.saturating_mul(5) / 2;
+    let heartbeat_timeout = Duration::from_millis(u64::from(heartbeat_ms)).saturating_mul(5) / 2;
 
     let mut registered = None;
     for attempt in 0..=SYNC_STALE_RETRIES {
@@ -223,7 +242,7 @@ pub(crate) async fn stream(
             .await?;
 
         let kick = Kick::child_of(&app.conns.tier.token);
-        let (tx, rx) = mpsc::channel::<SseFrame>(app.cfg.ws.outbound_queue);
+        let (tx, rx) = mpsc::channel::<SseFrame>(app.cfg.events.outbound_queue);
         let ephemeral = SseEphemeralQueue::new(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
         let heartbeat = Arc::new(SseHeartbeat::new(Instant::now(), who.access_expires_at));
         let sse_conn = SseConn {
@@ -593,6 +612,9 @@ pub(crate) async fn update_screen_share(
     AppJson(req): AppJson<ShareUpdate>,
 ) -> Result<StatusCode, ApiError> {
     let server_conn = parse_conn_id(&conn_id)?;
+    if req.drawing == Some(true) && !app.lobby.has_capability("ink") {
+        return Err(ApiError::not_found("Not found"));
+    }
     let now = Instant::now();
     if let Err(retry_at) = app.limits.try_acquire_member(
         Operation::UpdateScreenShare.path(),

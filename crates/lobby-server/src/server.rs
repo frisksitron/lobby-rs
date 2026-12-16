@@ -105,10 +105,12 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
     let sink: sfu::EventSink = Box::new(move |ev| {
         sink_lobby.on_sfu_event(ev, tokio::time::Instant::now());
     });
+    let mut sfu_cfg = cfg.sfu.clone();
+    sfu_cfg.ink_enabled = lobby.has_capability("ink");
     let sfu = SfuThread::spawn(
         sockets.udp,
         sockets.sfu_tcp,
-        cfg.sfu.clone(),
+        sfu_cfg,
         sfu_inbox,
         sink,
         tiers.services.token.clone(),
@@ -278,6 +280,12 @@ fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
                 });
                 caps.sort();
                 caps.dedup();
+                // Enforce the strict capability ladder: ink => screen_share => voice.
+                if !caps.iter().any(|c| c == "voice") {
+                    caps.retain(|c| c != "screen_share" && c != "ink");
+                } else if !caps.iter().any(|c| c == "screen_share") {
+                    caps.retain(|c| c != "ink");
+                }
                 caps
             },
         },
@@ -285,7 +293,7 @@ fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
         access_requests: db::admission::pending(db)?,
         emotes: db::emotes::list(db)?,
         cursor: db::messages::current_cursor(db)?,
-        send_every: cfg.ws.send_every,
+        send_every: cfg.events.send_every,
     })
 }
 

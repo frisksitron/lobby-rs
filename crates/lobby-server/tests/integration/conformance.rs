@@ -44,7 +44,7 @@ async fn sse_stream_closes_on_heartbeat_timeout() {
     let bootstrap = "alice@example.test";
     let env = TestServer::start_with(|c| {
         c.auth.bootstrap_email = bootstrap.to_owned();
-        c.ws.ping_interval = Duration::from_millis(200);
+        c.events.heartbeat_interval = Duration::from_millis(200);
     })
     .await;
 

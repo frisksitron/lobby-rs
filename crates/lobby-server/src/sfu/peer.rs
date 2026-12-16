@@ -219,7 +219,7 @@ pub(super) struct Peer {
     pub(super) uplink: Mid,
     pub(super) downlinks: Vec<Downlink>,
     /// Server-offered unreliable unordered DataChannel (`ink`) for Screen Share drawing.
-    pub(super) ink_channel: ChannelId,
+    pub(super) ink_channel: Option<ChannelId>,
     pub(super) ink_open: bool,
     /// Active streaming share id and epoch while "Let viewers draw" is enabled.
     pub(super) ink_drawing: Option<(ShareId, DrawingEpoch)>,

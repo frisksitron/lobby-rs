@@ -69,7 +69,7 @@ pub struct Seed {
     pub access_requests: Vec<AccessRequest>,
     pub emotes: Vec<Emote>,
     pub cursor: u64,
-    /// `ws.send_every`.
+    /// `events.send_every`.
     pub send_every: Duration,
 }
 
@@ -283,6 +283,10 @@ impl Lobby {
         self.lock().info.clone()
     }
 
+    pub fn has_capability(&self, name: &str) -> bool {
+        self.lock().info.capabilities.iter().any(|c| c == name)
+    }
+
     /// Snapshot of the Lobby instance id and every active Member's id, username and live presence
     /// for push dispatch, read in one lock acquisition.
     pub fn push_context(&self) -> (LobbyInstanceId, Vec<(UserId, Username, Presence)>) {
@@ -390,7 +394,7 @@ impl Lobby {
             state.sse_ready_json(user, conn.id, heartbeat_ms, ready_cursor, ready_sync);
         let ready = SseFrame {
             event: "ready",
-            id: Some(format!("{instance_id}:{ready_cursor}")),
+            id: None,
             data: ready_data,
             chat_cursor: None,
         };
@@ -427,7 +431,7 @@ impl Lobby {
         let Some(live) = state.conns.get(user, conn) else {
             return Err(HeartbeatError::ConnectionClosed);
         };
-        if live.session != session {
+        if live.session != session || live.kick.is_cancelled() {
             return Err(HeartbeatError::ConnectionClosed);
         }
         live.heartbeat.beat(now, token_expires_at);
@@ -466,7 +470,7 @@ impl Lobby {
         let Some(live) = state.conns.get_mut(user, conn) else {
             return Err(HeartbeatError::ConnectionClosed);
         };
-        if live.session != session {
+        if live.session != session || live.kick.is_cancelled() {
             return Err(HeartbeatError::ConnectionClosed);
         }
         if !presence.is_settable() {
@@ -503,7 +507,7 @@ impl Lobby {
         let Some(live) = state.conns.get(user, conn) else {
             return Err(HeartbeatError::ConnectionClosed);
         };
-        if live.session != session {
+        if live.session != session || live.kick.is_cancelled() {
             return Err(HeartbeatError::ConnectionClosed);
         }
         if limits_enabled
@@ -660,7 +664,7 @@ impl Lobby {
             let Some(live) = state.conns.get(user, conn) else {
                 return Err(VoiceRestError::ConnectionClosed);
             };
-            if live.session != session {
+            if live.session != session || live.kick.is_cancelled() {
                 return Err(VoiceRestError::ConnectionClosed);
             }
             let before = state.voice.next_deadline();
@@ -867,8 +871,9 @@ impl LobbyState {
         };
         for (user, conn) in self.revoke_and_end_voice(what) {
             info!(%user, conn = conn.0, ?why, "{kind} kicked");
-            if let Some(c) = self.conns.get(&user, conn) {
+            if let Some(c) = self.conns.remove(&user, conn) {
                 c.kick.kick(why);
+                self.recompute_presence(&user);
             }
         }
     }

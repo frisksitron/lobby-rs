@@ -38,7 +38,7 @@ pub struct Config {
     pub shutdown_timeout: Duration,
     pub lobby: LobbyConfig,
     pub http: HttpConfig,
-    pub ws: WsConfig,
+    pub events: EventsConfig,
     pub database: DatabaseConfig,
     pub storage: StorageConfig,
     pub auth: AuthConfig,
@@ -73,22 +73,12 @@ pub struct HttpConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WsConfig {
+pub struct EventsConfig {
+    /// Interval between client SSE heartbeats; dead peers time out at `2.5 * heartbeat_interval`.
     #[serde(with = "humantime_serde")]
-    pub identify_timeout: Duration,
-    #[serde(with = "humantime_serde")]
-    pub ping_interval: Duration,
-    #[serde(with = "humantime_serde")]
-    pub pong_timeout: Duration,
-    #[serde(with = "humantime_serde")]
-    pub write_timeout: Duration,
-    /// Frames queued per connection before it is kicked as a slow consumer (4008).
+    pub heartbeat_interval: Duration,
+    /// Frames queued per SSE connection before it is kicked as `slow_consumer`.
     pub outbound_queue: usize,
-    pub max_frame_bytes: usize,
-    /// 0 = unlimited.
-    pub max_unidentified_per_ip: usize,
-    /// 0 = unlimited.
-    pub max_unidentified_global: usize,
     /// A Member's sends with `http.rate_limits` on: one per this, sustained, after a burst of
     /// [`crate::lobby::SEND_BURST`].
     #[serde(with = "humantime_serde")]
@@ -178,12 +168,19 @@ pub struct SfuConfig {
     /// As `advertise_port`, for `tcp_bind`.
     pub tcp_advertise_port: Option<u16>,
     /// A Member whose client has sent no datagram for this long leaves Voice: its media path is
-    /// gone even if its WebSocket is not.
+    /// gone even if its SSE stream is not.
     #[serde(with = "humantime_serde")]
     pub dead_peer_after: Duration,
     /// `dead_peer_after` while an ICE restart is under way. Never shorter than it.
     #[serde(with = "humantime_serde")]
     pub dead_peer_after_restart: Duration,
+    /// Runtime capability flag set by `server.rs` from `LobbyInfo.capabilities`.
+    #[serde(skip, default = "default_true")]
+    pub ink_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -222,15 +219,9 @@ impl Default for Config {
                 allowed_origins: Vec::new(),
                 rate_limits: true,
             },
-            ws: WsConfig {
-                identify_timeout: Duration::from_secs(10),
-                ping_interval: Duration::from_secs(10),
-                pong_timeout: Duration::from_secs(15),
-                write_timeout: Duration::from_secs(10),
+            events: EventsConfig {
+                heartbeat_interval: Duration::from_secs(10),
                 outbound_queue: 1024,
-                max_frame_bytes: 262_144,
-                max_unidentified_per_ip: 20,
-                max_unidentified_global: 500,
                 send_every: Duration::from_millis(200),
             },
             database: DatabaseConfig {
@@ -275,6 +266,7 @@ impl Default for Config {
                 tcp_advertise_port: None,
                 dead_peer_after: DEAD_PEER_AFTER,
                 dead_peer_after_restart: DEAD_PEER_AFTER_RESTART,
+                ink_enabled: true,
             },
             voice: VoiceConfig {
                 max_participants: 25,
@@ -436,10 +428,7 @@ impl Config {
             ("auth.refresh_ttl", self.auth.refresh_ttl),
             ("auth.magic_code_ttl", self.auth.magic_code_ttl),
             ("shutdown_timeout", self.shutdown_timeout),
-            ("ws.identify_timeout", self.ws.identify_timeout),
-            ("ws.ping_interval", self.ws.ping_interval),
-            ("ws.pong_timeout", self.ws.pong_timeout),
-            ("ws.write_timeout", self.ws.write_timeout),
+            ("events.heartbeat_interval", self.events.heartbeat_interval),
             ("jobs.cleanup_interval", self.jobs.cleanup_interval),
             ("sfu.dead_peer_after", self.sfu.dead_peer_after),
             (
@@ -454,8 +443,8 @@ impl Config {
             "sfu.dead_peer_after_restart must not be shorter than sfu.dead_peer_after",
         );
         check(
-            self.ws.outbound_queue > 0,
-            "ws.outbound_queue must be greater than 0",
+            self.events.outbound_queue > 0,
+            "events.outbound_queue must be greater than 0",
         );
         for origin in &self.http.allowed_origins {
             check(
@@ -466,10 +455,6 @@ impl Config {
                 ),
             );
         }
-        check(
-            self.ws.max_frame_bytes > 0,
-            "ws.max_frame_bytes must be greater than 0",
-        );
         check(
             (MIB..=1024 * MIB).contains(&self.storage.upload_max_bytes),
             "storage.upload_max_bytes must be between 1 MiB and 1 GiB",
@@ -637,10 +622,9 @@ mod tests {
                 r#"
                 [lobby]
                 name = "  "
-                [ws]
+                [events]
                 outbound_queue = 0
-                max_frame_bytes = 0
-                identify_timeout = "0s"
+                heartbeat_interval = "0s"
                 [storage]
                 upload_max_bytes = 1048575
                 [auth]
@@ -674,10 +658,9 @@ mod tests {
                 "auth.access_ttl must be greater than 0",
                 "auth.refresh_ttl must be greater than 0",
                 "auth.magic_code_ttl must be greater than 0",
-                "ws.identify_timeout must be greater than 0",
+                "events.heartbeat_interval must be greater than 0",
                 "sfu.dead_peer_after must be greater than 0",
-                "ws.outbound_queue must be greater than 0",
-                "ws.max_frame_bytes must be greater than 0",
+                "events.outbound_queue must be greater than 0",
                 "storage.upload_max_bytes must be between 1 MiB and 1 GiB",
                 "auth.bootstrap_email is not a valid email",
             ];

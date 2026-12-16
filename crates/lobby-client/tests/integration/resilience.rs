@@ -15,8 +15,7 @@ use crate::common::{Member, origin, presence};
 
 async fn fast_heartbeat_server(names: &[&str]) -> TestServer {
     TestServer::start_with_members(names, |c| {
-        c.ws.ping_interval = Duration::from_millis(200);
-        c.ws.pong_timeout = Duration::from_secs(2);
+        c.events.heartbeat_interval = Duration::from_millis(200);
     })
     .await
 }

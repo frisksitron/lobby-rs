@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lobby_protocol::{INK_MAX_MESSAGE_BYTES, UnixMs, UserId, VoiceSessionId};
+use lobby_protocol::{INK_MAX_BATCH_BYTES, UnixMs, UserId, VoiceSessionId};
 use str0m::{
     Event, Input, Output,
     bwe::BweKind,
@@ -56,6 +56,7 @@ pub(super) struct Sfu {
     /// An IPv6 socket (dual-stack when bound to `[::]`) sends to IPv4 peers v4-mapped.
     v6: bool,
     pub(super) advertise: Vec<IpAddr>,
+    pub(super) ink_enabled: bool,
     dead_peer: DeadPeer,
     pub(super) peers: Vec<Peer>,
     /// Peers that took input since the last drain; avoids polling idle `Rtc` instances.
@@ -100,6 +101,7 @@ impl Sfu {
             tcp_port,
             v6: local.is_ipv6(),
             advertise: cfg.advertise_ips,
+            ink_enabled: cfg.ink_enabled,
             dead_peer: DeadPeer {
                 after: cfg.dead_peer_after,
                 after_restart: cfg.dead_peer_after_restart,
@@ -641,15 +643,15 @@ impl Sfu {
                         }
                     }
                     Event::MediaData(data) => self.media.push((i, data)),
-                    Event::ChannelOpen(cid, _) if cid == p.ink_channel && !p.closing => {
+                    Event::ChannelOpen(cid, _) if p.ink_channel == Some(cid) && !p.closing => {
                         p.ink_open = true;
                         debug!(user = %p.user, vsid = p.vsid.get(), "ink channel open");
                     }
-                    Event::ChannelClose(cid) if cid == p.ink_channel => {
+                    Event::ChannelClose(cid) if p.ink_channel == Some(cid) => {
                         p.ink_open = false;
                     }
-                    Event::ChannelData(cd) if cd.id == p.ink_channel && !p.closing => {
-                        if cd.data.len() <= INK_MAX_MESSAGE_BYTES {
+                    Event::ChannelData(cd) if p.ink_channel == Some(cd.id) && !p.closing => {
+                        if cd.data.len() <= INK_MAX_BATCH_BYTES {
                             self.ink_incoming.push((i, cd.data));
                         }
                     }

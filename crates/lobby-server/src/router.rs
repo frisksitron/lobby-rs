@@ -328,7 +328,8 @@ pub(crate) fn handler_panicked(panic: Box<dyn Any + Send + 'static>) -> Response
 }
 
 const CORS_METHODS: &str = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
-const CORS_HEADERS: &str = "Authorization, Content-Type, Last-Event-ID";
+const CORS_HEADERS: &str =
+    "Authorization, Content-Type, Last-Event-ID, Range, If-Range, If-None-Match";
 const CORS_MAX_AGE: &str = "600";
 const MEDIA_EXPOSE_HEADERS: &str = "Content-Range, Accept-Ranges, ETag";
 
@@ -364,9 +365,13 @@ async fn cors_origin(
     req: Request,
     next: Next,
 ) -> Response {
-    let Some(origin_hdr) = req.headers().get(header::ORIGIN).cloned() else {
+    let mut origins = req.headers().get_all(header::ORIGIN).iter();
+    let Some(origin_hdr) = origins.next().cloned() else {
         return next.run(req).await;
     };
+    if origins.next().is_some() {
+        return ApiError::forbidden("Multiple Origin headers are not allowed").into_response();
+    }
     let allowed = origin_hdr.to_str().is_ok_and(|origin| {
         origin != "null"
             && app

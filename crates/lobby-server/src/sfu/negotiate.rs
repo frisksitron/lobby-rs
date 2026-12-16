@@ -132,12 +132,14 @@ impl Sfu {
                 source: DownlinkSource::Pending(other),
             })
             .collect();
-        let ink_channel = api.add_channel_with_config(ChannelConfig {
-            label: INK_CHANNEL_LABEL.into(),
-            ordered: false,
-            reliability: Reliability::MaxRetransmits { retransmits: 0 },
-            negotiated: None,
-            protocol: String::new(),
+        let ink_channel = self.ink_enabled.then(|| {
+            api.add_channel_with_config(ChannelConfig {
+                label: INK_CHANNEL_LABEL.into(),
+                ordered: false,
+                reliability: Reliability::MaxRetransmits { retransmits: 0 },
+                negotiated: None,
+                protocol: String::new(),
+            })
         });
         let Some((offer, pending)) = api.apply() else {
             error!(%user, "the initial offer had no changes");

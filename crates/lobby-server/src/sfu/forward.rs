@@ -90,6 +90,9 @@ impl Sfu {
             let Ok(bytes) = serde_json::to_vec(&relay) else {
                 continue;
             };
+            if bytes.len() > lobby_protocol::INK_MAX_MESSAGE_BYTES {
+                continue;
+            }
             for dst in 0..self.peers.len() {
                 if dst == src {
                     continue;
@@ -102,7 +105,8 @@ impl Sfu {
                 if !recipient {
                     continue;
                 }
-                if let Some(mut ch) = to.rtc.channel(to.ink_channel)
+                if let Some(cid) = to.ink_channel
+                    && let Some(mut ch) = to.rtc.channel(cid)
                     && ch.buffered_amount().saturating_add(bytes.len()) <= INK_BUFFERED_AMOUNT_MAX
                     && ch.write(false, &bytes).is_ok_and(|sent| sent)
                 {
