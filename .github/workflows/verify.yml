@@ -76,6 +76,18 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - if: matrix.kind == 'checks'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: spec/package-lock.json
+
+      - if: matrix.kind == 'checks'
+        name: Install TypeSpec toolchain
+        working-directory: spec
+        run: npm ci
+
+      - if: matrix.kind == 'checks'
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-about
@@ -97,6 +109,7 @@ jobs:
           cargo xtask check-commits
           cargo xtask check-deps
           cargo xtask check-api
+          cargo xtask check-spec
           cargo xtask check-notices
 
       - if: matrix.kind == 'clippy'
