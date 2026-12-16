@@ -14,13 +14,14 @@ use std::{
 
 use lobby_protocol::{
     AccessRequest, AccessRequestId, DrawingEpoch, Email, Emote, LobbyInfo, Member, Message,
-    MessageId, Presence, ReplyRef, ScreenShare, ServerMsg, SevenTvId, ShareId, UnixMs, UserId,
-    Username, VoiceSessionId, VoiceState,
+    MessageId, Presence, ReplyRef, ScreenShare, SevenTvId, ShareId, UnixMs, UserId, Username,
+    VoiceSessionId, VoiceState,
 };
 
 pub use self::chat::ChatChanges;
 use crate::{
     LoadedLobbyCache, Phase,
+    connection::{LiveEvent, ReadySnapshot},
     drafts::{DraftAttachment, Drafts, SendBlock},
     ink::InkBoard,
     media::{ScreenSource, VoiceStats},
@@ -325,43 +326,46 @@ pub enum Applied {
 }
 
 impl LobbyState {
-    pub fn apply(&mut self, msg: &ServerMsg) -> Applied {
-        match msg {
-            ServerMsg::Ready(ready) => {
-                // Another instance at the same origin: the Lobby was reset, and its Message ids
-                // start over, so nothing local from before may mix with them.
-                if self.was_reset(ready) {
-                    self.chat = Shared::default();
-                    self.cursor = 0;
-                    self.older = Older::Unknown;
-                }
-                self.typing.clear();
-                self.me = Some(ready.me.clone());
-                self.account.email = Some(ready.email.clone());
-                self.lobby = Some(ready.lobby.clone());
-                self.members = Shared::from(
-                    ready
-                        .members
-                        .iter()
-                        .map(|m| (m.id.clone(), m.clone()))
-                        .collect::<BTreeMap<_, _>>(),
-                );
-                self.emotes = Shared::from(
-                    ready
-                        .emotes
-                        .iter()
-                        .map(|e| (e.name.as_str().to_lowercase(), e.clone()))
-                        .collect::<BTreeMap<_, _>>(),
-                );
-                self.refresh_authors();
-                self.sync_ink();
-                self.access_requests = ready.access_requests.clone();
-                self.deciding
-                    .retain(|id| ready.access_requests.iter().any(|r| &r.id == id));
+    fn apply_ready_meta(&mut self, ready: &ReadySnapshot) {
+        // Another instance at the same origin: the Lobby was reset, and its Message ids start
+        // over, so nothing local from before may mix with them.
+        if self.was_reset(ready) {
+            self.chat = Shared::default();
+            self.cursor = 0;
+            self.older = Older::Unknown;
+        }
+        self.typing.clear();
+        self.me = Some(ready.me.clone());
+        self.account.email = Some(ready.email.clone());
+        self.lobby = Some(ready.lobby.clone());
+        self.members = Shared::from(
+            ready
+                .members
+                .iter()
+                .map(|m| (m.id.clone(), m.clone()))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        self.emotes = Shared::from(
+            ready
+                .emotes
+                .iter()
+                .map(|e| (e.name.as_str().to_lowercase(), e.clone()))
+                .collect::<BTreeMap<_, _>>(),
+        );
+        self.refresh_authors();
+        self.sync_ink();
+        self.access_requests = ready.access_requests.clone();
+        self.deciding
+            .retain(|id| ready.access_requests.iter().any(|r| &r.id == id));
+    }
+
+    pub fn apply(&mut self, ev: &LiveEvent) -> Applied {
+        match ev {
+            LiveEvent::ReadyReset { ready, .. } | LiveEvent::ReadyDelta { ready, .. } => {
+                self.apply_ready_meta(ready);
                 Applied::Ready
             }
-            ServerMsg::AccessRequestUpsert { request } => {
-                // Where the Lobby's next READY would list it.
+            LiveEvent::AccessRequestUpsert(request) => {
                 self.access_requests.retain(|r| r.id != request.id);
                 let place = AccessRequest::list_order(request.created_at, &request.id);
                 let at = self
@@ -370,12 +374,12 @@ impl LobbyState {
                 self.access_requests.insert(at, request.clone());
                 Applied::Nothing
             }
-            ServerMsg::AccessRequestRemoved(removed) => {
+            LiveEvent::AccessRequestRemoved(removed) => {
                 self.access_requests.retain(|r| r.id != removed.id);
                 self.deciding.remove(&removed.id);
                 Applied::Nothing
             }
-            ServerMsg::MemberUpsert { member } => {
+            LiveEvent::MemberUpsert(member) => {
                 if member.presence == Presence::Offline {
                     self.typing.remove(&member.id);
                 }
@@ -387,22 +391,22 @@ impl LobbyState {
                 self.sync_ink();
                 Applied::Nothing
             }
-            ServerMsg::MemberRemoved(removed) => {
+            LiveEvent::MemberRemoved(removed) => {
                 self.members.remove(&removed.user_id);
                 self.typing.remove(&removed.user_id);
                 self.set_deactivated(&removed.user_id, true);
                 self.sync_ink();
                 Applied::Nothing
             }
-            ServerMsg::TypingStart(t) => {
+            LiveEvent::TypingStart(t) => {
                 let me = self.me.as_ref();
                 if me == Some(&t.user_id) || !self.members.contains_key(&t.user_id) {
                     return Applied::Nothing;
                 }
                 Applied::Typing(t.user_id.clone())
             }
-            ServerMsg::ChatEvent(ev) => self.apply_chat_event(ev).0,
-            ServerMsg::VoiceSpeaking(s) => {
+            LiveEvent::Chat(ev) => self.apply_chat_event(ev).0,
+            LiveEvent::VoiceSpeaking(s) => {
                 let changed = self
                     .members
                     .get(&s.user_id)
@@ -418,25 +422,22 @@ impl LobbyState {
                 }
                 Applied::Nothing
             }
-            ServerMsg::LobbyUpdate { lobby } => {
-                self.lobby = Some(lobby.clone());
+            LiveEvent::LobbyUpdate(lobby) => {
+                self.lobby = Some((**lobby).clone());
                 Applied::Nothing
             }
-            ServerMsg::EmoteUpsert { emote } => {
+            LiveEvent::EmoteUpsert(emote) => {
                 self.emotes
                     .insert(emote.name.as_str().to_lowercase(), emote.clone());
                 Applied::Nothing
             }
-            ServerMsg::EmoteRemoved { name } => {
+            LiveEvent::EmoteRemoved(name) => {
                 self.emotes.remove(&name.as_str().to_lowercase());
                 Applied::Nothing
             }
-            ServerMsg::Hello(_)
-            | ServerMsg::Ack(_)
-            | ServerMsg::Error(_)
-            | ServerMsg::RtcOffer(_)
-            | ServerMsg::VoiceEnded(_)
-            | ServerMsg::WatchDropped(_) => Applied::Nothing,
+            LiveEvent::RtcOffer(_) | LiveEvent::VoiceEnded(_) | LiveEvent::WatchDropped(_) => {
+                Applied::Nothing
+            }
         }
     }
 
@@ -476,7 +477,7 @@ impl LobbyState {
         state
     }
 
-    pub fn was_reset(&self, ready: &lobby_protocol::Ready) -> bool {
+    pub fn was_reset(&self, ready: &ReadySnapshot) -> bool {
         self.lobby
             .as_ref()
             .is_some_and(|l| l.instance_id != ready.lobby.instance_id)

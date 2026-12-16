@@ -26,6 +26,8 @@ pub const REMOVED_FROM_LOBBY: &str = "You were removed from this Lobby.";
 pub const SIGNED_IN_ELSEWHERE: &str = "Signed in on another device";
 pub const NETWORK_ERROR: &str = "Network error. Check your connection.";
 pub const UNEXPECTED_RESPONSE: &str = "Unexpected response from the Lobby";
+pub const EVENT_STREAM_BUFFERED: &str =
+    "The Lobby's live stream stalled before connecting. A proxy or antivirus may be buffering it.";
 /// The Lobby reconnects by itself, so there is nothing to ask the person to do.
 pub const NOT_CONNECTED: &str = "Not connected right now. Reconnecting by itself.";
 pub const COMPOSER_PLACEHOLDER: &str = "Message";
@@ -643,6 +645,7 @@ pub fn issue_title(kind: IssueKind) -> &'static str {
         IssueKind::SaveFailed => "Couldn't save",
         IssueKind::OpenFailed => "Couldn't open",
         IssueKind::ServerError => "Lobby",
+        IssueKind::EventStreamBuffered => "Connection stalled",
     }
 }
 
@@ -822,6 +825,7 @@ fn error_code(code: ErrorCode) -> &'static str {
         }
         ErrorCode::NotInVoice => "You're not in Voice.",
         ErrorCode::SignalingRateLimited => "Too many changes at once. Try again in a moment.",
+        ErrorCode::Unknown => "Something went wrong on the Lobby. Try again.",
     }
 }
 
@@ -963,7 +967,8 @@ mod tests {
             VoiceNegotiationInvalidState => Some(VoiceNegotiationFailed),
             VoiceNegotiationFailed => Some(VoiceNegotiationTimeout),
             VoiceNegotiationTimeout => Some(SignalingRateLimited),
-            SignalingRateLimited => None,
+            SignalingRateLimited => Some(Unknown),
+            Unknown => None,
         }
     }
 

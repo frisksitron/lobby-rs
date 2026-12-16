@@ -5,7 +5,7 @@ use std::{
 
 use lobby_protocol::{
     AuthorRef, LobbyInfo, Member, Message, MessageId, MessagePage, PROTOCOL_VERSION, Presence,
-    Reaction, Ready, ReadySync, UnixMs, UserId,
+    Reaction, UnixMs, UserId,
 };
 
 use super::{
@@ -15,7 +15,9 @@ use super::{
     },
     *,
 };
-use crate::{HttpPolicy, IssueKind, LobbyOrigin, SavedWindow, Source, Upserted};
+use crate::{
+    HttpPolicy, IssueKind, LobbyOrigin, SavedWindow, Source, Upserted, connection::ReadySnapshot,
+};
 
 fn origin(s: &str) -> LobbyOrigin {
     LobbyOrigin::parse(s, HttpPolicy::LoopbackOnly).unwrap()
@@ -56,9 +58,9 @@ fn msg(id: i64, author: &UserId, content: &str) -> Message {
     }
 }
 
-fn ready_for(info: LobbyInfo, me: UserId, cursor: u64, sync: ReadySync) -> Ready {
-    Ready {
-        conn_id: "1".into(),
+fn ready_for(info: LobbyInfo, me: UserId, cursor: u64) -> ReadySnapshot {
+    ReadySnapshot {
+        conn_id: "1".parse().unwrap(),
         me: me.clone(),
         email: "alice@example.com".parse().unwrap(),
         lobby: info,
@@ -73,7 +75,6 @@ fn ready_for(info: LobbyInfo, me: UserId, cursor: u64, sync: ReadySync) -> Ready
         access_requests: vec![],
         emotes: vec![],
         cursor,
-        sync,
     }
 }
 
@@ -176,12 +177,7 @@ fn lobby_cache_persists_tail_saves_changes_prepends_older_and_resets_cleanly() {
         assert_eq!(store.upsert_lobby(&one, &info_a).unwrap(), Upserted::Added);
 
         // Delta before any base snapshot is a no-op (never invents a `has_older = false` row).
-        let empty_delta = ready_for(
-            info_a.clone(),
-            me.clone(),
-            5,
-            ReadySync::Delta { events: vec![] },
-        );
+        let empty_delta = ready_for(info_a.clone(), me.clone(), 5);
         store
             .apply_ready_delta(&one, &empty_delta, &[], &[])
             .unwrap();
@@ -193,12 +189,7 @@ fn lobby_cache_persists_tail_saves_changes_prepends_older_and_resets_cleanly() {
             has_more: true,
             cursor: 10,
         };
-        let ready = ready_for(
-            info_a.clone(),
-            me.clone(),
-            10,
-            ReadySync::Snapshot { page: page.clone() },
-        );
+        let ready = ready_for(info_a.clone(), me.clone(), 10);
         store.apply_ready_snapshot(&one, &ready, &page).unwrap();
 
         // Folded edit, reaction, and new message persist atomically.
@@ -280,12 +271,7 @@ fn cache_schema_bump_and_corrupt_cache_row_preserve_lobbies_and_settings() {
             has_more: false,
             cursor: 1,
         };
-        let ready = ready_for(
-            info_a.clone(),
-            me.clone(),
-            1,
-            ReadySync::Snapshot { page: page.clone() },
-        );
+        let ready = ready_for(info_a.clone(), me.clone(), 1);
         store.apply_ready_snapshot(&one, &ready, &page).unwrap();
 
         // Corrupt a single cached message row: loading the cache clears only the cache.
@@ -342,12 +328,7 @@ fn cached_tail_stays_bounded_and_sets_has_older() {
         has_more: false,
         cursor: total as u64,
     };
-    let ready = ready_for(
-        info_a.clone(),
-        me.clone(),
-        total as u64,
-        ReadySync::Snapshot { page: page.clone() },
-    );
+    let ready = ready_for(info_a.clone(), me.clone(), total as u64);
     store.apply_ready_snapshot(&one, &ready, &page).unwrap();
 
     let cached = store.load_lobby_cache(&one).unwrap().expect("cached");
@@ -483,12 +464,7 @@ fn non_durable_cache_writes_are_promoted_and_unclean_snapshot_recovers_on_open()
         has_more: false,
         cursor: 77,
     };
-    let ready = ready_for(
-        info_a.clone(),
-        me.clone(),
-        77,
-        ReadySync::Snapshot { page: page.clone() },
-    );
+    let ready = ready_for(info_a.clone(), me.clone(), 77);
     store.apply_ready_snapshot(&one, &ready, &page).unwrap();
 
     let before = bytes.lock().unwrap().clone();
@@ -602,12 +578,7 @@ fn emptying_cached_tail_while_has_older_clears_cache_instead_of_stranding() {
         has_more: true,
         cursor: 10,
     };
-    let ready = ready_for(
-        info_a.clone(),
-        me.clone(),
-        10,
-        ReadySync::Snapshot { page: page.clone() },
-    );
+    let ready = ready_for(info_a.clone(), me.clone(), 10);
     store.apply_ready_snapshot(&one, &ready, &page).unwrap();
 
     // Deleting the sole cached message while has_older=true drops the cache row so the next

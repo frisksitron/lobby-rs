@@ -1,18 +1,19 @@
 //! The Session's driver at its handle: Intents in, the newest snapshot and the news out, while
-//! the connection never stops bringing events and the window may not keep up. The WebSocket is a
+//! the connection never stops bringing events and the window may not keep up. The SSE stream is a
 //! fake one, REST a `FakeLobby`, and media the real engine on fake devices.
 
 use std::{sync::Arc, time::Duration};
 
 use lobby_client::{
-    AudioSource, COMMAND_DEADLINE, ConnEvent, History, Intent, MediaConfig, MediaError, Phase,
-    SessionEvent, SessionHandle, Snapshot, UiEffect, Updates, VoicePhase,
+    ApiError, ApiKind, AudioSource, COMMAND_DEADLINE, CommandOk, ConnCommand, ConnEvent, History,
+    Intent, LiveEvent, MediaConfig, MediaError, Phase, SessionEvent, SessionHandle, Snapshot,
+    UiEffect, Updates, VoicePhase,
     ink::PenPoint,
     testing::{FakeBehavior, FakeConn, FakeLobby, frames, inspect, scripted_handle},
 };
 use lobby_protocol::{
-    ChatEvent, ClientMsg, ErrorBody, ErrorCode, Message, MessageId, MessagePage, Presence,
-    ReadySync, SequencedEvent, ServerMsg, ShareId, UnixMs,
+    ChatEvent, ErrorCode, Message, MessageId, MessagePage, Presence, SequencedEvent, ShareId,
+    UnixMs, VoiceSessionId, generated::VoiceJoined,
 };
 use tokio::task::JoinHandle;
 
@@ -34,9 +35,9 @@ impl Driven {
         let lobby = FakeLobby::start(FakeBehavior::default()).await;
         let (handle, updates, fake) = scripted_handle(&lobby);
         let ready = frames::ready("mallory", &[("bob", Presence::Online)]);
-        fake.emit(ConnEvent::Msg(ready));
+        fake.emit(ConnEvent::Event(ready));
         fake.emit(ConnEvent::Phase(Phase::Connected));
-        fake.emit(ConnEvent::Msg(frames::sharing_ink("mallory", 5, Some(1))));
+        fake.emit(ConnEvent::Event(frames::sharing_ink("mallory", 5, Some(1))));
         let mut d = Driven {
             handle,
             updates,
@@ -74,15 +75,18 @@ impl Driven {
         self.until("the Intent taken", |s| s.intents >= n).await;
     }
 
-    /// The connection drops, and the next one brings `ready`.
-    async fn back_with(&mut self, ready: ServerMsg) {
+    /// The connection drops, and the next one brings `ready` plus optional replayed events.
+    async fn back_with(&mut self, ready: LiveEvent, replay: Vec<SequencedEvent>) {
         self.fake.emit(ConnEvent::Disconnected);
         self.fake
             .emit(ConnEvent::Phase(Phase::Connecting { attempt: 0 }));
         self.until("away", |s| s.state.phase != Phase::Connected)
             .await;
-        self.fake.emit(ConnEvent::Msg(ready));
+        self.fake.emit(ConnEvent::Event(ready));
         self.fake.emit(ConnEvent::Phase(Phase::Connected));
+        for ev in replay {
+            self.fake.emit(ConnEvent::Event(LiveEvent::Chat(ev)));
+        }
     }
 
     /// In Voice as session 7: the Lobby took the Join.
@@ -92,25 +96,30 @@ impl Driven {
             volumes: Default::default(),
         })
         .await;
-        let join = tokio::time::timeout(WAIT, async {
+        let join_id = tokio::time::timeout(WAIT, async {
             loop {
                 let sent = self.fake.sent();
-                if let Some(rid) = sent
+                if let Some((id, _)) = sent
                     .into_iter()
-                    .find(|f| matches!(f.msg, ClientMsg::VoiceJoin(_)))
-                    .and_then(|f| f.rid)
+                    .find(|(_, c)| matches!(c, ConnCommand::VoiceJoin(_)))
                 {
-                    return rid;
+                    return id;
                 }
                 assert!(self.updates.changed().await, "the Session ended");
                 self.take();
             }
         })
         .await
-        .expect("VOICE_JOIN went out");
-        self.fake
-            .emit(ConnEvent::Msg(frames::voice_joined(join.as_str(), 7)));
-        self.fake.emit(ConnEvent::Msg(frames::in_voice(
+        .expect("POST /voice went out");
+        self.fake.emit_ok(
+            join_id,
+            CommandOk::VoiceJoined(VoiceJoined {
+                voice_session_id: VoiceSessionId::new(7).unwrap(),
+                muted: false,
+                deafened: false,
+            }),
+        );
+        self.fake.emit(ConnEvent::Event(frames::in_voice(
             "mallory", false, false, false,
         )));
         self.until("In Voice", |s| {
@@ -132,7 +141,7 @@ fn flood(fake: &FakeConn) -> JoinHandle<()> {
                 Presence::Online
             };
             let member = frames::member("bob", presence);
-            let ev = SessionEvent::Conn(ConnEvent::Msg(ServerMsg::MemberUpsert { member }));
+            let ev = SessionEvent::Conn(ConnEvent::Event(LiveEvent::MemberUpsert(member)));
             if events.send(ev).await.is_err() {
                 return;
             }
@@ -144,24 +153,36 @@ fn share() -> ShareId {
     ShareId::new(5).unwrap()
 }
 
-/// A READY carrying `sync` at `cursor`.
-fn ready(cursor: u64, sync: ReadySync) -> ServerMsg {
-    let ServerMsg::Ready(mut ready) = frames::ready("mallory", &[("bob", Presence::Online)]) else {
-        unreachable!("frames::ready is a READY")
-    };
-    ready.cursor = cursor;
-    ready.sync = sync;
-    ServerMsg::Ready(ready)
+fn ready_reset(cursor: u64, messages: Vec<Message>) -> LiveEvent {
+    let mut snap = frames::ready_snapshot("mallory", &[("bob", Presence::Online)]);
+    snap.cursor = cursor;
+    LiveEvent::ReadyReset {
+        ready: Box::new(snap),
+        page: MessagePage {
+            messages,
+            has_more: false,
+            cursor,
+        },
+    }
+}
+
+fn ready_delta(through: u64) -> LiveEvent {
+    let mut snap = frames::ready_snapshot("mallory", &[("bob", Presence::Online)]);
+    snap.cursor = through;
+    LiveEvent::ReadyDelta {
+        ready: Box::new(snap),
+        through,
+    }
 }
 
 fn bobs(id: i64, content: &str) -> Message {
     let nonce = format!("bob-nonce-{id:08}");
-    let ServerMsg::ChatEvent(SequencedEvent {
+    let LiveEvent::Chat(SequencedEvent {
         event: ChatEvent::Created { message },
         ..
     }) = frames::message(id, "bob", content, &nonce)
     else {
-        unreachable!("frames::message is a CHAT_EVENT Created")
+        unreachable!("frames::message is a chat Created")
     };
     *message
 }
@@ -171,8 +192,8 @@ fn feed(s: &Snapshot) -> Vec<(i64, String)> {
     chat.map(|m| (m.id.get(), m.content.clone())).collect()
 }
 
-/// mallory is away while bob edits one of his Messages and deletes another. Back, her READY
-/// delta brings the feed up to date, stale live events are ignored, and a later snapshot replaces
+/// mallory is away while bob edits one of his Messages and deletes another. Back, her `ready`
+/// delta brings the feed up to date, stale live events are ignored, and a later reset replaces
 /// cleanly.
 #[tokio::test]
 async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
@@ -189,22 +210,19 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
         fake,
         _lobby: lobby,
     };
-    let initial = ReadySync::Snapshot {
-        page: MessagePage {
-            messages: vec![hi.clone(), cat.clone(), oops],
-            has_more: false,
-            cursor: 3,
-        },
-    };
-    d.fake.emit(ConnEvent::Msg(ready(3, initial)));
+    d.fake.emit(ConnEvent::Event(ready_reset(
+        3,
+        vec![hi.clone(), cat.clone(), oops],
+    )));
     d.fake.emit(ConnEvent::Phase(Phase::Connected));
     d.until("the newest page", |s| {
         s.state.history == History::Loaded && s.state.chat.len() == 3
     })
     .await;
 
-    let delta = ReadySync::Delta {
-        events: vec![
+    d.back_with(
+        ready_delta(5),
+        vec![
             SequencedEvent {
                 cursor: 4,
                 event: ChatEvent::Edited {
@@ -220,8 +238,8 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
                 },
             },
         ],
-    };
-    d.back_with(ready(5, delta)).await;
+    )
+    .await;
     d.until("the edit and the delete caught up", |s| {
         s.state.phase == Phase::Connected && s.state.cursor == 5
     })
@@ -231,7 +249,7 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
 
     // Duplicate cursor 4 is ignored; newer cursor 6 applies.
     d.fake
-        .emit(ConnEvent::Msg(ServerMsg::ChatEvent(SequencedEvent {
+        .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
             cursor: 4,
             event: ChatEvent::Edited {
                 message_id: MessageId::new(2).unwrap(),
@@ -240,7 +258,7 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
             },
         })));
     d.fake
-        .emit(ConnEvent::Msg(ServerMsg::ChatEvent(SequencedEvent {
+        .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
             cursor: 6,
             event: ChatEvent::Edited {
                 message_id: MessageId::new(1).unwrap(),
@@ -253,9 +271,10 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
     assert_eq!(feed(&d.snapshot), updated);
 
     // Away long enough that the Lobby starts the feed over with a fresh snapshot.
-    let reset = ReadySync::Snapshot {
-        page: MessagePage {
-            messages: vec![
+    d.back_with(
+        ready_reset(
+            6,
+            vec![
                 Message {
                     content: "hi!".into(),
                     edited_at: Some(UnixMs(hi.created_at.0 + 9_000)),
@@ -267,11 +286,10 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
                     ..cat
                 },
             ],
-            has_more: false,
-            cursor: 6,
-        },
-    };
-    d.back_with(ready(6, reset)).await;
+        ),
+        vec![],
+    )
+    .await;
     d.until("the newest snapshot", |s| {
         s.state.phase == Phase::Connected && s.state.history == History::Loaded
     })
@@ -282,7 +300,6 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
 #[tokio::test]
 async fn a_send_times_out_on_time_while_events_and_the_pen_never_stop() {
     let mut d = Driven::connected().await;
-    // Only the test moves the clock from here on, a millisecond a pen move.
     tokio::time::pause();
     let t0 = tokio::time::Instant::now();
     d.act(Intent::Send("hello".into())).await;
@@ -318,7 +335,7 @@ async fn a_send_times_out_on_time_while_events_and_the_pen_never_stop() {
     assert!(d.snapshot.pen_down, "the stroke went on all along");
 }
 
-/// `VOICE_JOIN` goes out while the devices open, so a microphone that does not open leaves Voice
+/// `POST /voice` goes out while the devices open, so a microphone that does not open leaves Voice
 /// again, and the Issue says why.
 #[tokio::test]
 async fn a_microphone_that_does_not_open_leaves_voice_again() {
@@ -334,14 +351,16 @@ async fn a_microphone_that_does_not_open_leaves_voice_again() {
     .await;
     d.until("Voice ended", |s| s.state.voice.phase == VoicePhase::Idle)
         .await;
-    let sent: Vec<ClientMsg> = d.fake.sent().into_iter().map(|f| f.msg).collect();
+    let sent: Vec<ConnCommand> = d.fake.sent().into_iter().map(|(_, c)| c).collect();
     let join = sent
         .iter()
-        .position(|m| matches!(m, ClientMsg::VoiceJoin(_)));
-    let leave = sent.iter().position(|m| matches!(m, ClientMsg::VoiceLeave));
+        .position(|m| matches!(m, ConnCommand::VoiceJoin(_)));
+    let leave = sent
+        .iter()
+        .position(|m| matches!(m, ConnCommand::VoiceLeave));
     assert!(
         matches!((join, leave), (Some(j), Some(l)) if j < l),
-        "VOICE_JOIN, then VOICE_LEAVE: {sent:?}"
+        "VoiceJoin, then VoiceLeave: {sent:?}"
     );
     assert!(
         d.news.iter().any(|e| matches!(e, UiEffect::Issue(_))),
@@ -355,7 +374,6 @@ async fn leave_and_quit_end_the_call_at_once_under_a_flood_with_the_window_behin
     d.in_voice().await;
     d.fake.sent();
     let flood = flood(&d.fake);
-    // The window takes no update from here on.
     d.handle.dispatch(Intent::LeaveVoice);
     let (running, phase) = inspect(&d.handle, |s| {
         (s.voice_media_running(), s.state.voice.phase)
@@ -367,8 +385,8 @@ async fn leave_and_quit_end_the_call_at_once_under_a_flood_with_the_window_behin
         d.fake
             .sent()
             .iter()
-            .any(|f| matches!(f.msg, ClientMsg::VoiceLeave)),
-        "VOICE_LEAVE went out"
+            .any(|(_, c)| matches!(c, ConnCommand::VoiceLeave)),
+        "VoiceLeave went out"
     );
     let shutdown = tokio::time::timeout(WAIT, d.handle.shutdown()).await;
     assert!(
@@ -393,9 +411,8 @@ async fn a_quit_behind_a_full_event_queue_ends_at_once() {
     let events = fake.sender();
     let bob = || {
         let member = frames::member("bob", Presence::Online);
-        SessionEvent::Conn(ConnEvent::Msg(ServerMsg::MemberUpsert { member }))
+        SessionEvent::Conn(ConnEvent::Event(LiveEvent::MemberUpsert(member)))
     };
-    // One runtime thread: the driver takes nothing until the test awaits.
     while events.try_send(bob()).is_ok() {}
     handle.dispatch(Intent::JoinVoice {
         media: Box::new(MediaConfig::fake()),
@@ -416,20 +433,23 @@ async fn a_quit_behind_a_full_event_queue_ends_at_once() {
 async fn a_throttled_send_waits_without_a_deadline_while_disconnected() {
     let mut d = Driven::connected().await;
     d.act(Intent::Send("hi".into())).await;
-    let rid = d
+    let id = d
         .fake
         .sent()
         .into_iter()
-        .find(|f| matches!(f.msg, ClientMsg::MessageSend(_)))
-        .and_then(|f| f.rid)
+        .find(|(_, c)| matches!(c, ConnCommand::MessageSend(_)))
+        .map(|(id, _)| id)
         .expect("the send went out");
-    d.fake.emit(ConnEvent::Msg(ServerMsg::Error(ErrorBody {
-        code: ErrorCode::RateLimited,
-        message: "slow down".into(),
-        detail: None,
-        rid: Some(rid),
-        retry_after_ms: Some(1_000),
-    })));
+    d.fake.emit_err(
+        id,
+        ApiError {
+            status: Some(429),
+            kind: ApiKind::Server(ErrorCode::RateLimited),
+            message: "slow down".into(),
+            retry_after: Some(Duration::from_secs(1)),
+            detail: None,
+        },
+    );
     d.fake.emit(ConnEvent::Phase(Phase::Reconnecting {
         attempt: 1,
         max: 5,

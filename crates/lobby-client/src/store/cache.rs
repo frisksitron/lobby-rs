@@ -9,7 +9,7 @@ use std::{
 };
 
 use lobby_protocol::{
-    Emote, LobbyInfo, LobbyInstanceId, Member, Message, MessageId, MessagePage, Presence, Ready,
+    Emote, LobbyInfo, LobbyInstanceId, Member, Message, MessageId, MessagePage, Presence,
 };
 use redb::{Durability, ReadableDatabase as _, ReadableTable as _, WriteTransaction};
 use tracing::warn;
@@ -19,7 +19,7 @@ use super::{
     codec::{StoreErr, decode, read_err, write_err},
     schema::{CACHED_MESSAGES, CACHED_TAIL_MAX, CachedLobbyRow, LOBBY_CACHE},
 };
-use crate::{LobbyOrigin, PersistError};
+use crate::{LobbyOrigin, PersistError, connection::ReadySnapshot};
 
 impl ClientStore {
     /// Loads the cached Lobby metadata, roster, emotes, cursor, and bounded message tail for
@@ -102,13 +102,13 @@ impl ClientStore {
         Ok(())
     }
 
-    /// Commits a `READY` snapshot atomically: replaces the message tail, updates cached Lobby
-    /// metadata/roster/emotes, records `ready.cursor`, and prunes any stale `instance_id` cache
-    /// for `origin`.
+    /// Commits a `ready` reset snapshot atomically: replaces the message tail, updates cached
+    /// Lobby metadata/roster/emotes, records `page.cursor`, and prunes any stale `instance_id`
+    /// cache for `origin`.
     pub fn apply_ready_snapshot(
         &self,
         origin: &LobbyOrigin,
-        ready: &Ready,
+        ready: &ReadySnapshot,
         page: &MessagePage,
     ) -> Result<(), PersistError> {
         let mut tx = self.db.begin_write().map_err(write_err)?;
@@ -127,7 +127,7 @@ impl ClientStore {
             me: ready.me.clone(),
             members: strip_live_member_fields(&ready.members),
             emotes: ready.emotes.clone(),
-            cursor: ready.cursor,
+            cursor: page.cursor,
             oldest_cached: page.messages.first().map(|m| m.id.get()),
             has_older: page.has_more,
         };
@@ -142,12 +142,12 @@ impl ClientStore {
         Ok(())
     }
 
-    /// Commits the result of folding a `READY` delta atomically. Skips when no base snapshot
-    /// exists for this instance so we never invent a `has_older = false` row.
+    /// Updates cached Lobby metadata, roster, and emotes on a `ready` delta without jumping
+    /// `cursor` ahead of the replayed `chat` events that follow.
     pub fn apply_ready_delta(
         &self,
         origin: &LobbyOrigin,
-        ready: &Ready,
+        ready: &ReadySnapshot,
         upserted: &[&Message],
         deleted: &[MessageId],
     ) -> Result<(), PersistError> {
@@ -164,7 +164,6 @@ impl ClientStore {
         row.me = ready.me.clone();
         row.members = strip_live_member_fields(&ready.members);
         row.emotes = ready.emotes.clone();
-        row.cursor = row.cursor.max(ready.cursor);
         if write_message_changes_in(&tx, origin.as_str(), inst, &mut row, upserted, deleted)? {
             let mut cache = LOBBY_CACHE.open_write(&tx)?;
             LOBBY_CACHE.insert_in(&mut cache, (origin.as_str(), inst), &row)?;

@@ -138,6 +138,11 @@ async fn a_client_back_from_an_outage_backfills_the_messages_it_missed() {
     .await
     .unwrap();
     let before = a.send("before the outage").await;
+    let messages_before_outage = proxy
+        .requests()
+        .into_iter()
+        .filter(|line| line.starts_with("GET /api/v1/messages"))
+        .count();
     proxy.set_refusing(true);
     proxy.cut_all();
     a.wait_until("the backoff", |s| {
@@ -159,12 +164,15 @@ async fn a_client_back_from_an_outage_backfills_the_messages_it_missed() {
     })
     .await;
     assert!(a.state().chat.contains_key(&before.id), "kept what it had");
-    let asked: Vec<String> = proxy
+    let messages_after_reconnect = proxy
         .requests()
         .into_iter()
         .filter(|line| line.starts_with("GET /api/v1/messages"))
-        .collect();
-    assert!(asked.is_empty(), "READY carried the history: {asked:?}");
+        .count();
+    assert_eq!(
+        messages_after_reconnect, messages_before_outage,
+        "reconnect delta carried missed events without refetching GET /messages"
+    );
     assert_eq!(a.state().chat.len(), 4);
     a.shutdown().await;
     b.shutdown().await;
@@ -175,7 +183,7 @@ fn ws_dials(proxy: &ChaosProxy) -> usize {
     proxy
         .requests()
         .iter()
-        .filter(|line| line.starts_with("GET /api/v1/ws"))
+        .filter(|line| line.starts_with("GET /api/v1/events"))
         .count()
 }
 

@@ -6,21 +6,19 @@
 
 use std::sync::Arc;
 
-use lobby_protocol::{
-    Emote, LobbyInfo, LobbyInstanceId, Member, Message, MessageId, MessagePage, Ready,
-};
+use lobby_protocol::{Emote, LobbyInfo, LobbyInstanceId, Member, Message, MessageId, MessagePage};
 use tokio::{runtime::Handle, sync::mpsc, task::JoinHandle};
 use tracing::warn;
 
-use crate::{ClientStore, LobbyOrigin};
+use crate::{ClientStore, LobbyOrigin, connection::ReadySnapshot};
 
 pub(super) enum CacheOp {
     ReadySnapshot {
-        ready: Box<Ready>,
+        ready: Box<ReadySnapshot>,
         page: MessagePage,
     },
     ReadyDelta {
-        ready: Box<Ready>,
+        ready: Box<ReadySnapshot>,
         upserted: Vec<Arc<Message>>,
         deleted: Vec<MessageId>,
     },

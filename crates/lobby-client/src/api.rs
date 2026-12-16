@@ -9,16 +9,22 @@
 use std::{error::Error as _, future::Future, io, pin::Pin, sync::Arc, time::Duration};
 
 use lobby_protocol::{
-    AccessRequestId, AccessToken, Attachment, Emote, EmoteAdd, EmoteName, ErrorCode, ErrorDetail,
-    ErrorEnvelope, JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, LobbyInfo,
+    AccessRequestId, AccessToken, Attachment, ConnId, Emote, EmoteAdd, EmoteName, ErrorCode,
+    ErrorDetail, ErrorEnvelope, JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, LobbyInfo,
     MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Message, MessageId, MessagePage,
-    OwnerTransfer, PROTOCOL_VERSION, PushSubscriptionRequest, RefreshRequest, RestMessageSend,
-    SessionTokens, SignOutRequest, UnixMs, User, UserId, Username, UsernameChange, VerifyOutcome,
+    OwnerTransfer, PROTOCOL_VERSION, Presence, PushSubscriptionRequest, RefreshRequest,
+    RestMessageSend, RtcAnswer, RtcRestart, SessionTokens, ShareStart, ShareWatch, SignOutRequest,
+    SyncCursor, UnixMs, User, UserId, Username, UsernameChange, VerifyOutcome, VoiceFlags,
+    generated::{
+        MessageEdit as GenMessageEdit, Operation, PresenceSet as GenPresenceSet, ReactionEmoji,
+        ReactionSet as GenReactionSet, ShareUpdate as GenShareUpdate, VoiceJoined,
+        paths as gen_paths,
+    },
     routes::{self, HistoryQuery, SearchQuery, UploadQuery},
 };
 use reqwest::{
     Method, RequestBuilder, StatusCode,
-    header::{CONTENT_LENGTH, CONTENT_TYPE},
+    header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
@@ -34,6 +40,7 @@ use crate::{
 };
 
 pub(crate) const JSON_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const EVENTS_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const UPLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const UPLOAD_CHUNK: usize = 64 * 1024;
 /// The most a response, or a WebSocket message, from the Lobby may weigh. The largest honest one
@@ -158,6 +165,24 @@ pub(crate) fn check_protocol(info: LobbyInfo) -> Result<LobbyInfo, LobbyInfoErro
             server: info.protocol_version,
         })
     }
+}
+
+pub(crate) fn is_no_network(e: &reqwest::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<io::Error>()
+            && matches!(
+                io.kind(),
+                io::ErrorKind::NetworkUnreachable
+                    | io::ErrorKind::HostUnreachable
+                    | io::ErrorKind::NetworkDown
+            )
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
 }
 
 /// `e` and its sources: reqwest's own message names only the URL.
@@ -293,15 +318,22 @@ pub(crate) async fn checked_lobby_info(
 
 pub(crate) struct ApiClient {
     http: reqwest::Client,
+    media_http: reqwest::Client,
     origin: LobbyOrigin,
     keychain: Keychain,
     tokens: Mutex<Option<SessionTokens>>,
 }
 
 impl ApiClient {
-    pub fn new(http: reqwest::Client, origin: LobbyOrigin, keychain: Keychain) -> Self {
+    pub fn new(
+        http: reqwest::Client,
+        media_http: reqwest::Client,
+        origin: LobbyOrigin,
+        keychain: Keychain,
+    ) -> Self {
         Self {
             http,
+            media_http,
             origin,
             keychain,
             tokens: Mutex::new(None),
@@ -442,7 +474,19 @@ impl ApiClient {
         E: TokenRefused,
         Fut: Future<Output = Result<T, E>>,
     {
-        let (token, _) = self.access_token().await?;
+        self.authed_with_lead(REFRESH_BEFORE_USE, send).await
+    }
+
+    async fn authed_with_lead<T, E, Fut>(
+        &self,
+        lead: Duration,
+        send: impl Fn(&AccessToken) -> Fut,
+    ) -> Result<T, E>
+    where
+        E: TokenRefused,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let (token, _) = self.fresh_within(lead).await?;
         match send(&token).await {
             Err(e) if e.token_refused() => {
                 let token = self.force_refresh(&token).await?;
@@ -456,6 +500,214 @@ impl ApiClient {
             }
             other => other,
         }
+    }
+
+    /// Opens the live SSE stream (`GET /api/v1/events`) with `token`, no body timeout.
+    pub async fn open_events(
+        &self,
+        presence: Presence,
+        last_event_id: Option<&SyncCursor>,
+        token: &AccessToken,
+    ) -> Result<reqwest::Response, (ApiError, bool)> {
+        let presence_str = match presence {
+            Presence::Idle => "idle",
+            Presence::Dnd => "dnd",
+            Presence::Online | Presence::Offline => "online",
+        };
+        let url = self.origin.http_url(Operation::StreamEvents.path());
+        let mut req = self
+            .http
+            .get(&url)
+            .query(&[("presence", presence_str)])
+            .header(ACCEPT, "text/event-stream")
+            .bearer_auth(token.expose());
+        if let Some(sync) = last_event_id {
+            req = req.header(
+                "Last-Event-ID",
+                format!("{}:{}", sync.instance_id, sync.cursor),
+            );
+        }
+        let res = match tokio::time::timeout(EVENTS_OPEN_TIMEOUT, req.send()).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => return Err((ApiError::from_reqwest(&e), is_no_network(&e))),
+            Err(_) => {
+                return Err((
+                    ApiError::new(None, ApiKind::Timeout, "The request timed out"),
+                    false,
+                ));
+            }
+        };
+        let status = res.status();
+        if !status.is_success() {
+            let body = read_body(res).await.map_err(|e| (e, false))?;
+            return Err((ApiError::from_error_response(status, &body), false));
+        }
+        Ok(res)
+    }
+
+    /// Unified heartbeat + live re-auth (`POST /api/v1/connections/{connId}/heartbeat`).
+    pub async fn heartbeat(&self, conn_id: &ConnId, lead: Duration) -> Result<(), ApiError> {
+        let url = self
+            .origin
+            .http_url(&gen_paths::connection_heartbeat(conn_id));
+        self.authed_with_lead(lead, |token| {
+            empty(self.http.post(&url).bearer_auth(token.expose()))
+        })
+        .await
+    }
+
+    pub async fn edit_message(&self, id: MessageId, content: String) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::edit_message(&id));
+        let body = GenMessageEdit { content };
+        self.authed(|token| {
+            empty(
+                self.http
+                    .patch(&url)
+                    .bearer_auth(token.expose())
+                    .json(&body),
+            )
+        })
+        .await
+    }
+
+    pub async fn delete_message(&self, id: MessageId) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::delete_message(&id));
+        self.authed(|token| empty(self.http.delete(&url).bearer_auth(token.expose())))
+            .await
+    }
+
+    pub async fn set_reaction(
+        &self,
+        id: MessageId,
+        emoji: String,
+        active: bool,
+    ) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::set_reaction(&id));
+        let body = GenReactionSet {
+            active,
+            emoji: ReactionEmoji::new(emoji),
+        };
+        self.authed(|token| empty(self.http.put(&url).bearer_auth(token.expose()).json(&body)))
+            .await
+    }
+
+    pub async fn set_presence(&self, conn_id: &ConnId, presence: Presence) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::set_presence(conn_id));
+        let body = GenPresenceSet { presence };
+        self.authed(|token| empty(self.http.put(&url).bearer_auth(token.expose()).json(&body)))
+            .await
+    }
+
+    pub async fn send_typing(&self, conn_id: &ConnId) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::send_typing(conn_id));
+        self.authed(|token| empty(self.http.post(&url).bearer_auth(token.expose())))
+            .await
+    }
+
+    pub async fn join_voice(
+        &self,
+        conn_id: &ConnId,
+        flags: VoiceFlags,
+    ) -> Result<VoiceJoined, ApiError> {
+        let url = self.origin.http_url(&gen_paths::join_voice(conn_id));
+        self.authed(|token| {
+            json(
+                self.http
+                    .post(&url)
+                    .bearer_auth(token.expose())
+                    .json(&flags),
+            )
+        })
+        .await
+    }
+
+    pub async fn set_voice_flags(
+        &self,
+        conn_id: &ConnId,
+        flags: VoiceFlags,
+    ) -> Result<VoiceFlags, ApiError> {
+        let url = self.origin.http_url(&gen_paths::set_voice_flags(conn_id));
+        self.authed(|token| {
+            json(
+                self.http
+                    .patch(&url)
+                    .bearer_auth(token.expose())
+                    .json(&flags),
+            )
+        })
+        .await
+    }
+
+    pub async fn leave_voice(&self, conn_id: &ConnId) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::leave_voice(conn_id));
+        self.authed(|token| empty(self.http.delete(&url).bearer_auth(token.expose())))
+            .await
+    }
+
+    pub async fn send_voice_answer(
+        &self,
+        conn_id: &ConnId,
+        body: &RtcAnswer,
+    ) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::send_voice_answer(conn_id));
+        self.authed(|token| empty(self.http.post(&url).bearer_auth(token.expose()).json(body)))
+            .await
+    }
+
+    pub async fn restart_voice(&self, conn_id: &ConnId, body: &RtcRestart) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::restart_voice(conn_id));
+        self.authed(|token| empty(self.http.post(&url).bearer_auth(token.expose()).json(body)))
+            .await
+    }
+
+    pub async fn start_screen_share(
+        &self,
+        conn_id: &ConnId,
+        body: &ShareStart,
+    ) -> Result<(), ApiError> {
+        let url = self
+            .origin
+            .http_url(&gen_paths::start_screen_share(conn_id));
+        self.authed(|token| empty(self.http.post(&url).bearer_auth(token.expose()).json(body)))
+            .await
+    }
+
+    pub async fn update_screen_share(
+        &self,
+        conn_id: &ConnId,
+        body: &GenShareUpdate,
+    ) -> Result<(), ApiError> {
+        let url = self
+            .origin
+            .http_url(&gen_paths::update_screen_share(conn_id));
+        self.authed(|token| empty(self.http.patch(&url).bearer_auth(token.expose()).json(body)))
+            .await
+    }
+
+    pub async fn stop_screen_share(&self, conn_id: &ConnId) -> Result<(), ApiError> {
+        let url = self.origin.http_url(&gen_paths::stop_screen_share(conn_id));
+        self.authed(|token| empty(self.http.delete(&url).bearer_auth(token.expose())))
+            .await
+    }
+
+    pub async fn watch_screen_share(
+        &self,
+        conn_id: &ConnId,
+        body: &ShareWatch,
+    ) -> Result<(), ApiError> {
+        let url = self
+            .origin
+            .http_url(&gen_paths::watch_screen_share(conn_id));
+        self.authed(|token| empty(self.http.put(&url).bearer_auth(token.expose()).json(body)))
+            .await
+    }
+
+    pub async fn unwatch_screen_share(&self, conn_id: &ConnId) -> Result<(), ApiError> {
+        let url = self
+            .origin
+            .http_url(&gen_paths::unwatch_screen_share(conn_id));
+        self.authed(|token| empty(self.http.delete(&url).bearer_auth(token.expose())))
+            .await
     }
 
     pub async fn rename(&self, username: &Username) -> Result<User, ApiError> {
@@ -674,7 +926,7 @@ impl ApiClient {
     ) -> Result<T, UploadError> {
         let (body, len) = upload_body(source, progress.clone()).await?;
         let res = self
-            .http
+            .media_http
             .request(method.clone(), url)
             .query(query)
             .bearer_auth(token.expose())
@@ -768,6 +1020,7 @@ mod tests {
     fn api_for(fake: &FakeLobby, store: &MemoryTokenStore) -> Arc<ApiClient> {
         crate::client::ensure_tls_provider();
         Arc::new(ApiClient::new(
+            reqwest::Client::new(),
             reqwest::Client::new(),
             fake.origin(),
             Keychain::new(Arc::new(store.clone())),

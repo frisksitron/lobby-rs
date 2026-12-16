@@ -31,6 +31,8 @@ pub fn in_lobby(cx: &mut TestAppContext, others: &[(&str, Presence)]) -> Scripte
         FakeBehavior {
             members: others.iter().map(|(n, p)| ((*n).to_owned(), *p)).collect(),
             me: "alice".into(),
+            hold_voice_join: true,
+            hold_message_send: true,
             ..FakeBehavior::default()
         },
     )
@@ -138,18 +140,17 @@ pub fn input(cx: &mut TestAppContext, o: &Opened, step: automation::WindowStep) 
 }
 
 /// Join Voice: the Lobby is asked, and until it answers the controls say Connecting.
-pub fn start_join(cx: &mut TestAppContext, w: &mut Scripted) -> lobby_protocol::Rid {
+pub fn start_join(cx: &mut TestAppContext, w: &mut Scripted) {
     click(cx, &w.o, "voice-join");
-    let join = sent_until(cx, &mut w.lobby, "VOICE_JOIN", |f| {
-        matches!(f.msg, lobby_protocol::ClientMsg::VoiceJoin(_))
+    sent_until(cx, &mut w.lobby, "POST /voice", |c| {
+        matches!(c, lobby_client::ConnCommand::VoiceJoin(_))
     });
-    join.rid.expect("VOICE_JOIN has a rid")
 }
 
 /// The Lobby takes alice into Voice.
-pub fn admit(cx: &mut TestAppContext, w: &Scripted, rid: lobby_protocol::Rid) {
+pub fn admit(cx: &mut TestAppContext, w: &Scripted) {
     use lobby_client::testing::frames;
-    w.lobby.emit(frames::voice_joined(rid.as_str(), 3));
+    w.lobby.admit_voice(3);
     w.lobby.emit(frames::in_voice("alice", false, false, false));
     settle_until(cx, &w.o, "In Voice", |m| {
         m["lobby"]["voice"]["controls"] == "in_voice"
@@ -157,56 +158,53 @@ pub fn admit(cx: &mut TestAppContext, w: &Scripted, rid: lobby_protocol::Rid) {
 }
 
 pub fn join_voice(cx: &mut TestAppContext, w: &mut Scripted) {
-    let rid = start_join(cx, w);
-    admit(cx, w, rid);
+    start_join(cx, w);
+    admit(cx, w);
 }
 
 pub fn leave_voice(cx: &mut TestAppContext, w: &mut Scripted) {
     use lobby_client::testing::frames;
     click(cx, &w.o, "voice-leave");
-    sent_until(cx, &mut w.lobby, "VOICE_LEAVE", |f| {
-        matches!(f.msg, lobby_protocol::ClientMsg::VoiceLeave)
+    sent_until(cx, &mut w.lobby, "DELETE /voice", |c| {
+        matches!(c, lobby_client::ConnCommand::VoiceLeave)
     });
     w.lobby.emit(frames::not_in_voice("alice"));
     settle_until(cx, &w.o, "out of Voice", |m| {
         m["lobby"]["voice"]["controls"] == "join"
+            && m["lobby"]["members"]["alice"]["section"] == "online"
     });
 }
 
-/// Every frame the app sends, up to a frame `want` accepts, waiting for that one. Frames on a
-/// socket arrive in order, so the frames before it are all the app sent before it: a test that
-/// claims a frame was not sent waits for the one that must come after. Frames that arrive in the
-/// same read as the match come too.
+/// Every command the app sends, up to one `want` accepts, waiting for that one.
 pub fn sent_through(
     cx: &mut TestAppContext,
     lobby: &mut FakeLobby,
     what: &str,
-    want: impl Fn(&lobby_protocol::ClientFrame) -> bool,
-) -> Vec<lobby_protocol::ClientFrame> {
-    let mut frames = Vec::new();
+    want: impl Fn(&lobby_client::ConnCommand) -> bool,
+) -> Vec<lobby_client::ConnCommand> {
+    let mut cmds = Vec::new();
     for _ in 0..1000 {
         cx.run_until_parked();
-        frames.extend(lobby.sent());
-        if frames.iter().any(&want) {
-            return frames;
+        cmds.extend(lobby.sent());
+        if cmds.iter().any(&want) {
+            return cmds;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("the app never sent {what}: {frames:?}");
+    panic!("the app never sent {what}: {cmds:?}");
 }
 
-/// The first frame the app sends that `want` accepts, waiting for it. Frames before it are
-/// dropped from the lobby's record.
+/// The first command the app sends that `want` accepts, waiting for it.
 pub fn sent_until(
     cx: &mut TestAppContext,
     lobby: &mut FakeLobby,
     what: &str,
-    want: impl Fn(&lobby_protocol::ClientFrame) -> bool,
-) -> lobby_protocol::ClientFrame {
+    want: impl Fn(&lobby_client::ConnCommand) -> bool,
+) -> lobby_client::ConnCommand {
     sent_through(cx, lobby, what, &want)
         .into_iter()
-        .find(|f| want(f))
-        .expect("sent_through returns once a frame matches")
+        .find(|c| want(c))
+        .expect("sent_through returns once a command matches")
 }
 
 /// As [`settle_until`] for a condition on something other than the model.

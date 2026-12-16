@@ -134,16 +134,6 @@ impl LobbyOrigin {
     pub(crate) fn http_url(&self, path: &str) -> String {
         format!("{}{path}", self.0)
     }
-
-    pub(crate) fn ws_url(&self, path: &str) -> String {
-        let rest = self
-            .0
-            .strip_prefix("https://")
-            .map(|r| format!("wss://{r}"))
-            .or_else(|| self.0.strip_prefix("http://").map(|r| format!("ws://{r}")))
-            .expect("origin scheme is http or https");
-        format!("{rest}{path}")
-    }
 }
 
 impl TryFrom<String> for LobbyOrigin {

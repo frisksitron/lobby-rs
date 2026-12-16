@@ -107,7 +107,7 @@ pub use volume::Volume;
 pub const APP_ID: &str = "io.github.frisksitron.Lobby";
 
 #[cfg(feature = "test-support")]
-pub use connection::ConnEvent;
+pub use connection::{CmdId, CommandOk, ConnCommand, ConnEvent, LiveEvent, ReadySnapshot};
 #[cfg(feature = "test-support")]
 pub use entry::{JOIN_CHECK_EVERY, RESEND_AFTER};
 #[cfg(all(windows, feature = "test-support"))]

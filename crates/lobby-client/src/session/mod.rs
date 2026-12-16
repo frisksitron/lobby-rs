@@ -28,16 +28,18 @@ use std::{
 };
 
 use lobby_protocol::{
-    AccessRequest, AccessRequestId, Ack, ChatEvent, ClientFrame, ClientMsg, ErrorBody, ErrorCode,
-    Message, Presence, Rid, SequencedEvent, ServerMsg, UserId, Username, VoiceFlags,
+    AccessRequest, AccessRequestId, ChatEvent, ErrorCode, Message, Presence, SequencedEvent,
+    UserId, Username, VoiceFlags,
 };
 use tokio::{runtime::Handle, sync::mpsc};
 use tracing::{debug, info, warn};
 
 use crate::{
-    ClientStore, ClientTask, ConnError, Connection, LobbyOrigin, Phase,
+    ApiError, ApiKind, ClientStore, ClientTask, ConnError, Connection, LobbyOrigin, Phase,
     api::ApiClient,
-    connection::{ConnEvent, SignedOutWhy},
+    connection::{
+        CmdId, CommandOk, ConnCommand, ConnEvent, LiveEvent, ReadySnapshot, SignedOutWhy,
+    },
     copy,
     ink::InkPen,
     issues::{Issue, IssueKind},
@@ -136,14 +138,15 @@ impl UiEffects {
     }
 }
 
-/// Which command a rid belongs to, so its terminal outcome is handled by the right logic. Voice
-/// commands name their Voice session, and share and watch commands their share or watch: a late
-/// outcome of an ended one is ignored, never applied to the next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which command a [`CmdId`] belongs to, so its terminal outcome is handled by the right logic.
+/// Voice commands name their Voice session, and share and watch commands their share or watch: a
+/// late outcome of an ended one is ignored, never applied to the next.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Command {
-    MessageSend,
-    /// An edit or a delete: the broadcast it caused already changed the state, so only its
-    /// failure means anything.
+    MessageSend {
+        nonce: String,
+    },
+    /// An edit, delete, or reaction: the SSE broadcast changes the state, so only failure matters.
     MessageChange,
     VoiceJoin {
         call: VoiceCallId,
@@ -176,41 +179,47 @@ enum Command {
 struct PendingCommands {
     /// Each command sent and not answered, with its deadline. A Watch past it stays, with none:
     /// the server may still take or refuse it, and its answer counts.
-    deadlines: HashMap<String, (Command, Option<Instant>)>,
+    deadlines: HashMap<CmdId, (Command, Option<Instant>)>,
 }
 
 impl PendingCommands {
-    fn insert(&mut self, rid: &str, command: Command, now: Instant) {
+    fn insert(&mut self, id: CmdId, command: Command, now: Instant) {
         let wait = match command {
             Command::RtcAnswer { .. } => ANSWER_DEADLINE,
             _ => COMMAND_DEADLINE,
         };
-        self.deadlines
-            .insert(rid.to_owned(), (command, Some(now + wait)));
+        self.deadlines.insert(id, (command, Some(now + wait)));
     }
 
-    fn remove(&mut self, rid: &str) -> Option<Command> {
-        self.deadlines.remove(rid).map(|(c, _)| c)
+    fn remove(&mut self, id: CmdId) -> Option<Command> {
+        self.deadlines.remove(&id).map(|(c, _)| c)
     }
 
-    fn expired(&mut self, now: Instant) -> Vec<(String, Command)> {
+    fn remove_send_nonce(&mut self, nonce: &str) {
+        let id = self.deadlines.iter().find_map(|(id, (c, _))| match c {
+            Command::MessageSend { nonce: n } if n == nonce => Some(*id),
+            _ => None,
+        });
+        if let Some(id) = id {
+            self.deadlines.remove(&id);
+        }
+    }
+
+    fn expired(&mut self, now: Instant) -> Vec<(CmdId, Command)> {
         let mut gone = Vec::new();
-        self.deadlines.retain(|rid, (command, deadline)| {
+        self.deadlines.retain(|id, (command, deadline)| {
             if deadline.is_none_or(|d| d > now) {
                 return true;
             }
-            gone.push((rid.clone(), *command));
+            gone.push((*id, command.clone()));
             *deadline = None;
             matches!(command, Command::Watch { .. })
         });
         gone
     }
 
-    fn drain(&mut self) -> Vec<(String, Command)> {
-        self.deadlines
-            .drain()
-            .map(|(rid, (c, _))| (rid, c))
-            .collect()
+    fn drain(&mut self) -> Vec<(CmdId, Command)> {
+        self.deadlines.drain().map(|(id, (c, _))| (id, c)).collect()
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -231,19 +240,22 @@ pub struct Session {
     pen: InkPen,
     share_volume: Volume,
     voice_calls: u64,
-    rids: u64,
+    cmd_ids: u64,
     share_ops: u64,
     dnd: bool,
     idle: bool,
-    /// The presence this connection has reported to the Lobby (via IDENTIFY or an ACKed
-    /// `PRESENCE_SET`), so another device changing the Member's aggregate presence never triggers a
-    /// `PRESENCE_SET` loop.
+    /// The presence this connection has reported to the Lobby (via `GET /events?presence=` or an
+    /// accepted `PUT /presence`), so another device changing the Member's aggregate presence never
+    /// triggers a presence loop.
     presence_reported: Option<Presence>,
-    /// The latest `PRESENCE_SET` without its outcome yet (its rid), so it is not sent twice.
-    presence_sent: Option<(String, Presence)>,
+    /// The latest `PUT /presence` without its outcome yet, so it is not sent twice.
+    presence_sent: Option<(CmdId, Presence)>,
     presence_retry_at: Option<Instant>,
-    /// READY arrived at least once: a later Connected is a reconnect.
+    /// `ready` arrived at least once: a later Connected is a reconnect.
     connected_once: bool,
+    /// When catching up via `ReadyDelta`, suppress OS toasts for replayed `chat` events through
+    /// this cursor.
+    delta_through: Option<u64>,
     leave: Leave,
     /// The latest Watch's decoded pictures, until the viewer takes them.
     watch_feed: Option<VideoFeed>,
@@ -268,20 +280,29 @@ pub struct Session {
     watch_loads: Vec<(Instant, crate::media::WatchLoad)>,
 }
 
+fn ready_of(ev: &LiveEvent) -> Option<&ReadySnapshot> {
+    match ev {
+        LiveEvent::ReadyReset { ready, .. } | LiveEvent::ReadyDelta { ready, .. } => Some(ready),
+        _ => None,
+    }
+}
+
 /// The Issue for a refusal that names a retry instant (a cooldown or a budget): it expires then.
-fn retry_issue(e: &ErrorBody, now: Instant) -> Option<Issue> {
-    e.retry_after_ms?;
-    let kind = match e.code {
+fn retry_issue(e: &ApiError, now: Instant) -> Option<Issue> {
+    let retry_after = e.retry_after?;
+    let ApiKind::Server(code) = e.kind else {
+        return None;
+    };
+    let kind = match code {
         ErrorCode::VoiceStateCooldown => IssueKind::UnmuteCooldown,
         ErrorCode::VoiceJoinCooldown => IssueKind::JoinCooldown,
         ErrorCode::SignalingRateLimited => IssueKind::SignalingRateLimited,
         ErrorCode::RateLimited => IssueKind::PresenceRateLimited,
         _ => return None,
     };
-    // Our words, not the server's: they say what the wait means here (the server's message is
-    // for its logs and for other clients).
-    let message = copy::issue_copy(e.code);
-    Some(Issue::new(kind, message).expiring(now, e.retry_after_ms))
+    let message = copy::issue_copy(code);
+    let ms = u64::try_from(retry_after.as_millis()).ok();
+    Some(Issue::new(kind, message).expiring(now, ms))
 }
 
 impl Session {
@@ -309,7 +330,7 @@ impl Session {
             pen: InkPen::default(),
             share_volume: Volume::DEFAULT,
             voice_calls: 0,
-            rids: 0,
+            cmd_ids: 0,
             share_ops: 0,
             dnd: false,
             idle: false,
@@ -317,6 +338,7 @@ impl Session {
             presence_sent: None,
             presence_retry_at: None,
             connected_once: false,
+            delta_through: None,
             leave: Leave::No,
             watch_feed: None,
             queued: Vec::new(),
@@ -414,19 +436,23 @@ impl Session {
         self.io.run(op);
     }
 
-    /// Sends `msg` under a fresh request id and holds `command` to its deadline. A frame the
-    /// connection refuses is never held.
+    pub(super) fn next_cmd_id(&mut self) -> CmdId {
+        self.cmd_ids += 1;
+        CmdId(self.cmd_ids)
+    }
+
+    /// Sends `cmd` over REST under a fresh local id and holds `command` to its deadline. A command
+    /// the connection refuses is never held.
     fn command(
         &mut self,
-        msg: ClientMsg,
+        cmd: ConnCommand,
         command: Command,
         now: Instant,
-    ) -> Result<Rid, ConnError> {
-        self.rids += 1;
-        let rid: Rid = format!("cmd-{}", self.rids).parse().expect("a valid rid");
-        self.conn.send(&ClientFrame::with_rid(rid.clone(), msg))?;
-        self.pending.insert(rid.as_str(), command, now);
-        Ok(rid)
+    ) -> Result<CmdId, ConnError> {
+        let id = self.next_cmd_id();
+        self.conn.send(id, cmd)?;
+        self.pending.insert(id, command, now);
+        Ok(id)
     }
 
     pub fn handle(&mut self, ev: SessionEvent, now: Instant) -> UiEffects {
@@ -448,7 +474,20 @@ impl Session {
                 self.fail_all(copy::MESSAGE_NOT_DELIVERED, now)
             }
             SessionEvent::Conn(ConnEvent::SignedOut(why)) => self.on_signed_out(why, now),
-            SessionEvent::Conn(ConnEvent::Msg(msg)) => self.on_msg(&msg, now),
+            SessionEvent::Conn(ConnEvent::StreamBuffered) => {
+                self.raise(IssueKind::EventStreamBuffered, copy::EVENT_STREAM_BUFFERED);
+                UiEffects::default()
+            }
+            SessionEvent::Conn(ConnEvent::Event(ev)) => self.on_live(&ev, now),
+            SessionEvent::Conn(ConnEvent::CommandResult { id, result }) => match result {
+                Ok(ok) => self.on_command_ok(id, ok, now),
+                Err(err) => self.on_command_err(id, &err, now),
+            },
+            SessionEvent::Conn(ConnEvent::CommandSuperseded(id)) => {
+                self.pending.remove(id);
+                self.forget_presence_sent(id);
+                UiEffects::default()
+            }
             SessionEvent::Completed(Completion(done)) => self.completed(done, now),
         }
     }
@@ -539,62 +578,72 @@ impl Session {
         fx
     }
 
-    fn on_msg(&mut self, msg: &ServerMsg, now: Instant) -> UiEffects {
+    fn on_live(&mut self, ev: &LiveEvent, now: Instant) -> UiEffects {
         let mut fx = UiEffects::default();
         let was_active = self.voice_active();
-        if let ServerMsg::Ready(ready) = msg
+        if let Some(ready) = ready_of(ev)
             && self.state.was_reset(ready)
         {
             // The old instance's nonces mean nothing to the new one.
             info!("the Lobby was reset: local chat discarded");
             self.failed = FailedSends::default();
         }
-        let roster_changed = match msg {
-            ServerMsg::MemberUpsert { member } => {
+        let roster_changed = match ev {
+            LiveEvent::MemberUpsert(member) => {
                 self.state.members.get(&member.id).is_none_or(|old| {
                     old.username != member.username || old.avatar != member.avatar
                 })
             }
-            ServerMsg::MemberRemoved(removed) => self.state.members.contains_key(&removed.user_id),
+            LiveEvent::MemberRemoved(removed) => self.state.members.contains_key(&removed.user_id),
             _ => false,
         };
-        let news = self.news_of(msg);
-        let (applied, chat_changes) = match msg {
-            ServerMsg::ChatEvent(ev) => {
+        let news = self.news_of(ev);
+        let (applied, chat_changes) = match ev {
+            LiveEvent::Chat(ev) => {
                 if self.older_req.is_some() {
                     self.older_buffer.insert(ev.cursor, ev.event.clone());
                 }
                 let (applied, changes) = self.state.apply_chat_event(ev);
+                if self.delta_through.is_some_and(|t| self.state.cursor >= t) {
+                    self.delta_through = None;
+                }
                 (applied, Some(changes))
             }
             other => (self.state.apply(other), None),
         };
-        self.follow_roster(msg, was_active, now);
+        self.follow_roster(ev, was_active, now);
         self.follow_ink();
         match applied {
-            Applied::Ready => {
-                if let ServerMsg::Ready(ready) = msg {
+            Applied::Ready => match ev {
+                LiveEvent::ReadyReset { ready, page } => {
                     if self.state.phase == Phase::Connected && self.presence_reported.is_none() {
                         self.init_presence_reported(now);
                     }
                     fx.0.push(UiEffect::PersistLobby(Box::new(ready.lobby.clone())));
-                    fx.extend(self.on_ready_sync(ready, now));
+                    fx.extend(self.on_ready_reset(ready, page, now));
                 }
-            }
+                LiveEvent::ReadyDelta { ready, through } => {
+                    if self.state.phase == Phase::Connected && self.presence_reported.is_none() {
+                        self.init_presence_reported(now);
+                    }
+                    fx.0.push(UiEffect::PersistLobby(Box::new(ready.lobby.clone())));
+                    self.on_ready_delta(ready, *through);
+                }
+                _ => {}
+            },
             Applied::Confirmed { nonce } => {
-                self.pending.remove(&nonce);
+                self.pending.remove_send_nonce(&nonce);
             }
             Applied::Typing(user) => self.typing_seen(user, now),
             Applied::Nothing => {}
         }
-        match msg {
-            // The saved Lobby (and with it the switcher) follows a new name or icon at once.
-            ServerMsg::LobbyUpdate { lobby } => {
+        match ev {
+            LiveEvent::LobbyUpdate(lobby) => {
                 self.cache
-                    .send(CacheOp::UpdateLobbyInfo(Box::new(lobby.clone())));
-                fx.0.push(UiEffect::PersistLobby(Box::new(lobby.clone())));
+                    .send(CacheOp::UpdateLobbyInfo(Box::new((**lobby).clone())));
+                fx.0.push(UiEffect::PersistLobby(Box::new((**lobby).clone())));
             }
-            ServerMsg::MemberUpsert { .. } | ServerMsg::MemberRemoved(_) if roster_changed => {
+            LiveEvent::MemberUpsert(_) | LiveEvent::MemberRemoved(_) if roster_changed => {
                 if let Some(info) = &self.state.lobby {
                     let members: Vec<_> = self.state.members.values().cloned().collect();
                     self.cache.send(CacheOp::UpdateMembers {
@@ -603,7 +652,7 @@ impl Session {
                     });
                 }
             }
-            ServerMsg::EmoteUpsert { .. } | ServerMsg::EmoteRemoved { .. } => {
+            LiveEvent::EmoteUpsert(_) | LiveEvent::EmoteRemoved(_) => {
                 if let Some(info) = &self.state.lobby {
                     let emotes: Vec<_> = self.state.emotes.values().cloned().collect();
                     self.cache.send(CacheOp::UpdateEmotes {
@@ -612,7 +661,8 @@ impl Session {
                     });
                 }
             }
-            ServerMsg::ChatEvent(ev) => {
+            LiveEvent::Chat(ev) => {
+                self.hold_sync();
                 if let (Some(info), Some(changes)) = (&self.state.lobby, chat_changes) {
                     let upserted = changes
                         .upserted
@@ -631,11 +681,9 @@ impl Session {
                     fx.extend(self.recovered(std::slice::from_ref(message), now));
                 }
             }
-            ServerMsg::Ack(ack) => self.on_ack(ack, now),
-            ServerMsg::Error(e) => fx.extend(self.on_error(e, now)),
-            ServerMsg::RtcOffer(offer) => self.on_offer(offer, now),
-            ServerMsg::WatchDropped(dropped) => self.on_watch_dropped(dropped),
-            ServerMsg::VoiceEnded(ended) => {
+            LiveEvent::RtcOffer(offer) => self.on_offer(offer, now),
+            LiveEvent::WatchDropped(dropped) => self.on_watch_dropped(dropped),
+            LiveEvent::VoiceEnded(ended) => {
                 #[cfg(feature = "test-support")]
                 self.voice_ended_seen.push(*ended);
                 self.on_voice_ended(ended);
@@ -646,27 +694,30 @@ impl Session {
         fx
     }
 
-    /// What a live frame announces that the state did not know yet, read before the state takes
-    /// the frame in.
-    fn news_of(&self, msg: &ServerMsg) -> Vec<UiEffect> {
+    /// What a live event announces that the state did not know yet, read before the state takes
+    /// the event in.
+    fn news_of(&self, ev: &LiveEvent) -> Vec<UiEffect> {
         let waiting = |id: &AccessRequestId| self.state.access_requests.iter().any(|r| &r.id == id);
-        match msg {
-            ServerMsg::ChatEvent(SequencedEvent {
+        match ev {
+            LiveEvent::Chat(SequencedEvent {
                 cursor,
                 event: ChatEvent::Created { message },
-            }) if *cursor > self.state.cursor && !self.state.chat.contains_key(&message.id) => {
+            }) if *cursor > self.state.cursor
+                && self.delta_through.is_none_or(|t| *cursor > t)
+                && !self.state.chat.contains_key(&message.id) =>
+            {
                 vec![UiEffect::MessageArrived((**message).clone())]
             }
-            ServerMsg::AccessRequestUpsert { request } if !waiting(&request.id) => {
+            LiveEvent::AccessRequestUpsert(request) if !waiting(&request.id) => {
                 vec![UiEffect::AccessRequested(request.clone())]
             }
-            ServerMsg::AccessRequestRemoved(removed) if waiting(&removed.id) => {
+            LiveEvent::AccessRequestRemoved(removed) if waiting(&removed.id) => {
                 vec![UiEffect::AccessRequestGone(removed.id.clone())]
             }
-            ServerMsg::MemberUpsert { .. } | ServerMsg::MemberRemoved(_) => {
-                self.roster_sound(msg).into_iter().collect()
+            LiveEvent::MemberUpsert(_) | LiveEvent::MemberRemoved(_) => {
+                self.roster_sound(ev).into_iter().collect()
             }
-            ServerMsg::Ready(ready) => self
+            LiveEvent::ReadyReset { ready, .. } | LiveEvent::ReadyDelta { ready, .. } => self
                 .state
                 .access_requests
                 .iter()
@@ -677,59 +728,56 @@ impl Session {
         }
     }
 
-    /// An ACK settles its command; what it means belongs to the command's feature.
-    fn on_ack(&mut self, ack: &Ack, now: Instant) {
-        match self.pending.remove(ack.rid.as_str()) {
-            Some(Command::MessageSend) => self.send_acked(ack.rid.as_str()),
-            Some(Command::PresenceSet) => self.presence_acked(ack.rid.as_str(), now),
+    /// A REST command succeeded; what it means belongs to the command's feature.
+    fn on_command_ok(&mut self, id: CmdId, ok: CommandOk, now: Instant) -> UiEffects {
+        let mut fx = UiEffects::default();
+        match self.pending.remove(id) {
+            Some(Command::MessageSend { nonce }) => {
+                if let CommandOk::Message(msg) = ok {
+                    self.state.confirm_sent_message(&msg);
+                    fx.extend(self.recovered(std::slice::from_ref(&*msg), now));
+                } else {
+                    self.send_acked(&nonce);
+                }
+                self.send_queued(now);
+            }
+            Some(Command::PresenceSet) => self.presence_acked(id, now),
             Some(
                 command @ (Command::VoiceJoin { .. }
                 | Command::VoiceStateSet { .. }
                 | Command::VoiceLeave
                 | Command::Watch { .. }),
-            ) => self.voice_acked(command, ack),
+            ) => self.voice_acked(command, ok, now),
             _ => {}
         }
+        fx
     }
 
-    /// An ERROR settles its command, and the command's feature says what failed.
-    fn on_error(&mut self, e: &ErrorBody, now: Instant) -> UiEffects {
+    /// A REST command failed, and the command's feature says what failed.
+    fn on_command_err(&mut self, id: CmdId, e: &ApiError, now: Instant) -> UiEffects {
         let mut fx = UiEffects::default();
-        let Some((rid, command)) = e
-            .rid
-            .as_ref()
-            .and_then(|rid| Some((rid, self.pending.remove(rid.as_str())?)))
-        else {
-            // An error without a rid raises an Issue. An outcome past its deadline is only logged.
-            warn!(code = ?e.code, message = %e.message, "server error");
-            if e.rid.is_none() {
-                let message = copy::server_error(e.code, &e.message);
-                fx.0.push(UiEffect::Issue(Issue::new(IssueKind::ServerError, message)));
-            }
+        let Some(command) = self.pending.remove(id) else {
+            warn!(error = %e, "late command error ignored");
             return fx;
         };
-        // A cooldown or budget: the Issue counts it down, and is the refusal's one Issue (the
-        // send throttle is too short to show, and its draft comes back with the reason anyway).
-        let countdown = (command != Command::MessageSend)
-            .then(|| retry_issue(e, now))
-            .flatten();
+        let is_send = matches!(command, Command::MessageSend { .. });
+        let countdown = (!is_send).then(|| retry_issue(e, now)).flatten();
         let retry_at = countdown.as_ref().and_then(|i| i.expires_at);
         let counted = countdown.is_some();
         fx.0.extend(countdown.map(UiEffect::Issue));
         let before = self.queued.len();
         match command {
-            Command::MessageSend => fx.extend(self.send_refused(rid.as_str(), e, now)),
-            Command::MessageChange => {
-                self.raise(
-                    IssueKind::ChangeFailed,
-                    copy::server_error(e.code, &e.message),
-                );
+            Command::MessageSend { nonce } => {
+                fx.extend(self.send_failed(&nonce, e, now));
+                self.send_queued(now);
             }
-            Command::PresenceSet => self.presence_refused(rid.as_str(), e, now),
-            _ => self.voice_refused(command, e, retry_at, now),
+            Command::MessageChange => {
+                self.raise(IssueKind::ChangeFailed, e.message.clone());
+            }
+            Command::PresenceSet => self.presence_refused(id, e, now),
+            other => self.voice_refused(other, e, retry_at, now),
         }
         if counted {
-            // The countdown is the refusal's one Issue: those its feature raised go.
             let mut at = 0;
             self.queued.retain(|effect| {
                 at += 1;
@@ -748,31 +796,31 @@ impl Session {
 
     fn tick_deadlines(&mut self, now: Instant) -> UiEffects {
         let mut fx = UiEffects::default();
-        for (rid, command) in self.pending.expired(now) {
+        for (id, command) in self.pending.expired(now) {
             match command {
-                Command::MessageSend => {
-                    warn!(rid, ?command, "no terminal outcome within the deadline");
-                    if let Some(p) = self.state.take_pending(&rid) {
+                Command::MessageSend { nonce } => {
+                    warn!(?id, nonce, "no terminal outcome within the deadline");
+                    if let Some(p) = self.state.take_pending(&nonce) {
                         fx.0.push(self.failed_without_answer(p, copy::MESSAGE_NOT_DELIVERED, now));
                     }
                 }
                 Command::MessageChange => {
-                    warn!(rid, ?command, "no terminal outcome within the deadline");
+                    warn!(?id, "message change had no outcome within the deadline");
                     self.raise(IssueKind::ChangeFailed, copy::CHANGE_NOT_CONFIRMED);
                 }
                 Command::VoiceJoin { call } | Command::RtcAnswer { call }
                     if self.is_current(call) =>
                 {
-                    warn!(rid, ?command, "no terminal outcome within the deadline");
+                    warn!(?id, "voice join/answer had no outcome within the deadline");
                     self.leave_with(Ended::voice(copy::VOICE_TIMED_OUT), now);
                 }
                 Command::VoiceStateSet { call, previous } if self.is_current(call) => {
-                    warn!(rid, ?command, "no terminal outcome within the deadline");
+                    warn!(?id, "voice state set had no outcome within the deadline");
                     self.apply_flags(previous);
                     self.raise(IssueKind::VoiceRefused, copy::VOICE_NOT_CONFIRMED);
                 }
                 Command::ShareStart { call, share } if self.is_current_share(call, share) => {
-                    warn!(rid, ?command, "no terminal outcome within the deadline");
+                    warn!(?id, "share start had no outcome within the deadline");
                     self.send_share_stop(now);
                     self.end_share(Some(copy::SHARE_NOT_CONFIRMED.to_owned()));
                 }
@@ -780,8 +828,8 @@ impl Session {
                 Command::Watch { call, watch } => self.watch_timed_out(call, watch),
                 // Leaving needs no outcome, and an ended session's commands no longer matter.
                 Command::PresenceSet => {
-                    warn!(rid, "PRESENCE_SET without an outcome");
-                    self.forget_presence_sent(&rid);
+                    warn!(?id, "presence update had no outcome");
+                    self.forget_presence_sent(id);
                 }
                 Command::VoiceLeave
                 | Command::VoiceJoin { .. }
@@ -824,14 +872,14 @@ impl Session {
 
     fn fail_all(&mut self, reason: &str, now: Instant) -> UiEffects {
         let mut fx = UiEffects::default();
-        for (rid, command) in self.pending.drain() {
-            if command == Command::MessageSend
-                && let Some(p) = self.state.take_pending(&rid)
+        for (_id, command) in self.pending.drain() {
+            if let Command::MessageSend { nonce } = command
+                && let Some(p) = self.state.take_pending(&nonce)
             {
                 fx.0.push(self.failed_without_answer(p, reason, now));
             }
         }
-        // Re-sent after READY if the server's snapshot still disagrees.
+        // Re-sent after `ready` if the server's snapshot still disagrees.
         self.presence_sent = None;
         fx
     }

@@ -147,8 +147,10 @@ async fn proxy(client: TcpStream, upstream: SocketAddr, link: Arc<Link>, shared:
     let mut drop_response = false;
     if let Ok(line) = request_line(&client).await {
         shared.requests.lock().expect("requests").push(line.clone());
-        link.websocket
-            .store(line.starts_with("GET /api/v1/ws"), Ordering::SeqCst);
+        link.websocket.store(
+            line.starts_with("GET /api/v1/events") || line.starts_with("GET /api/v1/ws"),
+            Ordering::SeqCst,
+        );
         drop_response = shared
             .drop_responses_to
             .lock()
@@ -190,8 +192,66 @@ async fn proxy(client: TcpStream, upstream: SocketAddr, link: Arc<Link>, shared:
     let cut = link.cut.clone();
     tokio::select! {
         () = cut.cancelled() => {}
-        () = pump(client_rx, server_tx, &link) => {}
+        () = pump_client(client_rx, server_tx, &link, &shared) => {}
         () = pump(server_rx, client_tx, &link) => {}
+    }
+}
+
+/// Forwards client -> server bytes and records HTTP request lines on reused keep-alive sockets so
+/// `freeze_websockets` and `requests()` also see `GET /api/v1/events` and `GET /api/v1/messages`
+/// sent after an earlier HTTP/1.1 request on the same TCP connection.
+async fn pump_client(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    link: &Link,
+    shared: &ChaosShared,
+) {
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut first = true;
+    loop {
+        while link.frozen.load(Ordering::SeqCst) {
+            let thawed = link.thawed.notified();
+            if !link.frozen.load(Ordering::SeqCst) {
+                break;
+            }
+            thawed.await;
+        }
+        let n = match from.read(&mut buf).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        if !first {
+            let chunk = &buf[..n];
+            if let Some(end) = chunk.iter().position(|&b| b == b'\n') {
+                let line = String::from_utf8_lossy(&chunk[..end]);
+                if line.starts_with("GET ")
+                    || line.starts_with("POST ")
+                    || line.starts_with("PUT ")
+                    || line.starts_with("PATCH ")
+                    || line.starts_with("DELETE ")
+                {
+                    if line.starts_with("GET /api/v1/events") {
+                        link.websocket.store(true, Ordering::SeqCst);
+                    }
+                    shared
+                        .requests
+                        .lock()
+                        .expect("requests")
+                        .push(line.into_owned());
+                }
+            }
+        }
+        first = false;
+        while link.frozen.load(Ordering::SeqCst) {
+            let thawed = link.thawed.notified();
+            if !link.frozen.load(Ordering::SeqCst) {
+                break;
+            }
+            thawed.await;
+        }
+        if to.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
     }
 }
 

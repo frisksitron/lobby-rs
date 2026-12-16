@@ -12,14 +12,17 @@ use gpui::{
     AppContext as _, Bounds, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
     TestAppContext, VisualTestContext, px, size,
 };
-use lobby_client::testing::{FakeBehavior, FakeLobby, frames};
+use lobby_client::{
+    ConnCommand, LiveEvent,
+    testing::{FakeBehavior, FakeLobby, frames},
+};
 use lobby_desktop::{
     automation::{self, WindowStep},
     components::{BAR_CONTROL_H, ISLAND_GAP, TITLE_BAR_HEIGHT},
     lobby_view::{self, NARROW_BELOW, SIDE_ID},
     ui::{Root, Theme, test_probe::TestWindowExt as _},
 };
-use lobby_protocol::{ClientMsg, ErrorBody, ErrorCode, PROTOCOL_VERSION, Presence, ServerMsg};
+use lobby_protocol::{PROTOCOL_VERSION, Presence};
 
 /// Alice, with bob and dave online and Carol offline.
 fn in_layout_lobby(cx: &mut TestAppContext) -> Scripted {
@@ -232,11 +235,9 @@ fn joining_voice_keeps_controls_in_the_box_and_shifts_nothing_below(cx: &mut Tes
         }
         assert!(join_focused(cx), "Join Voice is a tab stop at {width}");
         press(cx, &w.o, key);
-        let rid = sent_until(cx, &mut w.lobby, "VOICE_JOIN", |f| {
-            matches!(f.msg, ClientMsg::VoiceJoin(_))
-        })
-        .rid
-        .expect("VOICE_JOIN has a rid");
+        sent_until(cx, &mut w.lobby, "POST /voice", |c| {
+            matches!(c, ConnCommand::VoiceJoin(_))
+        });
         assert_eq!(controls(cx, &w.o), "connecting");
         assert_joined(cx, &w.o, "connecting");
         let strip = one(cx, &w.o, "voice-controls");
@@ -246,7 +247,7 @@ fn joining_voice_keeps_controls_in_the_box_and_shifts_nothing_below(cx: &mut Tes
             assert!(inside(one(cx, &w.o, key), strip));
         }
         assert!(inside(one(cx, &w.o, "voice-leave"), strip));
-        admit(cx, &w, rid);
+        admit(cx, &w);
         assert_eq!(one(cx, &w.o, "voice-controls"), strip);
         assert_joined(cx, &w.o, "joined");
         click(cx, &w.o, "voice-mute");
@@ -356,16 +357,14 @@ fn nothing_moves_through_a_lost_connection_a_failed_send_and_the_return(cx: &mut
     .unwrap();
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(250));
-    let rid = sent_until(cx, &mut w.lobby, "MESSAGE_SEND", |f| {
-        matches!(f.msg, ClientMsg::MessageSend(_))
-    })
-    .rid
-    .expect("MESSAGE_SEND has a rid");
-    w.lobby.emit(ServerMsg::Error(ErrorBody::new(
-        ErrorCode::RateLimited,
-        "You are sending Messages too quickly",
-        Some(rid),
-    )));
+    sent_until(cx, &mut w.lobby, "POST /messages", |c| {
+        matches!(c, ConnCommand::MessageSend(_))
+    });
+    w.lobby.reply_message_send(
+        429,
+        br#"{"error":{"code":"RATE_LIMITED","message":"You are sending Messages too quickly"}}"#
+            .to_vec(),
+    );
     settle_until(cx, &w.o, "the refusal said", |m| {
         m["lobby"]["notifications"].as_array().unwrap().len() == 1
     });
@@ -607,9 +606,8 @@ fn going_idle_and_becoming_owner_move_no_row(cx: &mut TestAppContext) {
         ("dave", Presence::Dnd, "dnd"),
         ("alice", Presence::Idle, "idle"),
     ] {
-        w.lobby.emit(ServerMsg::MemberUpsert {
-            member: frames::member(name, presence),
-        });
+        w.lobby
+            .emit(LiveEvent::MemberUpsert(frames::member(name, presence)));
         settle_until(cx, &w.o, name, |m| {
             m["lobby"]["members"][name]["presence"] == word
         });
@@ -618,7 +616,7 @@ fn going_idle_and_becoming_owner_move_no_row(cx: &mut TestAppContext) {
     for owner in ["alice", "bob"] {
         let mut lobby = FakeLobby::lobby_info(PROTOCOL_VERSION);
         lobby.owner = Some(frames::member(owner, Presence::Online).id);
-        w.lobby.emit(ServerMsg::LobbyUpdate { lobby });
+        w.lobby.emit(LiveEvent::LobbyUpdate(Box::new(lobby)));
         settle_until(cx, &w.o, owner, |m| {
             m["lobby"]["members"][owner]["owner"] == true
         });
@@ -691,7 +689,7 @@ fn a_long_lobby_name_never_pushes_the_bell_or_the_cog(cx: &mut TestAppContext) {
     for name in ["The Den".into(), "W".repeat(40)] {
         let mut lobby = FakeLobby::lobby_info(PROTOCOL_VERSION);
         lobby.name = name.clone();
-        w.lobby.emit(ServerMsg::LobbyUpdate { lobby });
+        w.lobby.emit(LiveEvent::LobbyUpdate(Box::new(lobby)));
         settle_until(cx, &w.o, "the long name", |m| {
             m["lobby"]["name"] == name.as_str()
         });
@@ -1343,12 +1341,10 @@ fn keyboard_tabbing_opens_menus_voice_controls_and_narrow_members_sheet(cx: &mut
     // After joining Voice, every voice control clears the member list's top edge too.
     tab_to(cx, o, "voice-join", 20);
     press(cx, o, "enter");
-    let rid = sent_until(cx, &mut w.lobby, "VOICE_JOIN", |f| {
-        matches!(f.msg, ClientMsg::VoiceJoin(_))
-    })
-    .rid
-    .expect("VOICE_JOIN has a rid");
-    admit(cx, &w, rid);
+    sent_until(cx, &mut w.lobby, "POST /voice", |c| {
+        matches!(c, ConnCommand::VoiceJoin(_))
+    });
+    admit(cx, &w);
     for key in ["voice-mute", "voice-deafen", "share-screen", "voice-leave"] {
         let b = one(cx, &w.o, key);
         assert!(

@@ -67,10 +67,10 @@ pub fn message_body(message: &Message) -> String {
 
 #[cfg(test)]
 mod tests {
-    use lobby_protocol::{Attachment, ServerMsg};
+    use lobby_protocol::Attachment;
 
     use super::*;
-    use crate::testing::frames;
+    use crate::{LiveEvent, testing::frames};
 
     const QUIET_ALL: Moment = Moment {
         mine: false,
@@ -280,7 +280,7 @@ mod tests {
     }
 
     fn message(content: &str, attachments: usize) -> Message {
-        let ServerMsg::ChatEvent(ev) = frames::message(1, "bob", content, "n") else {
+        let LiveEvent::Chat(ev) = frames::message(1, "bob", content, "n") else {
             unreachable!()
         };
         let lobby_protocol::ChatEvent::Created { mut message } = ev.event else {

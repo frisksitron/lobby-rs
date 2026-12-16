@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use lobby_protocol::{
     AuthorRef, ChatEvent, LobbyInfo, Member, Message, MessageId, MessagePage, PROTOCOL_VERSION,
-    Presence, ReadySync, SequencedEvent, UnixMs, UserId,
+    Presence, SequencedEvent, UnixMs, UserId,
 };
 
 use super::*;
@@ -55,42 +55,40 @@ fn chat_events_fold_edits_reactions_deletes_and_advance_cursor() {
         has_more: true,
         cursor: 10,
     };
-    state.apply_ready_sync(10, &ReadySync::Snapshot { page });
+    state.apply_ready_reset(&page);
     assert_eq!(state.cursor, 10);
     assert_eq!(state.older, Older::Available);
 
     let before = state.chat_changes;
     let reactor = UserId::random();
-    state.apply_ready_sync(
-        13,
-        &ReadySync::Delta {
-            events: vec![
-                SequencedEvent {
-                    cursor: 11,
-                    event: ChatEvent::Edited {
-                        message_id: MessageId::new(6).unwrap(),
-                        content: "fixed".into(),
-                        edited_at: UnixMs(111),
-                    },
-                },
-                SequencedEvent {
-                    cursor: 12,
-                    event: ChatEvent::ReactionSet {
-                        message_id: MessageId::new(6).unwrap(),
-                        user_id: reactor.clone(),
-                        emoji: "👍".into(),
-                        active: true,
-                    },
-                },
-                SequencedEvent {
-                    cursor: 13,
-                    event: ChatEvent::Deleted {
-                        message_id: MessageId::new(7).unwrap(),
-                    },
-                },
-            ],
+    state.apply_ready_delta_start();
+    for ev in [
+        SequencedEvent {
+            cursor: 11,
+            event: ChatEvent::Edited {
+                message_id: MessageId::new(6).unwrap(),
+                content: "fixed".into(),
+                edited_at: UnixMs(111),
+            },
         },
-    );
+        SequencedEvent {
+            cursor: 12,
+            event: ChatEvent::ReactionSet {
+                message_id: MessageId::new(6).unwrap(),
+                user_id: reactor.clone(),
+                emoji: "👍".into(),
+                active: true,
+            },
+        },
+        SequencedEvent {
+            cursor: 13,
+            event: ChatEvent::Deleted {
+                message_id: MessageId::new(7).unwrap(),
+            },
+        },
+    ] {
+        state.apply_chat_event(&ev);
+    }
     assert_eq!(state.cursor, 13);
     assert_eq!(state.chat_changes, before + 3);
     let ids: Vec<i64> = state.chat.keys().map(|id| id.get()).collect();
@@ -112,7 +110,7 @@ fn sync_cursor_drops_when_deletions_empty_tail_with_older_available() {
         has_more: true,
         cursor: 10,
     };
-    state.apply_ready_sync(10, &ReadySync::Snapshot { page });
+    state.apply_ready_reset(&page);
     assert!(state.sync_cursor().is_some());
 
     state.apply_chat_event(&SequencedEvent {

@@ -1406,7 +1406,7 @@ fn scrub_recent_events(
                 | ChatEvent::ReactionSet {
                     message_id: mid, ..
                 } => mid != message_id,
-                ChatEvent::Deleted { .. } => true,
+                ChatEvent::Deleted { .. } | ChatEvent::Unknown => true,
             });
             for ev in recent.iter_mut() {
                 if let ChatEvent::Created { message } = &mut ev.event
@@ -1419,7 +1419,7 @@ fn scrub_recent_events(
                 }
             }
         }
-        ChatEvent::Created { .. } | ChatEvent::ReactionSet { .. } => {}
+        ChatEvent::Created { .. } | ChatEvent::ReactionSet { .. } | ChatEvent::Unknown => {}
     }
 }
 

@@ -7,9 +7,9 @@ use std::{
 };
 
 use lobby_protocol::{
-    Ack, ClientFrame, ClientMsg, ErrorBody, ErrorCode, Member, Quality, RtcAnswer, RtcOffer,
-    RtcRestart, ServerMsg, ShareSource, ShareStart, ShareWatch, SourceSize, UserId, VoiceEndReason,
-    VoiceEnded, VoiceFlags, VoiceSessionId, WatchDropped,
+    ErrorCode, Member, Quality, RtcAnswer, RtcOffer, RtcRestart, ShareStart, ShareWatch,
+    SourceSize, UserId, VoiceEndReason, VoiceEnded, VoiceFlags, VoiceSessionId, WatchDropped,
+    generated::{ShareUpdate, SourceSize as GenSourceSize},
 };
 use tracing::{debug, info, warn};
 
@@ -18,7 +18,9 @@ use super::strain::Strain;
 use super::watch::Watch;
 use super::{Command, Session, UiEffect};
 use crate::{
-    ConnError, Phase, copy,
+    ApiError, ApiKind, ConnError, Phase,
+    connection::{CommandOk, ConnCommand, LiveEvent},
+    copy,
     issues::IssueKind,
     media::{
         DEVICE_START_TIMEOUT, DeviceChoice, DeviceKind, MediaConfig, MediaError, OwnShareFeed,
@@ -109,19 +111,19 @@ pub(super) struct VoiceCall {
     unanswered: Vec<ShareOpId>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum CallStage {
     JoinSent {
         offer_due: Instant,
+        /// An `event: rtc_offer` that arrived on SSE before `POST /voice` returned `200`.
+        early_offer: Option<RtcOffer>,
     },
     AwaitingOffer {
         vsid: VoiceSessionId,
         offer_due: Instant,
     },
     /// The roster, not the offer, says when the server has the session Active.
-    Offered {
-        vsid: VoiceSessionId,
-    },
+    Offered { vsid: VoiceSessionId },
 }
 
 /// While this Member shares: what is shared, where the encoder's copy of it goes, and what the
@@ -129,7 +131,6 @@ enum CallStage {
 struct LocalShare {
     id: ShareOpId,
     source: ScreenSource,
-    quality: Quality,
     audio: bool,
     own: Arc<OwnShareFeed>,
     reports: SourceReports,
@@ -209,9 +210,9 @@ impl VoiceCall {
     }
 
     pub(super) fn next_deadline(&self) -> Option<Instant> {
-        let stage = match self.stage {
-            CallStage::JoinSent { offer_due } | CallStage::AwaitingOffer { offer_due, .. } => {
-                Some(offer_due)
+        let stage = match &self.stage {
+            CallStage::JoinSent { offer_due, .. } | CallStage::AwaitingOffer { offer_due, .. } => {
+                Some(*offer_due)
             }
             CallStage::Offered { .. } => None,
         };
@@ -289,7 +290,7 @@ impl Session {
                 rev,
                 sdp,
             } if Some(answered) == vsid => {
-                let answer = ClientMsg::RtcAnswer(RtcAnswer {
+                let answer = ConnCommand::RtcAnswer(RtcAnswer {
                     voice_session_id: answered,
                     rev,
                     sdp,
@@ -427,11 +428,21 @@ impl Session {
     }
 
     /// The size of what this Member shares. The server moves the drawing epoch with it, so a
-    /// stroke drawn on the old picture ends and the boards clear. A report: nothing answers it.
+    /// stroke drawn on the old picture ends and the boards clear.
     fn send_share_source(&mut self, size: SourceSize) {
         let (width, height) = (size.width.get(), size.height.get());
-        let frame = ClientFrame::new(ClientMsg::ScreenShareSource(ShareSource { size }));
-        let went = self.conn.send(&frame).is_ok();
+        let update = ShareUpdate {
+            source: Some(GenSourceSize {
+                width: size.width,
+                height: size.height,
+            }),
+            ..ShareUpdate::default()
+        };
+        let id = self.next_cmd_id();
+        let went = self
+            .conn
+            .send(id, ConnCommand::ScreenShareUpdate(update))
+            .is_ok();
         info!(width, height, went, "share source size sent");
         if let Some(share) = self.call.as_mut().and_then(|c| c.share.as_mut()) {
             share.reports.sent(size, went);
@@ -465,10 +476,10 @@ impl Session {
             warn!("the audio devices did not start within 3 s");
             self.leave_with(Ended::media(&MediaError::DeviceTimeout), now);
         }
-        match self.call.as_ref().map(|c| c.stage) {
+        match self.call.as_ref().map(|c| &c.stage) {
             Some(
-                CallStage::JoinSent { offer_due } | CallStage::AwaitingOffer { offer_due, .. },
-            ) if offer_due <= now => {
+                CallStage::JoinSent { offer_due, .. } | CallStage::AwaitingOffer { offer_due, .. },
+            ) if *offer_due <= now => {
                 warn!("no voice offer within 10 s");
                 self.leave_with(Ended::voice(copy::VOICE_TIMED_OUT), now);
             }
@@ -492,11 +503,11 @@ impl Session {
             return;
         };
         info!(attempt, "restarting the voice media path");
-        let restart = ClientMsg::RtcRestart(RtcRestart {
+        let restart = ConnCommand::RtcRestart(RtcRestart {
             voice_session_id: vsid,
         });
         if let Err(e) = self.command(restart, Command::RtcRestart, now) {
-            warn!(error = %e, "could not send RTC_RESTART");
+            warn!(error = %e, "could not send POST /voice/restart");
         }
     }
 
@@ -568,6 +579,7 @@ impl Session {
             id,
             stage: CallStage::JoinSent {
                 offer_due: now + OFFER_TIMEOUT,
+                early_offer: None,
             },
             devices_due: Some(now + DEVICE_START_TIMEOUT),
             path,
@@ -580,9 +592,9 @@ impl Session {
         };
         self.call = Some(call);
         self.state.voice.leaving = false;
-        let join = ClientMsg::VoiceJoin(self.voice_flags());
+        let join = ConnCommand::VoiceJoin(self.voice_flags());
         if let Err(e) = self.command(join, Command::VoiceJoin { call: id }, now) {
-            warn!(error = %e, "could not send VOICE_JOIN");
+            warn!(error = %e, "could not send POST /voice");
             self.end_call(None);
             return Err(e.into());
         }
@@ -665,7 +677,7 @@ impl Session {
         }
         let previous = self.voice_flags();
         self.command(
-            ClientMsg::VoiceStateSet(flags),
+            ConnCommand::VoiceStateSet(flags),
             Command::VoiceStateSet { call, previous },
             now,
         )?;
@@ -708,7 +720,7 @@ impl Session {
     }
 
     fn send_leave(&mut self, now: Instant) {
-        let _ = self.command(ClientMsg::VoiceLeave, Command::VoiceLeave, now);
+        let _ = self.command(ConnCommand::VoiceLeave, Command::VoiceLeave, now);
     }
 
     pub(super) fn leave_with(&mut self, why: Ended, now: Instant) {
@@ -774,7 +786,7 @@ impl Session {
                 warn!(error = %e, "screen share did not start");
                 VoiceError::Media(e)
             })?;
-        let start = ClientMsg::ScreenShareStart(ShareStart { audio, quality });
+        let start = ConnCommand::ScreenShareStart(ShareStart { audio, quality });
         if let Err(e) = self.command(start, Command::ShareStart { call, share }, now) {
             self.stop_share_media();
             return Err(e.into());
@@ -784,7 +796,6 @@ impl Session {
             call.share = Some(LocalShare {
                 id: share,
                 source,
-                quality,
                 audio,
                 own,
                 reports: SourceReports::default(),
@@ -795,22 +806,25 @@ impl Session {
     }
 
     pub(super) fn set_share_audio(&mut self, audio: bool, now: Instant) {
-        let Some((call_id, share_id, quality)) = self.call.as_mut().and_then(|c| {
+        let Some((call_id, share_id)) = self.call.as_mut().and_then(|c| {
             let s = c.share.as_mut()?;
             if s.audio == audio {
                 return None;
             }
             s.audio = audio;
-            Some((c.id, s.id, s.quality))
+            Some((c.id, s.id))
         }) else {
             return;
         };
         if let Some(v) = self.io.voice_mut() {
             v.set_share_audio(audio);
         }
-        let msg = ClientMsg::ScreenShareStart(ShareStart { audio, quality });
+        let update = ShareUpdate {
+            audio: Some(audio),
+            ..ShareUpdate::default()
+        };
         if let Err(e) = self.command(
-            msg,
+            ConnCommand::ScreenShareUpdate(update),
             Command::ShareStart {
                 call: call_id,
                 share: share_id,
@@ -831,7 +845,7 @@ impl Session {
     }
 
     pub(super) fn send_share_stop(&mut self, now: Instant) {
-        let _ = self.command(ClientMsg::ScreenShareStop, Command::ShareStop, now);
+        let _ = self.command(ConnCommand::ScreenShareStop, Command::ShareStop, now);
     }
 
     fn stop_share_media(&mut self) {
@@ -881,7 +895,7 @@ impl Session {
         }
         let first = running.is_none();
         let op = self.next_share_op();
-        let request = ClientMsg::ScreenShareWatch(ShareWatch {
+        let request = ConnCommand::ScreenShareWatch(ShareWatch {
             sharer_id: sharer.clone(),
         });
         if first {
@@ -948,7 +962,7 @@ impl Session {
         if self.call.as_ref().is_none_or(|c| c.watch.is_none()) {
             return;
         }
-        let _ = self.command(ClientMsg::ScreenShareUnwatch, Command::Unwatch, now);
+        let _ = self.command(ConnCommand::ScreenShareUnwatch, Command::Unwatch, now);
         self.end_watch();
     }
 
@@ -1042,10 +1056,13 @@ impl Session {
     /// What a roster change means for this call: a watched share that ended (stopped, its Sharer
     /// left Voice or the Lobby) stops its decoder, since the server already forgot the watch; and
     /// the media path's recovery starts once the session is Active.
-    pub(super) fn follow_roster(&mut self, msg: &ServerMsg, was_active: bool, now: Instant) {
+    pub(super) fn follow_roster(&mut self, ev: &LiveEvent, was_active: bool, now: Instant) {
         if matches!(
-            msg,
-            ServerMsg::MemberUpsert { .. } | ServerMsg::MemberRemoved(_) | ServerMsg::Ready(_)
+            ev,
+            LiveEvent::MemberUpsert(_)
+                | LiveEvent::MemberRemoved(_)
+                | LiveEvent::ReadyReset { .. }
+                | LiveEvent::ReadyDelta { .. }
         ) {
             if self.state.voice.leaving && self.state.me_voice().is_none() {
                 self.state.voice.leaving = false;
@@ -1057,29 +1074,52 @@ impl Session {
         }
     }
 
-    pub(super) fn voice_acked(&mut self, command: Command, ack: &Ack) {
+    pub(super) fn voice_acked(&mut self, command: Command, ok: CommandOk, now: Instant) {
         match command {
             Command::VoiceJoin { call } if self.is_current(call) => {
-                if let (Some(call), Some(vsid)) = (self.call.as_mut(), ack.voice_session_id)
-                    && let CallStage::JoinSent { offer_due } = call.stage
+                let CommandOk::VoiceJoined(joined) = ok else {
+                    return;
+                };
+                let vsid = joined.voice_session_id;
+                let early = if let Some(call) = self.call.as_mut()
+                    && let CallStage::JoinSent {
+                        offer_due,
+                        early_offer,
+                    } = &mut call.stage
                 {
+                    let due = *offer_due;
+                    let buffered = early_offer.take();
                     info!(vsid = vsid.get(), "voice session started");
-                    call.stage = CallStage::AwaitingOffer { vsid, offer_due };
+                    call.stage = CallStage::AwaitingOffer {
+                        vsid,
+                        offer_due: due,
+                    };
                     self.queued.push(UiEffect::Sound(Sound::Join));
+                    buffered
+                } else {
+                    None
+                };
+                self.apply_flags(VoiceFlags {
+                    muted: joined.muted,
+                    deafened: joined.deafened,
+                });
+                if let Some(offer) = early {
+                    self.on_offer(&offer, now);
                 }
             }
             Command::VoiceStateSet { call, .. } if self.is_current(call) => {
-                self.apply_flags(VoiceFlags {
-                    muted: ack.muted.unwrap_or(self.state.voice.muted),
-                    deafened: ack.deafened.unwrap_or(self.state.voice.deafened),
-                });
+                if let CommandOk::VoiceFlags(flags) = ok {
+                    self.apply_flags(flags);
+                }
             }
             Command::VoiceLeave => {
-                self.state.voice.leaving = false;
+                if self.state.me_voice().is_none() {
+                    self.state.voice.leaving = false;
+                }
                 self.queued.push(UiEffect::Sound(Sound::Leave));
             }
             Command::Watch { call, watch } => self.watch_taken(call, watch),
-            command => debug!(?command, "ack for an ended voice session"),
+            command => debug!(?command, "outcome for an ended voice session"),
         }
     }
 
@@ -1087,63 +1127,95 @@ impl Session {
     pub(super) fn voice_refused(
         &mut self,
         command: Command,
-        e: &ErrorBody,
+        e: &ApiError,
         retry_at: Option<Instant>,
         now: Instant,
     ) {
+        let code = match e.kind {
+            ApiKind::Server(code) => code,
+            _ => ErrorCode::Unknown,
+        };
         match command {
             Command::VoiceJoin { call } if self.is_current(call) => {
-                warn!(code = ?e.code, "voice join refused");
-                if e.code == ErrorCode::VoiceJoinCooldown && retry_at.is_some() {
-                    // The Join waits the cooldown out.
+                // Unknown outcome on timeout: if our own `member_upsert` already shows us in
+                // Voice, take truth from SSE rather than tearing down a joined call.
+                if e.kind == ApiKind::Timeout && self.state.me_voice().is_some() {
+                    warn!("POST /voice timed out, but SSE roster shows us in Voice; keeping call");
+                    let early = self.call.as_mut().and_then(|c| {
+                        if let CallStage::JoinSent {
+                            offer_due,
+                            early_offer,
+                        } = &mut c.stage
+                            && let Some(offer) = early_offer.take()
+                        {
+                            let vsid = offer.voice_session_id;
+                            c.stage = CallStage::AwaitingOffer {
+                                vsid,
+                                offer_due: *offer_due,
+                            };
+                            return Some(offer);
+                        }
+                        None
+                    });
+                    if let Some(offer) = early {
+                        self.on_offer(&offer, now);
+                    }
+                    return;
+                }
+                warn!(?code, error = %e, "voice join refused");
+                if code == ErrorCode::VoiceJoinCooldown && retry_at.is_some() {
                     self.state.voice.join_after = retry_at;
                 }
-                self.end_call(Some(Ended::voice(copy::voice_join_error(
-                    e.code, &e.message,
-                ))));
+                self.end_call(Some(Ended::voice(copy::voice_join_error(code, &e.message))));
             }
             Command::RtcAnswer { call } if self.is_current(call) => {
-                warn!(code = ?e.code, "voice answer refused");
-                self.leave_with(Ended::voice(copy::server_error(e.code, &e.message)), now);
+                warn!(?code, error = %e, "voice answer refused");
+                self.leave_with(Ended::voice(copy::server_error(code, &e.message)), now);
             }
             Command::VoiceStateSet { call, previous } if self.is_current(call) => {
-                warn!(code = ?e.code, "voice state refused");
+                warn!(?code, error = %e, "voice state refused");
                 self.apply_flags(previous);
-                // A cooldown keeps the control disabled.
                 if retry_at.is_some() {
                     self.state.voice.unmute_after = retry_at;
                 }
                 self.raise(
                     IssueKind::VoiceRefused,
-                    copy::voice_state_error(e.code, &e.message),
+                    copy::voice_state_error(code, &e.message),
                 );
             }
             Command::ShareStart { call, share } if self.is_current_share(call, share) => {
-                warn!(code = ?e.code, "screen share refused");
-                self.end_share(Some(copy::share_error(e.code, &e.message)));
+                warn!(?code, error = %e, "screen share refused");
+                self.end_share(Some(copy::share_error(code, &e.message)));
             }
             Command::Watch { call, watch } => {
                 if self.is_current(call)
                     && (self.watch_mut().is_some_and(|w| w.refused(watch))
                         || self.forget_ask(watch))
                 {
-                    warn!(code = ?e.code, "watch refused");
-                    self.raise(
-                        IssueKind::ShareFailed,
-                        copy::watch_error(e.code, &e.message),
-                    );
+                    warn!(?code, error = %e, "watch refused");
+                    self.raise(IssueKind::ShareFailed, copy::watch_error(code, &e.message));
                     self.settle_watch();
                 }
             }
-            // A refused restart leaves the attempt to its deadline.
-            Command::RtcRestart => warn!(code = ?e.code, "voice restart refused"),
+            Command::RtcRestart => warn!(?code, error = %e, "voice restart refused"),
             Command::VoiceLeave | Command::ShareStop | Command::Unwatch => {}
-            command => debug!(?command, code = ?e.code, "error for an ended voice session"),
+            command => debug!(?command, ?code, "error for an ended voice session"),
         }
     }
 
     pub(super) fn on_offer(&mut self, offer: &RtcOffer, now: Instant) {
         let vsid = offer.voice_session_id;
+        if let Some(call) = self.call.as_mut()
+            && let CallStage::JoinSent { early_offer, .. } = &mut call.stage
+        {
+            debug!(
+                vsid = vsid.get(),
+                rev = offer.rev,
+                "buffering early rtc_offer"
+            );
+            *early_offer = Some(offer.clone());
+            return;
+        }
         let Some(call) = self.call.as_mut().filter(|c| c.vsid() == Some(vsid)) else {
             debug!(vsid = vsid.get(), "offer for another voice session");
             return;
@@ -1179,16 +1251,16 @@ impl Session {
     }
 
     /// The sound for a Member joining or leaving the Voice session this client is in, read before
-    /// the state takes the frame in. A Member who is still joining is not in it yet.
-    pub(super) fn roster_sound(&self, msg: &ServerMsg) -> Option<UiEffect> {
+    /// the state takes the event in. A Member who is still joining is not in it yet.
+    pub(super) fn roster_sound(&self, ev: &LiveEvent) -> Option<UiEffect> {
         if !self.voice_active() {
             return None;
         }
-        let (user, now_in) = match msg {
-            ServerMsg::MemberUpsert { member } => {
+        let (user, now_in) = match ev {
+            LiveEvent::MemberUpsert(member) => {
                 (&member.id, member.voice.is_some_and(|v| !v.joining))
             }
-            ServerMsg::MemberRemoved(removed) => (&removed.user_id, false),
+            LiveEvent::MemberRemoved(removed) => (&removed.user_id, false),
             _ => return None,
         };
         if self.state.me.as_ref() == Some(user) {

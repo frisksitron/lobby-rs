@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use lobby_protocol::close;
+use lobby_protocol::generated::ClosedReason;
 
 use super::{Phase, SignedOutWhy};
 
@@ -43,6 +43,20 @@ impl ReconnectPolicy {
     }
 }
 
+/// How an SSE stream ended (either an explicit `event: closed`, an HTTP pre-stream refusal, or
+/// a bare EOF/reset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CloseOutcome {
+    /// Server emitted `event: closed { reason }`.
+    Reason(ClosedReason),
+    /// Pre-stream `401` on `GET /api/v1/events`.
+    AuthRefused,
+    /// Pre-stream `400` on `GET /api/v1/events`: twice in a row holds as a client bug.
+    ProtocolViolation,
+    /// Unexpected EOF or transport reset without `event: closed`.
+    UnexpectedEof,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Ended {
     NeedsAuth,
@@ -53,7 +67,7 @@ pub(super) enum Ended {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum AfterClose {
-    /// A close of 4003: refresh the token, then call `refreshed`.
+    /// Access token refused or expired: refresh the token, then call `refreshed`.
     Refresh,
     Step(Step),
 }
@@ -76,14 +90,14 @@ pub(super) enum Stop {
     ProtocolMismatch,
     /// No session to resume, or a refresh the Lobby refused.
     Expired,
-    /// The Lobby ended this session (4005 or 4006), so its tokens go too.
+    /// The Lobby ended this session (`session_revoked` or `removed`), so its tokens go too.
     Ended(SignedOutWhy),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hold {
     Replaced,
-    /// The Lobby closed 4000 twice.
+    /// The Lobby refused the client's request as invalid twice in a row.
     Refused {
         attempts: u32,
     },
@@ -109,7 +123,8 @@ pub(super) enum Step {
 pub(super) struct Redial {
     policy: ReconnectPolicy,
     attempt: u32,
-    /// One immediate retry after a 4003 (refresh, then reconnect), not counted as an attempt.
+    /// One immediate retry after an auth refusal (refresh, then reconnect), not counted as an
+    /// attempt.
     auth_retry: bool,
     violations: u32,
     /// Redials without a wait since the last stable session: one is allowed, then backoff.
@@ -146,11 +161,11 @@ impl Redial {
         }
     }
 
-    /// The Lobby closed the socket, or it ended without a close. `up_for` is `None` when that
-    /// came before READY.
+    /// The SSE stream closed or was refused before `ready`. `up_for` is `None` when that came
+    /// before `ready`.
     pub(super) fn closed(
         &mut self,
-        code: Option<u16>,
+        outcome: CloseOutcome,
         up_for: Option<Duration>,
         unit: f64,
     ) -> AfterClose {
@@ -159,28 +174,38 @@ impl Redial {
         if stable {
             self.recovered();
         }
-        if code == Some(close::PROTOCOL_VIOLATION) {
+        if outcome == CloseOutcome::ProtocolViolation {
             self.violations += 1;
         } else if after_ready {
             self.violations = 0;
         }
-        AfterClose::Step(match code {
-            Some(close::REPLACED) => Step::Hold(Hold::Replaced),
-            Some(close::SESSION_REVOKED) => Step::Stop(Stop::Ended(SignedOutWhy::Revoked)),
-            Some(close::REMOVED) => Step::Stop(Stop::Ended(SignedOutWhy::Removed)),
-            Some(close::AUTH_INVALID) if self.auth_retry || after_ready => {
+        AfterClose::Step(match outcome {
+            CloseOutcome::Reason(ClosedReason::Replaced) => Step::Hold(Hold::Replaced),
+            CloseOutcome::Reason(ClosedReason::SessionRevoked) => {
+                Step::Stop(Stop::Ended(SignedOutWhy::Revoked))
+            }
+            CloseOutcome::Reason(ClosedReason::Removed) => {
+                Step::Stop(Stop::Ended(SignedOutWhy::Removed))
+            }
+            CloseOutcome::AuthRefused | CloseOutcome::Reason(ClosedReason::AuthExpired)
+                if self.auth_retry || after_ready =>
+            {
                 self.auth_retry = false;
                 return AfterClose::Refresh;
             }
-            // The server was not reading fast enough for us: READY resyncs.
-            Some(close::SLOW_CONSUMER) => self.redial(unit),
+            // The server was not reading fast enough for us: `ready` resyncs.
+            CloseOutcome::Reason(ClosedReason::SlowConsumer) => self.redial(unit),
             // Once may be a fluke; twice is this client's bug, and retrying would only repeat it.
-            Some(close::PROTOCOL_VIOLATION) if self.violations >= 2 => Step::Hold(Hold::Refused {
+            CloseOutcome::ProtocolViolation if self.violations >= 2 => Step::Hold(Hold::Refused {
                 attempts: self.attempt,
             }),
-            // A reset, an end without a close, or a server restart, on a session that was stable:
-            // the path or the Lobby is likely back already.
-            None | Some(close::GOING_AWAY) if stable => self.redial(unit),
+            // A reset, an end without `closed`, or a server restart on a stable session: the path
+            // or the Lobby is likely back already.
+            CloseOutcome::UnexpectedEof | CloseOutcome::Reason(ClosedReason::GoingAway)
+                if stable =>
+            {
+                self.redial(unit)
+            }
             _ => self.backoff(false, unit),
         })
     }
@@ -207,8 +232,8 @@ impl Redial {
         self.violations = 0;
     }
 
-    /// After a `Step::GiveUp`, or a click or a resume during a wait. The count of 4000 closes
-    /// stays: only the click that ends a hold forgives them.
+    /// After a `Step::GiveUp`, or a click or a resume during a wait. The count of protocol
+    /// violations stays: only the click that ends a hold forgives them.
     pub(super) fn asked(&mut self) {
         self.recovered();
         self.auth_retry = true;
@@ -220,7 +245,7 @@ impl Redial {
     }
 
     /// Dial again at once, unless that was already done since the last stable session: a path
-    /// that keeps failing right after READY gets the normal backoff.
+    /// that keeps failing right after `ready` gets the normal backoff.
     fn redial(&mut self, unit: f64) -> Step {
         self.quick += 1;
         if self.quick > 1 {
@@ -269,8 +294,8 @@ mod tests {
         Duration::from_secs(n)
     }
 
-    fn closed(r: &mut Redial, code: Option<u16>, up_for: Option<Duration>) -> Step {
-        match r.closed(code, up_for, MIDDLE) {
+    fn closed(r: &mut Redial, outcome: CloseOutcome, up_for: Option<Duration>) -> Step {
+        match r.closed(outcome, up_for, MIDDLE) {
             AfterClose::Step(step) => step,
             AfterClose::Refresh => panic!("expected a step, got a refresh"),
         }
@@ -338,10 +363,13 @@ mod tests {
             r.ended(lost(), MIDDLE);
             r.woke(Woken::Timer);
         }
-        let step = closed(&mut r, None, Some(SHORT));
+        let step = closed(&mut r, CloseOutcome::UnexpectedEof, Some(SHORT));
         assert_eq!(waits(&step), secs(30), "the fourth attempt, not the first");
 
-        assert_eq!(closed(&mut r, None, Some(STABLE_AFTER)), Step::Now);
+        assert_eq!(
+            closed(&mut r, CloseOutcome::UnexpectedEof, Some(STABLE_AFTER)),
+            Step::Now
+        );
         assert_eq!(r.attempt(), 0);
         let step = r.ended(lost(), MIDDLE);
         assert_eq!(waits(&step), secs(2));
@@ -362,14 +390,18 @@ mod tests {
             Step::Now,
             "a recovery earns another"
         );
-        let slow = closed(&mut r, Some(close::SLOW_CONSUMER), Some(SHORT));
+        let slow = closed(
+            &mut r,
+            CloseOutcome::Reason(ClosedReason::SlowConsumer),
+            Some(SHORT),
+        );
         assert_eq!(waits(&slow), secs(2));
     }
 
     #[test]
-    fn a_close_of_4000_twice_holds_unless_something_else_came_between() {
+    fn two_protocol_violations_hold_unless_something_else_came_between() {
         let mut r = redial();
-        let violation = Some(close::PROTOCOL_VIOLATION);
+        let violation = CloseOutcome::ProtocolViolation;
         assert_eq!(waits(&closed(&mut r, violation, Some(SHORT))), secs(2));
         r.woke(Woken::Timer);
         assert_eq!(
@@ -384,18 +416,22 @@ mod tests {
             "a click forgives"
         );
 
-        closed(&mut r, Some(close::GOING_AWAY), Some(SHORT));
+        closed(
+            &mut r,
+            CloseOutcome::Reason(ClosedReason::GoingAway),
+            Some(SHORT),
+        );
         assert_eq!(
             waits(&closed(&mut r, violation, Some(SHORT))),
             secs(2),
-            "a session that got to READY in between"
+            "a session that got to ready in between"
         );
     }
 
     #[test]
     fn a_click_does_not_forgive_a_client_the_lobby_refuses() {
         let mut r = redial();
-        let violation = Some(close::PROTOCOL_VIOLATION);
+        let violation = CloseOutcome::ProtocolViolation;
         closed(&mut r, violation, Some(SHORT));
         r.asked();
         assert_eq!(
@@ -407,18 +443,22 @@ mod tests {
     #[test]
     fn the_session_is_refreshed_once_before_ready_and_once_per_session_after() {
         let mut r = redial();
-        let refused = Some(close::AUTH_INVALID);
+        let refused = CloseOutcome::AuthRefused;
         assert_eq!(r.closed(refused, None, MIDDLE), AfterClose::Refresh);
         assert_eq!(r.refreshed(Refresh::Done, MIDDLE), Step::Now);
         assert_eq!(
             waits(&closed(&mut r, refused, None)),
             secs(2),
-            "refused again before READY: backoff"
+            "refused again before ready: backoff"
         );
         assert_eq!(
-            r.closed(refused, Some(SHORT), MIDDLE),
+            r.closed(
+                CloseOutcome::Reason(ClosedReason::AuthExpired),
+                Some(SHORT),
+                MIDDLE
+            ),
             AfterClose::Refresh,
-            "a session that got to READY is refreshed again"
+            "a session that got to ready is refreshed again"
         );
         assert_eq!(
             waits(&r.refreshed(Refresh::Done, MIDDLE)),
@@ -430,11 +470,11 @@ mod tests {
     #[test]
     fn a_refresh_that_fails_waits_and_one_the_lobby_refuses_stops() {
         let mut r = redial();
-        r.closed(Some(close::AUTH_INVALID), None, MIDDLE);
+        r.closed(CloseOutcome::AuthRefused, None, MIDDLE);
         assert_eq!(waits(&r.refreshed(Refresh::Failed, MIDDLE)), secs(2));
 
         r.asked();
-        r.closed(Some(close::AUTH_INVALID), None, MIDDLE);
+        r.closed(CloseOutcome::AuthRefused, None, MIDDLE);
         assert_eq!(
             r.refreshed(Refresh::SessionExpired, MIDDLE),
             Step::Stop(Stop::Expired)
@@ -444,7 +484,7 @@ mod tests {
     #[test]
     fn a_click_after_giving_up_starts_over() {
         let mut r = redial();
-        r.closed(Some(close::AUTH_INVALID), None, MIDDLE);
+        r.closed(CloseOutcome::AuthRefused, None, MIDDLE);
         for _ in 0..10 {
             r.ended(lost(), MIDDLE);
             r.woke(Woken::Timer);
@@ -455,7 +495,7 @@ mod tests {
         assert_eq!(r.attempt(), 0);
         assert_eq!(waits(&r.ended(lost(), MIDDLE)), secs(2));
         assert_eq!(
-            r.closed(Some(close::AUTH_INVALID), None, MIDDLE),
+            r.closed(CloseOutcome::AuthRefused, None, MIDDLE),
             AfterClose::Refresh,
             "the refresh is allowed again"
         );
@@ -475,11 +515,15 @@ mod tests {
     fn closes_that_end_the_session_for_good() {
         let mut r = redial();
         assert_eq!(
-            closed(&mut r, Some(close::SESSION_REVOKED), Some(SHORT)),
+            closed(
+                &mut r,
+                CloseOutcome::Reason(ClosedReason::SessionRevoked),
+                Some(SHORT)
+            ),
             Step::Stop(Stop::Ended(SignedOutWhy::Revoked))
         );
         assert_eq!(
-            closed(&mut r, Some(close::REMOVED), None),
+            closed(&mut r, CloseOutcome::Reason(ClosedReason::Removed), None),
             Step::Stop(Stop::Ended(SignedOutWhy::Removed))
         );
         assert_eq!(r.ended(Ended::NeedsAuth, MIDDLE), Step::Stop(Stop::Expired));
@@ -495,7 +539,11 @@ mod tests {
         r.ended(lost(), MIDDLE);
         r.woke(Woken::Timer);
         assert_eq!(
-            closed(&mut r, Some(close::REPLACED), Some(SHORT)),
+            closed(
+                &mut r,
+                CloseOutcome::Reason(ClosedReason::Replaced),
+                Some(SHORT)
+            ),
             Step::Hold(Hold::Replaced)
         );
         r.held();

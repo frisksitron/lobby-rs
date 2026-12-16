@@ -1,11 +1,10 @@
 use std::sync::{Arc, atomic::AtomicU64};
 
-use lobby_protocol::{ClientFrame, RawClientFrame};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ConnEvent, Connection, SessionEvent,
+    ApiError, CmdId, CommandOk, ConnCommand, ConnEvent, Connection, SessionEvent,
     connection::{Command, Signals, SocketId},
 };
 
@@ -51,22 +50,28 @@ impl FakeConn {
             .expect("event queue has room");
     }
 
+    pub fn emit_ok(&self, id: CmdId, ok: CommandOk) {
+        self.emit(ConnEvent::CommandResult { id, result: Ok(ok) });
+    }
+
+    pub fn emit_err(&self, id: CmdId, err: ApiError) {
+        self.emit(ConnEvent::CommandResult {
+            id,
+            result: Err(err),
+        });
+    }
+
     pub fn push(&self, ev: SessionEvent) {
         self.events_tx.try_send(ev).expect("event queue has room");
     }
 
     /// The commands the Session sent.
-    pub fn sent(&mut self) -> Vec<ClientFrame> {
-        let decode = |text: &str| {
-            RawClientFrame::parse(text)
-                .and_then(RawClientFrame::decode)
-                .expect("the Session sends valid frames")
-        };
-        let mut frames = Vec::new();
+    pub fn sent(&mut self) -> Vec<(CmdId, ConnCommand)> {
+        let mut cmds = Vec::new();
         while let Ok(cmd) = self.sent.try_recv() {
-            frames.push(decode(&cmd.text));
+            cmds.push((cmd.id, cmd.cmd));
         }
-        frames
+        cmds
     }
 
     pub fn is_cancelled(&self) -> bool {

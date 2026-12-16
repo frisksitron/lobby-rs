@@ -2,11 +2,14 @@
 
 use std::time::Instant;
 
-use lobby_protocol::{ClientMsg, DrawingEpoch, DrawingSet, InkRelay, ShareId};
+use lobby_protocol::{DrawingEpoch, InkRelay, ShareId, generated::ShareUpdate};
 use tracing::{debug, warn};
 
 use super::{Command, Session};
-use crate::ink::{InkBoard, PenPoint};
+use crate::{
+    connection::ConnCommand,
+    ink::{InkBoard, PenPoint},
+};
 
 impl Session {
     /// The Sharer's "Let viewers draw". The share's roster entry says whether it is on. Only a
@@ -16,8 +19,15 @@ impl Session {
             debug!("drawing set without a share");
             return;
         }
-        let msg = ClientMsg::DrawingSet(DrawingSet { enabled });
-        if let Err(e) = self.command(msg, Command::DrawingSet, now) {
+        let update = ShareUpdate {
+            drawing: Some(enabled),
+            ..ShareUpdate::default()
+        };
+        if let Err(e) = self.command(
+            ConnCommand::ScreenShareUpdate(update),
+            Command::DrawingSet,
+            now,
+        ) {
             warn!(error = %e, "drawing not set");
         }
     }

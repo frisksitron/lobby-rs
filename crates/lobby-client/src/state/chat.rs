@@ -7,8 +7,7 @@ use std::{
 };
 
 use lobby_protocol::{
-    ChatEvent, Message, MessageId, MessagePage, Reaction, ReadySync, SequencedEvent, SyncCursor,
-    UserId,
+    ChatEvent, Message, MessageId, MessagePage, Reaction, SequencedEvent, SyncCursor, UserId,
 };
 
 use super::{Applied, History, LobbyState, Older, Shared};
@@ -59,44 +58,27 @@ impl ChatChanges {
 }
 
 impl LobbyState {
-    /// Folds READY's chat sync (`Snapshot` or `Delta`) into the feed and advances `cursor`.
-    /// Returns the nonces of pending sends settled by this sync, any newly created Messages, and
-    /// the exact Message ids mutated/deleted for persistence.
-    pub fn apply_ready_sync(
-        &mut self,
-        cursor: u64,
-        sync: &ReadySync,
-    ) -> (Vec<String>, Vec<Message>, ChatChanges) {
-        match sync {
-            ReadySync::Snapshot { page } => {
-                // A new map, not clear(): clearing the shared one would copy it first.
-                self.chat = Shared::default();
-                self.older = older_after(page);
-                let settled = self.merge_page(page);
-                self.cursor = cursor;
-                self.history = History::Loaded;
-                (settled, page.messages.clone(), ChatChanges::default())
-            }
-            ReadySync::Delta { events } => {
-                let mut settled = Vec::new();
-                let mut created = Vec::new();
-                let mut all_changes = ChatChanges::default();
-                for ev in events {
-                    let is_new = ev.cursor > self.cursor;
-                    let (applied, changes) = self.apply_chat_event(ev);
-                    if let Applied::Confirmed { nonce } = applied {
-                        settled.push(nonce);
-                    }
-                    if is_new && let ChatEvent::Created { message } = &ev.event {
-                        created.push((**message).clone());
-                    }
-                    all_changes.extend(changes);
-                }
-                self.cursor = self.cursor.max(cursor);
-                self.history = History::Loaded;
-                (settled, created, all_changes)
-            }
-        }
+    /// Applies a `ready` reset snapshot: discards cached chat, replaces it with `page`, and sets
+    /// `cursor = page.cursor`.
+    pub fn apply_ready_reset(&mut self, page: &MessagePage) -> (Vec<String>, Vec<Message>) {
+        self.chat = Shared::default();
+        self.older = older_after(page);
+        let settled = self.merge_page(page);
+        self.cursor = page.cursor;
+        self.history = History::Loaded;
+        (settled, page.messages.clone())
+    }
+
+    /// Marks history loaded on a `ready` delta while keeping `self.cursor` at the last event
+    /// actually folded so streaming replayed `chat` events fold cleanly.
+    pub fn apply_ready_delta_start(&mut self) {
+        self.history = History::Loaded;
+    }
+
+    /// Reconciles an HTTP `201`/`200` `POST /messages` response before or after SSE `chat`.
+    pub fn confirm_sent_message(&mut self, message: &Message) -> Option<String> {
+        self.insert_message(message);
+        self.settle_pending(std::slice::from_ref(message)).pop()
     }
 
     /// Folds one ordered `SequencedEvent` (live or from `ReadySync::Delta`) into the feed.
@@ -126,7 +108,7 @@ impl LobbyState {
     ) {
         for (_, event) in buffered.range(page_cursor.saturating_add(1)..) {
             let targets_page = match event {
-                ChatEvent::Created { .. } => false,
+                ChatEvent::Created { .. } | ChatEvent::Unknown => false,
                 ChatEvent::Edited { message_id, .. }
                 | ChatEvent::Deleted { message_id }
                 | ChatEvent::ReactionSet { message_id, .. } => page_ids.contains(message_id),
@@ -192,6 +174,7 @@ impl LobbyState {
                 }
                 (Applied::Nothing, changes)
             }
+            ChatEvent::Unknown => (Applied::Nothing, ChatChanges::default()),
         }
     }
 

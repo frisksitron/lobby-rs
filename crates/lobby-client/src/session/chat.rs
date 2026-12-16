@@ -3,18 +3,17 @@
 use std::time::{Duration, Instant};
 
 use lobby_protocol::{
-    BlobId, ClientFrame, ClientMsg, ErrorBody, ErrorCode, Message, MessageDelete, MessageEdit,
-    MessageId, MessagePage, MessageSend, ReactionSet, Ready, ReadySync, ReplyRef, Rid, UserId,
-    content, limits,
+    BlobId, ErrorCode, Message, MessageId, MessagePage, RestMessageSend, UserId, content, limits,
 };
 use tracing::{debug, info, warn};
 
 use super::cache_writer::CacheOp;
 use super::io::Op;
-use super::{Command, PendingCommands, Session, UiEffect, UiEffects};
+use super::{Command, Session, UiEffect, UiEffects};
 use crate::{
-    ApiError, ConnError, Connection, Phase,
+    ApiError, ApiKind, ConnError, Phase,
     api::Page,
+    connection::{ConnCommand, ReadySnapshot},
     copy,
     drafts::{AttachError, DraftId, DraftSource, SendBlock, blob_ids},
     issues::{Issue, IssueKind},
@@ -173,7 +172,7 @@ impl Session {
             p.messages.iter().map(|m| m.id).collect();
         let settled = self.state.merge_older(&p);
         for nonce in &settled {
-            self.pending.remove(nonce);
+            self.pending.remove_send_nonce(nonce);
         }
         self.state.replay_over_older(&buffered, p.cursor, &page_ids);
         if let (Page::Before(before), Some(info)) = (page, &self.state.lobby) {
@@ -193,52 +192,45 @@ impl Session {
         self.recovered(&p.messages, now)
     }
 
-    /// Applies READY's chat sync (`Snapshot` or `Delta`) to memory and enqueues persistence.
-    pub(super) fn on_ready_sync(&mut self, ready: &Ready, now: Instant) -> UiEffects {
-        match &ready.sync {
-            ReadySync::Snapshot { .. } => {
-                self.older_req = None;
-                self.older_buffer.clear();
-            }
-            ReadySync::Delta { events } if self.older_req.is_some() => {
-                for ev in events {
-                    self.older_buffer.insert(ev.cursor, ev.event.clone());
-                }
-            }
-            ReadySync::Delta { .. } => {}
-        }
-        let (settled, created, changes) = self.state.apply_ready_sync(ready.cursor, &ready.sync);
+    /// Applies a `ready` reset snapshot (`page` fetched from `GET /api/v1/messages`) and enqueues
+    /// persistence.
+    pub(super) fn on_ready_reset(
+        &mut self,
+        ready: &ReadySnapshot,
+        page: &MessagePage,
+        now: Instant,
+    ) -> UiEffects {
+        self.older_req = None;
+        self.older_buffer.clear();
+        self.delta_through = None;
+        let (settled, created) = self.state.apply_ready_reset(page);
         for nonce in settled {
-            self.pending.remove(&nonce);
+            self.pending.remove_send_nonce(&nonce);
         }
-        match &ready.sync {
-            ReadySync::Snapshot { page } => {
-                debug!(
-                    count = page.messages.len(),
-                    cursor = ready.cursor,
-                    "READY snapshot"
-                );
-                self.cache.send(CacheOp::ReadySnapshot {
-                    ready: Box::new(ready.clone()),
-                    page: page.clone(),
-                });
-            }
-            ReadySync::Delta { events } => {
-                debug!(events = events.len(), cursor = ready.cursor, "READY delta");
-                let upserted = changes
-                    .upserted
-                    .iter()
-                    .filter_map(|id| self.state.chat.get(id).cloned())
-                    .collect();
-                let deleted = changes.deleted.into_iter().collect();
-                self.cache.send(CacheOp::ReadyDelta {
-                    ready: Box::new(ready.clone()),
-                    upserted,
-                    deleted,
-                });
-            }
-        }
+        self.hold_sync();
+        debug!(
+            count = page.messages.len(),
+            cursor = page.cursor,
+            "ready reset snapshot"
+        );
+        self.cache.send(CacheOp::ReadySnapshot {
+            ready: Box::new(ready.clone()),
+            page: page.clone(),
+        });
         self.recovered(&created, now)
+    }
+
+    /// Applies `ready` delta metadata; replayed `chat` events follow on SSE through `through`.
+    pub(super) fn on_ready_delta(&mut self, ready: &ReadySnapshot, through: u64) {
+        self.state.apply_ready_delta_start();
+        self.delta_through = (through > self.state.cursor).then_some(through);
+        self.hold_sync();
+        debug!(through, cursor = self.state.cursor, "ready delta start");
+        self.cache.send(CacheOp::ReadyDelta {
+            ready: Box::new(ready.clone()),
+            upserted: Vec::new(),
+            deleted: Vec::new(),
+        });
     }
 
     /// How many pages of history came back, the dropped ones included.
@@ -290,7 +282,8 @@ impl Session {
         {
             return;
         }
-        if self.conn.send(&ClientFrame::new(ClientMsg::Typing)).is_ok() {
+        let id = self.next_cmd_id();
+        if self.conn.send(id, ConnCommand::Typing).is_ok() {
             self.typing_sent = Some(now);
         }
     }
@@ -376,13 +369,13 @@ impl Session {
             .as_ref()
             .map_or_else(random_nonce, |f| f.nonce.clone());
         let reply_ref = reply_to.map(|id| match self.state.chat.get(&id) {
-            Some(target) => ReplyRef {
+            Some(target) => lobby_protocol::ReplyRef {
                 id,
                 author: Some(target.author.clone()),
                 content: Some(target.content.clone()),
                 deleted: false,
             },
-            None => ReplyRef {
+            None => lobby_protocol::ReplyRef {
                 id,
                 author: None,
                 content: None,
@@ -406,7 +399,7 @@ impl Session {
         // even when the Lobby's throttle refuses one. The next ("lol" after "ok⏎") waits in the
         // feed for the answer to the one before, a round trip.
         if self.state.phase == Phase::Connected && self.state.pending.is_empty() {
-            match Self::send_pending(&self.conn, &mut self.pending, &pending, now) {
+            match self.send_pending(&pending, now) {
                 Ok(()) => pending.queued = false,
                 Err(ConnError::NotConnected) => {}
                 Err(ConnError::QueueFull) => {
@@ -448,17 +441,18 @@ impl Session {
             self.raise(IssueKind::ChangeFailed, why);
             return;
         }
-        let edit = ClientMsg::MessageEdit(MessageEdit {
-            message_id: id,
-            content,
-        });
-        self.change(edit, now);
+        self.change(
+            ConnCommand::MessageEdit {
+                message_id: id,
+                content,
+            },
+            now,
+        );
     }
 
     pub(super) fn delete_message(&mut self, id: MessageId, now: Instant) {
         if self.state.may_change(id) {
-            let delete = ClientMsg::MessageDelete(MessageDelete { message_id: id });
-            self.change(delete, now);
+            self.change(ConnCommand::MessageDelete { message_id: id }, now);
         }
     }
 
@@ -472,37 +466,36 @@ impl Session {
         if !self.state.chat.contains_key(&message_id) {
             return;
         }
-        let msg = ClientMsg::ReactionSet(ReactionSet {
-            message_id,
-            emoji,
-            active,
-        });
-        self.change(msg, now);
+        self.change(
+            ConnCommand::ReactionSet {
+                message_id,
+                emoji,
+                active,
+            },
+            now,
+        );
     }
 
-    fn change(&mut self, msg: ClientMsg, now: Instant) {
-        if self.command(msg, Command::MessageChange, now).is_err() {
+    fn change(&mut self, cmd: ConnCommand, now: Instant) {
+        if self.command(cmd, Command::MessageChange, now).is_err() {
             self.raise(IssueKind::ChangeFailed, copy::NOT_CONNECTED);
         }
     }
 
-    fn send_pending(
-        conn: &Connection,
-        pending: &mut PendingCommands,
-        p: &PendingMessage,
-        now: Instant,
-    ) -> Result<(), ConnError> {
-        let rid: Rid = p.nonce.parse().expect("a nonce is a valid rid");
-        let frame = ClientFrame::with_rid(
-            rid,
-            ClientMsg::MessageSend(MessageSend {
-                content: p.content.clone(),
-                attachment_ids: blob_ids(&p.attachments),
-                reply_to: p.reply_to.as_ref().map(|r| r.id),
-            }),
-        );
-        conn.send(&frame)?;
-        pending.insert(&p.nonce, Command::MessageSend, now);
+    fn send_pending(&mut self, p: &PendingMessage, now: Instant) -> Result<(), ConnError> {
+        let body = RestMessageSend {
+            content: p.content.clone(),
+            attachment_ids: blob_ids(&p.attachments),
+            reply_to: p.reply_to.as_ref().map(|r| r.id),
+            nonce: p.nonce.parse().expect("a nonce is a valid rid"),
+        };
+        let _ = self.command(
+            ConnCommand::MessageSend(body),
+            Command::MessageSend {
+                nonce: p.nonce.clone(),
+            },
+            now,
+        )?;
         Ok(())
     }
 
@@ -523,8 +516,8 @@ impl Session {
         let Some(index) = self.state.pending.iter().position(|p| p.queued) else {
             return;
         };
-        let p = &self.state.pending[index];
-        if Self::send_pending(&self.conn, &mut self.pending, p, now).is_err() {
+        let p = self.state.pending[index].clone();
+        if self.send_pending(&p, now).is_err() {
             self.queued_next_at = Some(now + QUEUE_FULL_RETRY);
             return;
         }
@@ -543,31 +536,37 @@ impl Session {
         );
     }
 
-    pub(super) fn send_refused(&mut self, rid: &str, e: &ErrorBody, now: Instant) -> UiEffects {
+    pub(super) fn send_failed(&mut self, nonce: &str, e: &ApiError, now: Instant) -> UiEffects {
         let mut fx = UiEffects::default();
-        if let (ErrorCode::RateLimited, Some(retry_after_ms), Some(p)) = (
-            e.code,
-            e.retry_after_ms,
+        if matches!(e.kind, ApiKind::Network | ApiKind::Timeout) {
+            if let Some(p) = self.state.take_pending(nonce) {
+                fx.0.push(self.failed_without_answer(p, copy::MESSAGE_NOT_DELIVERED, now));
+            }
+            return fx;
+        }
+        let code = match e.kind {
+            ApiKind::Server(code) => code,
+            _ => ErrorCode::Unknown,
+        };
+        if let (ErrorCode::RateLimited, Some(wait), Some(p)) = (
+            code,
+            e.retry_after,
             self.state
                 .pending
                 .iter_mut()
-                .find(|p| p.nonce == rid && !p.throttled),
+                .find(|p| p.nonce == nonce && !p.throttled),
         ) {
-            debug!(nonce = %rid, "send throttled: sending again");
+            debug!(nonce, "send throttled: sending again");
             p.throttled = true;
             p.queued = true;
-            let wait = Duration::from_millis(retry_after_ms);
             self.queue_at(now + wait.min(THROTTLE_RETRY_MAX));
             return fx;
         }
-        if let Some(p) = self.state.take_pending(rid) {
+        if let Some(p) = self.state.take_pending(nonce) {
             self.state
                 .drafts
-                .restore(p.attachments, e.code == ErrorCode::AttachmentInvalid);
-            let issue = Issue::new(
-                send_issue_kind(e.code),
-                copy::server_error(e.code, &e.message),
-            );
+                .restore(p.attachments, code == ErrorCode::AttachmentInvalid);
+            let issue = Issue::new(send_issue_kind(code), e.message.clone());
             fx.0.push(UiEffect::SendFailed {
                 draft: p.draft,
                 issue,

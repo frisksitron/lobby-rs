@@ -54,6 +54,8 @@ pub enum IssueAction {
 pub enum IssueKind {
     /// The Lobby's `ERROR` frame that no command of ours was waiting for.
     ServerError,
+    /// `GET /events` returned `200 OK` (`text/event-stream`) but no `ready` arrived in time.
+    EventStreamBuffered,
     /// A presence change over the Lobby's budget.
     PresenceRateLimited,
     /// A Voice session that ended: the connection, the Lobby, or a media fault with no cause of
@@ -109,6 +111,7 @@ impl IssueKind {
     pub fn key(self) -> &'static str {
         match self {
             Self::ServerError => "ws.server_error",
+            Self::EventStreamBuffered => "sse.buffered",
             Self::PresenceRateLimited => "ws.rate_limited",
             Self::VoiceEnded => "voice.ended",
             Self::NoRoute => "webrtc.no_route",
@@ -159,7 +162,7 @@ impl IssueKind {
 
     pub fn source(self) -> Source {
         match self {
-            Self::ServerError => Source::Connection,
+            Self::ServerError | Self::EventStreamBuffered => Source::Connection,
             Self::PresenceRateLimited => Source::Presence,
             Self::VoiceEnded
             | Self::NoRoute

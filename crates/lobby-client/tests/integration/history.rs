@@ -1,18 +1,17 @@
-//! READY's sync at the Session's boundary: what the feed holds after a READY snapshot or delta,
-//! whatever the Lobby committed or renamed. The WebSocket is a fake one and REST a `FakeLobby`
+//! `ready` sync at the Session's boundary: what the feed holds after a `ready` reset or delta,
+//! whatever the Lobby committed or renamed. The SSE stream is a fake one and REST a `FakeLobby`
 //! whose history page is all its Messages.
 
 use std::sync::Arc;
 
 use lobby_client::{
-    ConnEvent, History, Intent, Older, Phase, SessionHandle, Snapshot, Updates,
+    ConnEvent, History, Intent, LiveEvent, Older, Phase, SessionHandle, Snapshot, Updates,
     testing::{
         FakeBehavior, FakeConn, FakeLobby, Observed, Session, frames, inspect, scripted_handle,
     },
 };
 use lobby_protocol::{
-    ChatEvent, Message, MessageId, MessagePage, Presence, ReadySync, SequencedEvent, ServerMsg,
-    UnixMs,
+    ChatEvent, Message, MessageId, MessagePage, Presence, SequencedEvent, UnixMs,
 };
 use tokio::sync::Notify;
 
@@ -69,9 +68,22 @@ impl Scripted {
         assert!(taken.is_ok(), "timed out waiting for {n} history pages");
     }
 
-    fn ready(&self, ready: ServerMsg) {
-        self.fake.emit(ConnEvent::Msg(ready));
+    fn ready(&self, ready: LiveEvent) {
+        self.fake.emit(ConnEvent::Event(ready));
         self.fake.emit(ConnEvent::Phase(Phase::Connected));
+    }
+
+    fn ready_delta(&self, through: u64, events: Vec<SequencedEvent>) {
+        let mut snap = frames::ready_snapshot("bob", &[("alice", Presence::Online)]);
+        snap.cursor = through;
+        self.fake.emit(ConnEvent::Event(LiveEvent::ReadyDelta {
+            ready: Box::new(snap),
+            through,
+        }));
+        self.fake.emit(ConnEvent::Phase(Phase::Connected));
+        for ev in events {
+            self.fake.emit(ConnEvent::Event(LiveEvent::Chat(ev)));
+        }
     }
 
     async fn until(&mut self, what: &str, cond: impl Fn(&Snapshot) -> bool) {
@@ -88,26 +100,20 @@ impl Scripted {
 
 fn message(id: i64, author: &str, content: &str) -> Message {
     match frames::message(id, author, content, &format!("n{id}")) {
-        ServerMsg::ChatEvent(SequencedEvent {
+        LiveEvent::Chat(SequencedEvent {
             event: ChatEvent::Created { message },
             ..
         }) => *message,
-        _ => unreachable!("a CHAT_EVENT Created"),
+        _ => unreachable!("a chat Created event"),
     }
 }
 
-/// READY from bob's view, with `sync` and the Lobby's current cursor.
-fn ready(sync: ReadySync, cursor: u64) -> ServerMsg {
-    let mut ready = frames::ready("bob", &[("alice", Presence::Online)]);
-    if let ServerMsg::Ready(r) = &mut ready {
-        r.sync = sync;
-        r.cursor = cursor;
-    }
-    ready
-}
-
-fn snapshot(messages: Vec<Message>, has_more: bool, cursor: u64) -> ReadySync {
-    ReadySync::Snapshot {
+/// `ready` reset from bob's view, with `messages`, `has_more`, and `cursor`.
+fn ready_reset(messages: Vec<Message>, has_more: bool, cursor: u64) -> LiveEvent {
+    let mut snap = frames::ready_snapshot("bob", &[("alice", Presence::Online)]);
+    snap.cursor = cursor;
+    LiveEvent::ReadyReset {
+        ready: Box::new(snap),
         page: MessagePage {
             messages,
             has_more,
@@ -116,14 +122,14 @@ fn snapshot(messages: Vec<Message>, has_more: bool, cursor: u64) -> ReadySync {
     }
 }
 
-/// READY delta applies creates, edits, deletes, and reactions in cursor order and skips
+/// `ready` delta applies creates, edits, deletes, and reactions in cursor order and skips
 /// already-applied cursors.
 #[tokio::test]
 async fn ready_delta_applies_creates_edits_deletes_and_reactions() {
     let mut s = Scripted::start(Vec::new()).await;
     let first = message(1, "alice", "teh cat");
     let second = message(2, "alice", "oops");
-    s.ready(ready(snapshot(vec![first.clone(), second], false, 2), 2));
+    s.ready(ready_reset(vec![first.clone(), second], false, 2));
     s.until("initial snapshot loaded", |s| {
         s.state.history == History::Loaded && s.state.chat.len() == 2 && s.state.cursor == 2
     })
@@ -131,8 +137,9 @@ async fn ready_delta_applies_creates_edits_deletes_and_reactions() {
 
     let alice_id = first.author.id.clone();
     let third = message(3, "alice", "hello");
-    let delta = ReadySync::Delta {
-        events: vec![
+    s.ready_delta(
+        6,
+        vec![
             // Cursor 2 was already applied: must be ignored.
             SequencedEvent {
                 cursor: 2,
@@ -170,8 +177,7 @@ async fn ready_delta_applies_creates_edits_deletes_and_reactions() {
                 },
             },
         ],
-    };
-    s.ready(ready(delta, 6));
+    );
     s.until("delta applied", |s| s.state.cursor == 6).await;
 
     let items: Vec<(i64, &str, usize)> = s
@@ -184,13 +190,13 @@ async fn ready_delta_applies_creates_edits_deletes_and_reactions() {
     assert_eq!(items, [(1, "the cat", 1), (3, "hello", 0)]);
 }
 
-/// alice renamed herself to "alicia" between the history read and the roster READY carries:
+/// alice renamed herself to "alicia" between the history read and the roster `ready` carries:
 /// her Message shows the roster's name, not the page's.
 #[tokio::test]
 async fn ready_history_read_before_a_rename_shows_the_new_name() {
     let mut s = Scripted::start(Vec::new()).await;
-    let mut ready = ready(snapshot(vec![message(1, "alice", "hi")], false, 1), 1);
-    if let ServerMsg::Ready(r) = &mut ready {
+    let mut ready = ready_reset(vec![message(1, "alice", "hi")], false, 1);
+    if let LiveEvent::ReadyReset { ready: r, .. } = &mut ready {
         let alice = r
             .members
             .iter_mut()
@@ -199,13 +205,13 @@ async fn ready_history_read_before_a_rename_shows_the_new_name() {
         alice.username = "alicia".parse().expect("a valid username");
     }
     s.ready(ready);
-    s.until("READY taken", |s| s.state.history == History::Loaded)
+    s.until("ready taken", |s| s.state.history == History::Loaded)
         .await;
     let author = s.snapshot.state.chat.values().map(|m| &m.author.username);
     assert_eq!(author.collect::<Vec<_>>(), ["alicia"]);
 }
 
-/// An older page requested under one READY answers after the next READY started the feed over
+/// An older page requested under one `ready` answers after the next `ready` started the feed over
 /// with a fresh snapshot: the old answer is dropped, so the feed has no hole.
 #[tokio::test]
 async fn an_older_page_that_answers_after_a_newer_ready_snapshot_is_dropped() {
@@ -216,10 +222,7 @@ async fn an_older_page_that_answers_after_a_newer_ready_snapshot_is_dropped() {
         ..FakeBehavior::default()
     })
     .await;
-    s.ready(ready(
-        snapshot(vec![message(3, "alice", "three")], true, 3),
-        3,
-    ));
+    s.ready(ready_reset(vec![message(3, "alice", "three")], true, 3));
     s.until("initial snapshot with more", |s| {
         s.state.history == History::Loaded && s.state.older == Older::Available
     })
@@ -228,12 +231,12 @@ async fn an_older_page_that_answers_after_a_newer_ready_snapshot_is_dropped() {
     s.handle.dispatch(Intent::LoadOlder);
     s.history_asked().await;
 
-    let newest = snapshot(
+    let newest = ready_reset(
         vec![message(5, "alice", "five"), message(6, "alice", "six")],
         true,
         6,
     );
-    s.fake.emit(ConnEvent::Msg(ready(newest, 6)));
+    s.fake.emit(ConnEvent::Event(newest));
     let ids = |s: &Snapshot| s.state.chat.keys().map(|id| id.get()).collect::<Vec<_>>();
     s.until("the feed started over", |s| ids(s) == [5, 6]).await;
     gate.notify_one();
@@ -258,23 +261,17 @@ async fn an_older_page_in_flight_does_not_undo_live_edit_or_resurrect_delete() {
         ..FakeBehavior::default()
     })
     .await;
-    s.ready(ready(
-        snapshot(vec![message(3, "alice", "three")], true, 3),
-        3,
-    ));
+    s.ready(ready_reset(vec![message(3, "alice", "three")], true, 3));
     s.until("initial snapshot with more", |s| {
         s.state.history == History::Loaded && s.state.older == Older::Available
     })
     .await;
 
-    // Request older page (FakeLobby will serve cursor = 2 with messages 1 and 2).
     s.handle.dispatch(Intent::LoadOlder);
     s.history_asked().await;
 
-    // While LoadOlder is in flight, live edit for #1 (cursor 4) and live delete for #2 (cursor 5)
-    // arrive before those messages are loaded in the feed.
     s.fake
-        .emit(ConnEvent::Msg(ServerMsg::ChatEvent(SequencedEvent {
+        .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
             cursor: 4,
             event: ChatEvent::Edited {
                 message_id: MessageId::new(1).unwrap(),
@@ -283,7 +280,7 @@ async fn an_older_page_in_flight_does_not_undo_live_edit_or_resurrect_delete() {
             },
         })));
     s.fake
-        .emit(ConnEvent::Msg(ServerMsg::ChatEvent(SequencedEvent {
+        .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
             cursor: 5,
             event: ChatEvent::Deleted {
                 message_id: MessageId::new(2).unwrap(),
@@ -292,7 +289,6 @@ async fn an_older_page_in_flight_does_not_undo_live_edit_or_resurrect_delete() {
     s.until("live events advanced cursor", |s| s.state.cursor == 5)
         .await;
 
-    // Release the stale older page: #1 must show "the cat" and #2 must stay deleted.
     gate.notify_one();
     s.pages_taken(1).await;
     s.until("older page reconciled", |s| {
@@ -314,10 +310,7 @@ async fn an_older_page_in_flight_does_not_undo_live_edit_or_resurrect_delete() {
 #[tokio::test]
 async fn duplicate_nonce_replay_with_old_cursor_settles_pending_send() {
     let mut s = Scripted::start(Vec::new()).await;
-    s.ready(ready(
-        snapshot(vec![message(10, "alice", "latest")], false, 10),
-        10,
-    ));
+    s.ready(ready_reset(vec![message(10, "alice", "latest")], false, 10));
     s.until("connected at cursor 10", |s| {
         s.state.history == History::Loaded && s.state.cursor == 10
     })
@@ -328,9 +321,8 @@ async fn duplicate_nonce_replay_with_old_cursor_settles_pending_send() {
         .await;
     let nonce = s.snapshot.state.pending[0].nonce.clone();
 
-    // Server replays the already-stored Message with its original cursor (3 <= 10).
     let replay = frames::message(3, "bob", "my retried msg", &nonce);
-    s.fake.emit(ConnEvent::Msg(replay));
+    s.fake.emit(ConnEvent::Event(replay));
     s.until("pending send settled by duplicate replay", |s| {
         s.state.pending.is_empty()
     })
@@ -338,8 +330,8 @@ async fn duplicate_nonce_replay_with_old_cursor_settles_pending_send() {
     assert_eq!(s.snapshot.state.cursor, 10);
 }
 
-/// An older page in flight across a reconnect whose READY Delta edits a Message in that page still
-/// reflects that edit once the page arrives.
+/// An older page in flight across a reconnect whose `ready` delta edits a Message in that page
+/// still reflects that edit once the page arrives.
 #[tokio::test]
 async fn an_older_page_in_flight_across_a_ready_delta_keeps_the_delta_edit() {
     let gate = Arc::new(Notify::new());
@@ -350,10 +342,7 @@ async fn an_older_page_in_flight_across_a_ready_delta_keeps_the_delta_edit() {
         ..FakeBehavior::default()
     })
     .await;
-    s.ready(ready(
-        snapshot(vec![message(2, "alice", "two")], true, 2),
-        2,
-    ));
+    s.ready(ready_reset(vec![message(2, "alice", "two")], true, 2));
     s.until("initial snapshot with more", |s| {
         s.state.history == History::Loaded && s.state.older == Older::Available
     })
@@ -362,10 +351,9 @@ async fn an_older_page_in_flight_across_a_ready_delta_keeps_the_delta_edit() {
     s.handle.dispatch(Intent::LoadOlder);
     s.history_asked().await;
 
-    // Reconnect delivers a READY Delta editing #1 (cursor 3 > page cursor 1) while LoadOlder is
-    // still in flight.
-    let delta = ReadySync::Delta {
-        events: vec![SequencedEvent {
+    s.ready_delta(
+        3,
+        vec![SequencedEvent {
             cursor: 3,
             event: ChatEvent::Edited {
                 message_id: MessageId::new(1).unwrap(),
@@ -373,8 +361,7 @@ async fn an_older_page_in_flight_across_a_ready_delta_keeps_the_delta_edit() {
                 edited_at: UnixMs(old_one.created_at.0 + 5_000),
             },
         }],
-    };
-    s.ready(ready(delta, 3));
+    );
     s.until("delta applied", |s| s.state.cursor == 3).await;
 
     gate.notify_one();
@@ -404,12 +391,9 @@ async fn deleting_oldest_message_while_load_older_is_in_flight_does_not_strand_l
         ..FakeBehavior::default()
     })
     .await;
-    s.ready(ready(
-        snapshot(
-            vec![message(2, "alice", "two"), message(3, "alice", "three")],
-            true,
-            3,
-        ),
+    s.ready(ready_reset(
+        vec![message(2, "alice", "two"), message(3, "alice", "three")],
+        true,
         3,
     ));
     s.until("initial snapshot with more", |s| {
@@ -420,9 +404,8 @@ async fn deleting_oldest_message_while_load_older_is_in_flight_does_not_strand_l
     s.handle.dispatch(Intent::LoadOlder);
     s.history_asked().await;
 
-    // Delete #2 (the `before` boundary) while LoadOlder is still in flight.
     s.fake
-        .emit(ConnEvent::Msg(ServerMsg::ChatEvent(SequencedEvent {
+        .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
             cursor: 4,
             event: ChatEvent::Deleted {
                 message_id: MessageId::new(2).unwrap(),

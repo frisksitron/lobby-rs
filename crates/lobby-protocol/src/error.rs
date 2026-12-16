@@ -30,6 +30,8 @@ pub enum ErrorCode {
     VoiceNegotiationFailed,
     VoiceNegotiationTimeout,
     SignalingRateLimited,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +56,8 @@ pub enum ErrorDetail {
     TooManyAttempts,
     /// `CONFLICT`: the Lobby already has an emote with this name.
     EmoteNameTaken,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

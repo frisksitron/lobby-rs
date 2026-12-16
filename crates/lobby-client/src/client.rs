@@ -1,5 +1,5 @@
-//! The `Client` facade: owns a runtime handle, one `reqwest::Client` and the keychain, and every
-//! method spawns on that handle.
+//! The `Client` facade: owns a runtime handle, two `reqwest::Client` pools (control + media),
+//! and the keychain, and every method spawns on that handle.
 
 use std::{
     collections::HashMap,
@@ -16,7 +16,7 @@ use crate::{
     LobbyInfoError, LobbyOrigin, LobbyState, Paths, ReconnectPolicy, SessionHandle, TokenStore,
     TokenStoreError, Updates,
     api::{self, ApiClient},
-    connection::EVENT_QUEUE,
+    connection::{DEFAULT_READY_TIMEOUT, EVENT_QUEUE},
     emote_cache::EmoteCache,
     entry::{self, Entry},
     media_cache::MediaCache,
@@ -72,10 +72,30 @@ pub struct StoredSession {
     api: Arc<ApiClient>,
 }
 
+fn build_http_client() -> Result<reqwest::Client, BuildError> {
+    let builder = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_backend_preconfigured(android_tls_config());
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.tls_backend_rustls();
+    builder
+        .connect_timeout(CONNECT_TIMEOUT)
+        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+        .http2_keep_alive_interval(H2_PING_INTERVAL)
+        .http2_keep_alive_timeout(H2_PING_TIMEOUT)
+        .http2_keep_alive_while_idle(true)
+        .user_agent(concat!("lobby/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(BuildError)
+}
+
 #[derive(Clone)]
 pub struct Client {
     rt: Handle,
+    /// Control pool: SSE event stream, heartbeats, auth, discovery, and JSON commands/signaling.
     http: reqwest::Client,
+    /// Media pool: file uploads, avatars, Lobby icons, media downloads, emotes, and updates.
+    media_http: reqwest::Client,
     keychain: Keychain,
     /// Shared per-origin `ApiClient` instances so concurrent REST calls and the live Session
     /// serialize token refreshes through one mutex instead of racing single-use refresh tokens.
@@ -83,6 +103,7 @@ pub struct Client {
     store: ClientStore,
     policy: HttpPolicy,
     reconnect: ReconnectPolicy,
+    ready_timeout: Duration,
     clock: Arc<dyn Clock>,
     watch_network: bool,
 }
@@ -94,28 +115,18 @@ impl Client {
         policy: HttpPolicy,
     ) -> Result<Client, BuildError> {
         ensure_tls_provider();
-        let builder = reqwest::Client::builder();
-        #[cfg(target_os = "android")]
-        let builder = builder.tls_backend_preconfigured(android_tls_config());
-        #[cfg(not(target_os = "android"))]
-        let builder = builder.tls_backend_rustls();
-        let http = builder
-            .connect_timeout(CONNECT_TIMEOUT)
-            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
-            .http2_keep_alive_interval(H2_PING_INTERVAL)
-            .http2_keep_alive_timeout(H2_PING_TIMEOUT)
-            .http2_keep_alive_while_idle(true)
-            .user_agent(concat!("lobby/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(BuildError)?;
+        let http = build_http_client()?;
+        let media_http = build_http_client()?;
         Ok(Client {
             rt,
             http,
+            media_http,
             keychain: Keychain::new(store),
             apis: Arc::new(Mutex::new(HashMap::new())),
             store: ClientStore::in_memory(),
             policy,
             reconnect: ReconnectPolicy::default(),
+            ready_timeout: DEFAULT_READY_TIMEOUT,
             clock: Arc::new(RuntimeClock),
             watch_network: false,
         })
@@ -144,6 +155,11 @@ impl Client {
         self
     }
 
+    pub fn with_ready_timeout(mut self, timeout: Duration) -> Client {
+        self.ready_timeout = timeout;
+        self
+    }
+
     /// The clock the Sessions and Entries this client starts live by, instead of the runtime's.
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Client {
         self.clock = clock;
@@ -165,7 +181,14 @@ impl Client {
         dir: std::path::PathBuf,
         timing: crate::update::UpdateTiming,
     ) -> crate::update::Updater {
-        crate::update::Updater::start(&self.rt, self.http.clone(), feed, current, dir, timing)
+        crate::update::Updater::start(
+            &self.rt,
+            self.media_http.clone(),
+            feed,
+            current,
+            dir,
+            timing,
+        )
     }
 
     /// Where plain `http` is accepted. Origins read back from `state.json` are only structurally
@@ -308,19 +331,24 @@ impl Client {
     }
 
     /// The blob cache of one Lobby: one per origin, on this
-    /// client's runtime and HTTP client. Its disk eviction starts at once and runs hourly.
+    /// client's runtime and media HTTP pool. Its disk eviction starts at once and runs hourly.
     pub fn media(&self, origin: &LobbyOrigin, paths: &Paths) -> MediaCache {
-        MediaCache::new(self.rt.clone(), self.http.clone(), origin.clone(), paths)
+        MediaCache::new(
+            self.rt.clone(),
+            self.media_http.clone(),
+            origin.clone(),
+            paths,
+        )
     }
 
     /// The shared 7TV emote image disk cache and decoder for this device.
     pub fn emotes(&self, paths: &Paths) -> EmoteCache {
-        EmoteCache::new(self.rt.clone(), self.http.clone(), paths)
+        EmoteCache::new(self.rt.clone(), self.media_http.clone(), paths)
     }
 
     /// 7TV v3 public API client for searching emotes and resolving pasted 7TV links.
     pub fn seventv(&self) -> SevenTvClient {
-        SevenTvClient::new(self.rt.clone(), self.http.clone())
+        SevenTvClient::new(self.rt.clone(), self.media_http.clone())
     }
 
     /// The running session of a Lobby whose tokens are in the store, on this client's runtime:
@@ -346,6 +374,7 @@ impl Client {
             &self.rt,
             api.clone(),
             self.reconnect.clone(),
+            self.ready_timeout,
             events_tx.clone(),
             state.sync_cursor(),
             self.watch_network,
@@ -399,6 +428,7 @@ impl Client {
         guard.retain(|_, weak| weak.strong_count() > 0);
         let api = Arc::new(ApiClient::new(
             self.http.clone(),
+            self.media_http.clone(),
             origin.clone(),
             self.keychain.clone(),
         ));

@@ -112,6 +112,8 @@ pub enum ChatEvent {
         emoji: String,
         active: bool,
     },
+    /// Forward-compatibility fallback for unrecognized `kind` values; clients still advance cursor.
+    Unknown,
 }
 
 /// A command's success outcome. The optional fields belong to specific commands.

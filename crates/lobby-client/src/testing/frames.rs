@@ -1,9 +1,10 @@
 use lobby_protocol::{
-    ChatEvent, Email, Member, Message, MessagePage, PROTOCOL_VERSION, Presence, Ready, ReadySync,
-    SequencedEvent, ServerMsg, UnixMs, UserId, VoiceEnded,
+    ChatEvent, Email, Member, Message, MessagePage, PROTOCOL_VERSION, Presence, SequencedEvent,
+    UnixMs, UserId, VoiceEnded,
 };
 
 use super::FakeLobby;
+use crate::{LiveEvent, ReadySnapshot};
 
 fn user_id(name: &str) -> UserId {
     let mut hex = String::new();
@@ -24,7 +25,7 @@ pub fn member(name: &str, presence: Presence) -> Member {
     }
 }
 
-pub fn in_voice(name: &str, joining: bool, muted: bool, speaking: bool) -> ServerMsg {
+pub fn in_voice(name: &str, joining: bool, muted: bool, speaking: bool) -> LiveEvent {
     let mut m = member(name, Presence::Online);
     m.voice = Some(lobby_protocol::VoiceState {
         joining,
@@ -33,15 +34,15 @@ pub fn in_voice(name: &str, joining: bool, muted: bool, speaking: bool) -> Serve
         speaking,
         screen_share: None,
     });
-    ServerMsg::MemberUpsert { member: m }
+    LiveEvent::MemberUpsert(m)
 }
 
-pub fn sharing(name: &str) -> ServerMsg {
+pub fn sharing(name: &str) -> LiveEvent {
     sharing_ink(name, 1, None)
 }
 
 /// `name` streams share `share` with "Let viewers draw" at epoch `drawing` (off when `None`).
-pub fn sharing_ink(name: &str, share: u64, drawing: Option<u32>) -> ServerMsg {
+pub fn sharing_ink(name: &str, share: u64, drawing: Option<u32>) -> LiveEvent {
     let mut m = member(name, Presence::Online);
     m.voice = Some(lobby_protocol::VoiceState {
         joining: false,
@@ -56,47 +57,34 @@ pub fn sharing_ink(name: &str, share: u64, drawing: Option<u32>) -> ServerMsg {
             quality: lobby_protocol::Quality::UpTo2160,
         }),
     });
-    ServerMsg::MemberUpsert { member: m }
+    LiveEvent::MemberUpsert(m)
 }
 
-pub fn not_in_voice(name: &str) -> ServerMsg {
-    ServerMsg::MemberUpsert {
-        member: member(name, Presence::Online),
-    }
+pub fn not_in_voice(name: &str) -> LiveEvent {
+    LiveEvent::MemberUpsert(member(name, Presence::Online))
 }
 
-pub fn ack(rid: &str) -> ServerMsg {
-    ServerMsg::Ack(lobby_protocol::Ack::new(rid.parse().expect("valid rid")))
-}
-
-pub fn voice_joined(rid: &str, vsid: u64) -> ServerMsg {
-    ServerMsg::Ack(lobby_protocol::Ack {
-        voice_session_id: Some(lobby_protocol::VoiceSessionId::new(vsid).expect("vsid > 0")),
-        ..lobby_protocol::Ack::new(rid.parse().expect("valid rid"))
-    })
-}
-
-pub fn speaking(name: &str, speaking: bool) -> ServerMsg {
-    ServerMsg::VoiceSpeaking(lobby_protocol::VoiceSpeaking {
+pub fn speaking(name: &str, speaking: bool) -> LiveEvent {
+    LiveEvent::VoiceSpeaking(lobby_protocol::VoiceSpeaking {
         user_id: user_id(name),
         speaking,
     })
 }
 
-pub fn voice_ended(vsid: u64, reason: lobby_protocol::VoiceEndReason) -> ServerMsg {
-    ServerMsg::VoiceEnded(VoiceEnded {
+pub fn voice_ended(vsid: u64, reason: lobby_protocol::VoiceEndReason) -> LiveEvent {
+    LiveEvent::VoiceEnded(VoiceEnded {
         voice_session_id: lobby_protocol::VoiceSessionId::new(vsid).expect("vsid > 0"),
         reason,
     })
 }
 
-pub fn ready(me: &str, others: &[(&str, Presence)]) -> ServerMsg {
+pub fn ready_snapshot(me: &str, others: &[(&str, Presence)]) -> ReadySnapshot {
     let email = Email::parse(&format!("{}@example.com", me.to_lowercase())).expect("valid email");
     let me = member(me, Presence::Online);
     let mut members: Vec<Member> = others.iter().map(|(n, p)| member(n, *p)).collect();
     members.push(me.clone());
-    ServerMsg::Ready(Box::new(Ready {
-        conn_id: "1".into(),
+    ReadySnapshot {
+        conn_id: "conn_fake_1".parse().expect("valid conn_id"),
         me: me.id.clone(),
         email,
         lobby: FakeLobby::lobby_info(PROTOCOL_VERSION),
@@ -104,14 +92,18 @@ pub fn ready(me: &str, others: &[(&str, Presence)]) -> ServerMsg {
         access_requests: vec![],
         emotes: vec![],
         cursor: 0,
-        sync: ReadySync::Snapshot {
-            page: MessagePage {
-                messages: vec![],
-                has_more: false,
-                cursor: 0,
-            },
+    }
+}
+
+pub fn ready(me: &str, others: &[(&str, Presence)]) -> LiveEvent {
+    LiveEvent::ReadyReset {
+        ready: Box::new(ready_snapshot(me, others)),
+        page: MessagePage {
+            messages: vec![],
+            has_more: false,
+            cursor: 0,
         },
-    }))
+    }
 }
 
 pub fn access_request(name: &str, minute: i64) -> lobby_protocol::AccessRequest {
@@ -133,8 +125,8 @@ pub fn request_id(name: &str) -> lobby_protocol::AccessRequestId {
     format!("acr_{hex:0<24}").parse().expect("valid id")
 }
 
-pub fn message(id: i64, author: &str, content: &str, nonce: &str) -> ServerMsg {
-    ServerMsg::ChatEvent(SequencedEvent {
+pub fn message(id: i64, author: &str, content: &str, nonce: &str) -> LiveEvent {
+    LiveEvent::Chat(SequencedEvent {
         cursor: id.max(1) as u64,
         event: ChatEvent::Created {
             message: Box::new(Message {
