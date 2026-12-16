@@ -3,7 +3,6 @@
 //! dispatch (serial coalescing queue + bypass lane).
 
 use std::{
-    collections::VecDeque,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -11,34 +10,35 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{FutureExt as _, future::BoxFuture};
+use futures_util::FutureExt as _;
 use lobby_protocol::{
-    AccessRequest, AccessRequestRemoved, AccessToken, ConnId, Email, Emote, EmoteName, ErrorCode,
-    LobbyInfo, Member, MemberRemoved, Message, MessageId, MessagePage, PROTOCOL_VERSION, Presence,
-    RestMessageSend, RtcAnswer, RtcOffer, RtcRestart, SequencedEvent, ShareStart, ShareWatch,
-    SyncCursor, TypingStart, UserId, VoiceEnded, VoiceFlags, VoiceSpeaking, WatchDropped,
-    generated::{ReadySync, ShareUpdate, VoiceJoined},
-    limits,
+    AccessRequest, AccessRequestRemoved, AccessToken, ConnId, Email, Emote, EmoteName, LobbyInfo,
+    Member, MemberRemoved, Message, MessageId, MessagePage, MessageSend, PROTOCOL_VERSION,
+    Presence, ReadySync, RtcAnswer, RtcOffer, RtcRestart, SequencedEvent, ShareStart, ShareUpdate,
+    ShareWatch, SyncCursor, TypingStart, UserId, VoiceEnded, VoiceFlags, VoiceJoined,
+    VoiceSpeaking, WatchDropped,
 };
 use tokio::{
     runtime::Handle,
     sync::{Notify, mpsc, oneshot},
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until},
 };
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument as _, debug, info, info_span, warn};
+use tracing::{Instrument as _, info, info_span, warn};
 
 pub use self::redial::ReconnectPolicy;
 use self::redial::{AfterClose, CloseOutcome, Ended, Hold, Redial, Refresh, Step, Stop, Woken};
-use self::sse::{ClassifiedSse, SseItem, SseReadError, SseReader, convert_ready};
+use self::sse::{ClassifiedSse, SseItem, SseReader, ready_snapshot};
 use crate::{
     ClientTask,
-    api::{ApiClient, ApiError, ApiKind, Page},
+    api::{ApiClient, ApiError, ApiKind},
     netwatch::NetworkWatch,
     session::SessionEvent,
 };
 
+mod commands;
 mod redial;
+mod session;
 mod sse;
 
 /// Inbound events are awaited, never dropped: chat and control must not be lost.
@@ -68,7 +68,7 @@ pub struct CmdId(pub u64);
 /// Commands the Session dispatches through [`Connection`] over REST.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnCommand {
-    MessageSend(RestMessageSend),
+    MessageSend(MessageSend),
     MessageEdit {
         message_id: MessageId,
         content: String,
@@ -502,15 +502,6 @@ enum SessionEnd {
     NeedsAuth,
 }
 
-struct QueuedSerial {
-    id: CmdId,
-    cmd: ConnCommand,
-    retried: bool,
-}
-
-type SerialResult = (CmdId, ConnCommand, bool, Result<CommandOk, ApiError>);
-type SerialFuture = BoxFuture<'static, SerialResult>;
-
 enum Wake {
     RetryOnly,
     RetryOrResume,
@@ -779,7 +770,7 @@ impl Actor {
         let stale_after = heartbeat.mul_f64(STALE_HEARTBEATS).max(STALE_FLOOR);
         let ready_sync = ready.sync;
         let conn_id = ready.conn_id.clone();
-        let snapshot = convert_ready(*ready);
+        let snapshot = ready_snapshot(*ready);
 
         self.sockets += 1;
         let socket = self.sockets;
@@ -852,10 +843,7 @@ impl Actor {
             }),
             Ok(SessionEnd::Dead) => Ok(End::Other(Ended::Dead { up_for })),
             Ok(SessionEnd::NeedsAuth) => Ok(End::Other(Ended::NeedsAuth)),
-            Err(Gone) => {
-                self.flush_voice_leave(&conn_id, socket).await;
-                Err(Gone)
-            }
+            Err(Gone) => Err(Gone),
         }
     }
 
@@ -882,396 +870,10 @@ impl Actor {
             }
         }
     }
-
-    /// Normative `reset` sequence: fetch `GET /api/v1/messages` concurrently while reading SSE and
-    /// buffering incoming live events (capping buffered `chat` events at `SYNC_DELTA_MAX = 500`),
-    /// then emit `ReadyReset` + `Phase::Connected` + buffered events with `cursor > page.cursor`.
-    async fn finish_reset(
-        &mut self,
-        reader: &mut SseReader,
-        conn_id: &ConnId,
-        ready: ReadySnapshot,
-        socket: u64,
-        heartbeat_interval: Duration,
-        stale_after: Duration,
-    ) -> Result<ResetOutcome, Gone> {
-        let api = self.api.clone();
-        let mut fetch =
-            Box::pin(async move { api.messages(Page::Latest, limits::HISTORY_DEFAULT).await });
-        let mut buffered: Vec<LiveEvent> = Vec::new();
-        let mut chat_buffered: usize = 0;
-        let max_total_buffered = limits::SYNC_DELTA_MAX * 4;
-        let deadline = Instant::now() + stale_after.max(Duration::from_secs(30));
-        let mut next_hb = Instant::now() + heartbeat_interval;
-        let mut hb_flight: Option<BoxFuture<'static, Result<AccessToken, ApiError>>> = None;
-
-        let page = loop {
-            tokio::select! {
-                biased;
-                () = self.cancel.cancelled() => return Err(Gone),
-                page_res = &mut fetch => match page_res {
-                    Ok(page) => break page,
-                    Err(e) if e.kind == ApiKind::SessionExpired => {
-                        return Ok(ResetOutcome::NeedsAuth);
-                    }
-                    Err(e) => {
-                        warn!(error = %e, "GET /messages failed during reset sync");
-                        return Ok(ResetOutcome::Failed);
-                    }
-                },
-                () = sleep_until(next_hb), if hb_flight.is_none() => {
-                    let api = self.api.clone();
-                    let cid = conn_id.clone();
-                    hb_flight = Some(Box::pin(async move { api.heartbeat(&cid, REFRESH_LEAD).await }));
-                }
-                hb_res = async { hb_flight.as_mut().expect("guarded").await }, if hb_flight.is_some() => {
-                    hb_flight = None;
-                    match hb_res {
-                        Ok(_) => next_hb = Instant::now() + heartbeat_interval,
-                        Err(e) if e.kind == ApiKind::SessionExpired => {
-                            return Ok(ResetOutcome::NeedsAuth);
-                        }
-                        Err(e) if e.kind == ApiKind::Server(ErrorCode::ConnectionClosed) => {
-                            return Ok(ResetOutcome::Closed(CloseOutcome::UnexpectedEof));
-                        }
-                        Err(_) => next_hb = Instant::now() + heartbeat_interval.min(REFRESH_RETRY),
-                    }
-                }
-                next = reader.next() => match next {
-                    Ok(Some(SseItem::Event(ev))) => match sse::classify(ev) {
-                        ClassifiedSse::Live(live) => {
-                            if matches!(live, LiveEvent::Chat(_)) {
-                                chat_buffered += 1;
-                                if chat_buffered > limits::SYNC_DELTA_MAX {
-                                    warn!(
-                                        chat_buffered,
-                                        "reset sync chat buffer exceeded cap; reconnecting"
-                                    );
-                                    return Ok(ResetOutcome::Dead);
-                                }
-                            }
-                            if buffered.len() >= max_total_buffered {
-                                warn!("reset sync total buffer exceeded cap; reconnecting");
-                                return Ok(ResetOutcome::Dead);
-                            }
-                            buffered.push(live);
-                        }
-                        ClassifiedSse::Closed(reason) => {
-                            return Ok(ResetOutcome::Closed(CloseOutcome::Reason(reason)));
-                        }
-                        ClassifiedSse::Pong | ClassifiedSse::Ready(_) => {}
-                    },
-                    Ok(Some(SseItem::Ignored)) => {}
-                    Ok(None) => return Ok(ResetOutcome::Closed(CloseOutcome::UnexpectedEof)),
-                    Err(e) => {
-                        warn!(error = %e, "SSE stream error during reset sync");
-                        return Ok(ResetOutcome::Closed(CloseOutcome::UnexpectedEof));
-                    }
-                },
-                () = sleep_until(deadline) => {
-                    warn!("reset sync timed out");
-                    return Ok(ResetOutcome::Dead);
-                }
-            }
-        };
-
-        let page_cursor = page.cursor;
-        *self.signals.sync.lock().expect("sync cursor") = Some(SyncCursor {
-            instance_id: ready.lobby.instance_id.clone(),
-            cursor: page_cursor,
-        });
-        self.signals.reset_pending.store(false, Ordering::SeqCst);
-        self.socket.store(socket, Ordering::SeqCst);
-        self.emit(ConnEvent::Event(LiveEvent::ReadyReset {
-            ready: Box::new(ready),
-            page,
-        }))
-        .await?;
-        self.emit(ConnEvent::Phase(Phase::Connected)).await?;
-        for live in buffered {
-            if let LiveEvent::Chat(ref ev) = live
-                && ev.cursor <= page_cursor
-            {
-                continue;
-            }
-            self.emit(ConnEvent::Event(live)).await?;
-        }
-        Ok(ResetOutcome::Done)
-    }
-
-    async fn flush_voice_leave(&mut self, conn_id: &ConnId, socket: u64) {
-        let mut wants_leave = false;
-        while let Ok(cmd) = self.cmds.try_recv() {
-            if cmd.socket == socket && matches!(cmd.cmd, ConnCommand::VoiceLeave) {
-                wants_leave = true;
-            }
-        }
-        if !wants_leave {
-            return;
-        }
-        let sent = timeout(CLOSE_BUDGET, self.api.leave_voice(conn_id)).await;
-        match sent {
-            Ok(Ok(())) => debug!("queued DELETE /voice sent before shutdown"),
-            _ => debug!("queued DELETE /voice did not finish before shutdown"),
-        }
-    }
-
-    async fn session(
-        &mut self,
-        reader: &mut SseReader,
-        conn_id: ConnId,
-        mut current_token: AccessToken,
-        socket: u64,
-        heartbeat_interval: Duration,
-        stale_after: Duration,
-    ) -> Result<SessionEnd, Gone> {
-        let session_cancel = self.cancel.child_token();
-        let conn_closed = Arc::new(Notify::new());
-        let mut last_frame = Instant::now();
-        let mut probe_deadline: Option<Instant> = None;
-        let mut probe_queued = false;
-        let mut next_hb = self.next_heartbeat_at(heartbeat_interval).await;
-        let mut hb_flight: Option<BoxFuture<'static, Result<AccessToken, ApiError>>> = None;
-
-        let mut pending_serial: VecDeque<QueuedSerial> = VecDeque::new();
-        let mut serial_flight: Option<SerialFuture> = None;
-
-        let end = loop {
-            let probing = async {
-                match probe_deadline {
-                    Some(at) => sleep_until(at).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                biased;
-                () = self.cancel.cancelled() => {
-                    // Preserve any pending VoiceLeave so `flush_voice_leave` sees it.
-                    let had_leave = pending_serial
-                        .iter()
-                        .any(|q| matches!(q.cmd, ConnCommand::VoiceLeave));
-                    session_cancel.cancel();
-                    if had_leave {
-                        let _ = timeout(CLOSE_BUDGET, self.api.leave_voice(&conn_id)).await;
-                    }
-                    return Err(Gone);
-                }
-                () = conn_closed.notified() => {
-                    info!("a REST command received 410 ConnectionClosed; reconnecting");
-                    break SessionEnd::Closed {
-                        outcome: CloseOutcome::UnexpectedEof,
-                        token: current_token,
-                    };
-                }
-                next = reader.next() => {
-                    last_frame = Instant::now();
-                    if probe_deadline.take().is_some() {
-                        debug!("the resume probe was answered");
-                    }
-                    match next {
-                        Ok(Some(SseItem::Event(ev))) => match sse::classify(ev) {
-                            ClassifiedSse::Live(live) => {
-                                if self.emit(ConnEvent::Event(live)).await.is_err() {
-                                    session_cancel.cancel();
-                                    return Err(Gone);
-                                }
-                            }
-                            ClassifiedSse::Pong => {}
-                            ClassifiedSse::Closed(reason) => {
-                                info!(?reason, "server closed the SSE stream");
-                                break SessionEnd::Closed {
-                                    outcome: CloseOutcome::Reason(reason),
-                                    token: current_token,
-                                };
-                            }
-                            ClassifiedSse::Ready(_) => {
-                                debug!("unexpected duplicate ready ignored");
-                            }
-                        },
-                        Ok(Some(SseItem::Ignored)) => {}
-                        Ok(None) => {
-                            break SessionEnd::Closed {
-                                outcome: CloseOutcome::UnexpectedEof,
-                                token: current_token,
-                            };
-                        }
-                        Err(SseReadError::Oversized) => {
-                            warn!("SSE event exceeded size limit");
-                            break SessionEnd::Closed {
-                                outcome: CloseOutcome::UnexpectedEof,
-                                token: current_token,
-                            };
-                        }
-                        Err(SseReadError::Transport(e)) => {
-                            warn!(error = %e, "SSE stream lost");
-                            break SessionEnd::Closed {
-                                outcome: CloseOutcome::UnexpectedEof,
-                                token: current_token,
-                            };
-                        }
-                    }
-                }
-                cmd = self.cmds.recv() => {
-                    let Some(cmd) = cmd else {
-                        session_cancel.cancel();
-                        return Err(Gone);
-                    };
-                    if cmd.socket != socket {
-                        debug!(socket = cmd.socket, "dropped command queued for earlier stream");
-                        continue;
-                    }
-                    if cmd.cmd.is_bypass() {
-                        spawn_bypass(
-                            self.api.clone(),
-                            conn_id.clone(),
-                            cmd.id,
-                            cmd.cmd,
-                            self.events.clone(),
-                            conn_closed.clone(),
-                            session_cancel.clone(),
-                        );
-                    } else {
-                        if let Some(superseded) = enqueue_coalesced(&mut pending_serial, cmd.id, cmd.cmd)
-                            && self.emit(ConnEvent::CommandSuperseded(superseded)).await.is_err()
-                        {
-                            session_cancel.cancel();
-                            return Err(Gone);
-                        }
-                        if serial_flight.is_none()
-                            && let Some(next_cmd) = pending_serial.pop_front()
-                        {
-                            serial_flight = Some(start_serial(
-                                self.api.clone(),
-                                conn_id.clone(),
-                                next_cmd,
-                            ));
-                        }
-                    }
-                }
-                res = async { serial_flight.as_mut().expect("guarded").await }, if serial_flight.is_some() => {
-                    serial_flight = None;
-                    let (id, cmd, retried, result) = res;
-                    if let Err(ref e) = result {
-                        if e.kind == ApiKind::Server(ErrorCode::ConnectionClosed) {
-                            info!("serial REST command got 410 ConnectionClosed; reconnecting");
-                            pending_serial.clear();
-                            break SessionEnd::Closed {
-                                outcome: CloseOutcome::UnexpectedEof,
-                                token: current_token,
-                            };
-                        }
-                        if e.kind == ApiKind::Timeout
-                            && !retried
-                            && cmd.is_coalescing_setter()
-                            && !pending_serial.iter().any(|q| q.cmd.same_setter_kind(&cmd))
-                        {
-                            warn!(?id, "state setter timed out; re-sending latest wanted value");
-                            pending_serial.push_front(QueuedSerial {
-                                id,
-                                cmd,
-                                retried: true,
-                            });
-                            if let Some(next_cmd) = pending_serial.pop_front() {
-                                serial_flight = Some(start_serial(
-                                    self.api.clone(),
-                                    conn_id.clone(),
-                                    next_cmd,
-                                ));
-                            }
-                            continue;
-                        }
-                    }
-                    if self.emit(ConnEvent::CommandResult { id, result }).await.is_err() {
-                        session_cancel.cancel();
-                        return Err(Gone);
-                    }
-                    if let Some(next_cmd) = pending_serial.pop_front() {
-                        serial_flight = Some(start_serial(
-                            self.api.clone(),
-                            conn_id.clone(),
-                            next_cmd,
-                        ));
-                    }
-                }
-                () = sleep_until(next_hb), if hb_flight.is_none() => {
-                    let api = self.api.clone();
-                    let cid = conn_id.clone();
-                    hb_flight = Some(Box::pin(async move { api.heartbeat(&cid, REFRESH_LEAD).await }));
-                }
-                () = self.signals.probe.notified() => {
-                    info!("the OS resumed or the network changed: probing via heartbeat");
-                    probe_deadline = Some(Instant::now() + PROBE_TIMEOUT);
-                    if hb_flight.is_none() {
-                        let api = self.api.clone();
-                        let cid = conn_id.clone();
-                        hb_flight = Some(Box::pin(async move { api.heartbeat(&cid, REFRESH_LEAD).await }));
-                    } else {
-                        probe_queued = true;
-                    }
-                }
-                hb_res = async { hb_flight.as_mut().expect("guarded").await }, if hb_flight.is_some() => {
-                    hb_flight = None;
-                    match hb_res {
-                        Ok(used_token) => {
-                            current_token = used_token;
-                            if probe_queued {
-                                probe_queued = false;
-                                let api = self.api.clone();
-                                let cid = conn_id.clone();
-                                hb_flight = Some(Box::pin(async move { api.heartbeat(&cid, REFRESH_LEAD).await }));
-                            } else {
-                                next_hb = self.next_heartbeat_at(heartbeat_interval).await;
-                            }
-                        }
-                        Err(e) if e.kind == ApiKind::Server(ErrorCode::ConnectionClosed) => {
-                            info!("heartbeat received 410 ConnectionClosed; reconnecting");
-                            break SessionEnd::Closed {
-                                outcome: CloseOutcome::UnexpectedEof,
-                                token: current_token,
-                            };
-                        }
-                        Err(e) if e.kind == ApiKind::SessionExpired => {
-                            info!("heartbeat refresh rejected: session expired");
-                            break SessionEnd::NeedsAuth;
-                        }
-                        Err(e) => {
-                            warn!(error = %e, "heartbeat failed");
-                            probe_queued = false;
-                            next_hb = Instant::now() + heartbeat_interval.min(REFRESH_RETRY);
-                        }
-                    }
-                }
-                () = sleep_until(last_frame + stale_after) => {
-                    warn!(?stale_after, "no SSE frame from the server: connection is stale");
-                    break SessionEnd::Dead;
-                }
-                () = probing => {
-                    warn!("no SSE answer to the resume probe: connection is dead");
-                    break SessionEnd::Dead;
-                }
-            }
-        };
-        session_cancel.cancel();
-        Ok(end)
-    }
-
-    async fn next_heartbeat_at(&self, heartbeat_interval: Duration) -> Instant {
-        let regular = Instant::now() + heartbeat_interval;
-        let Some(expires) = self.api.access_expires_at().await else {
-            return regular;
-        };
-        let remaining = Duration::from_millis(
-            u64::try_from(expires.0.saturating_sub(lobby_protocol::UnixMs::now().0)).unwrap_or(0),
-        );
-        let until_refresh = remaining
-            .saturating_sub(REFRESH_LEAD)
-            .max(Duration::from_secs(5));
-        regular.min(Instant::now() + until_refresh)
-    }
 }
 
 enum ReadyWait {
-    Ready(Box<lobby_protocol::generated::Ready>),
+    Ready(Box<lobby_protocol::Ready>),
     Buffered,
     Closed(CloseOutcome),
     Failed(String),
@@ -1283,161 +885,4 @@ enum ResetOutcome {
     NeedsAuth,
     Dead,
     Failed,
-}
-
-fn enqueue_coalesced(
-    queue: &mut VecDeque<QueuedSerial>,
-    id: CmdId,
-    cmd: ConnCommand,
-) -> Option<CmdId> {
-    if cmd.is_coalescing_setter()
-        && let Some(existing) = queue.iter_mut().find(|q| q.cmd.same_setter_kind(&cmd))
-    {
-        let old_id = existing.id;
-        existing.id = id;
-        existing.retried = false;
-        match (&mut existing.cmd, cmd) {
-            (ConnCommand::ScreenShareUpdate(old_u), ConnCommand::ScreenShareUpdate(new_u)) => {
-                if new_u.audio.is_some() {
-                    old_u.audio = new_u.audio;
-                }
-                if new_u.drawing.is_some() {
-                    old_u.drawing = new_u.drawing;
-                }
-                if new_u.source.is_some() {
-                    old_u.source = new_u.source;
-                }
-            }
-            (slot, new_cmd) => *slot = new_cmd,
-        }
-        return Some(old_id);
-    }
-    queue.push_back(QueuedSerial {
-        id,
-        cmd,
-        retried: false,
-    });
-    None
-}
-
-fn start_serial(api: Arc<ApiClient>, conn_id: ConnId, queued: QueuedSerial) -> SerialFuture {
-    let QueuedSerial { id, cmd, retried } = queued;
-    Box::pin(async move {
-        let result = run_command(&api, &conn_id, &cmd).await;
-        (id, cmd, retried, result)
-    })
-}
-
-fn spawn_bypass(
-    api: Arc<ApiClient>,
-    conn_id: ConnId,
-    id: CmdId,
-    cmd: ConnCommand,
-    events: mpsc::Sender<SessionEvent>,
-    conn_closed: Arc<Notify>,
-    cancel: CancellationToken,
-) {
-    let send_result = !matches!(cmd, ConnCommand::Typing);
-    tokio::spawn(async move {
-        let res = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return,
-            r = run_command(&api, &conn_id, &cmd) => r,
-        };
-        if let Err(ref e) = res
-            && e.kind == ApiKind::Server(ErrorCode::ConnectionClosed)
-        {
-            conn_closed.notify_one();
-            return;
-        }
-        if send_result {
-            let _ = events
-                .send(SessionEvent::Conn(ConnEvent::CommandResult {
-                    id,
-                    result: res,
-                }))
-                .await;
-        }
-    });
-}
-
-async fn run_command(
-    api: &ApiClient,
-    conn_id: &ConnId,
-    cmd: &ConnCommand,
-) -> Result<CommandOk, ApiError> {
-    match cmd {
-        ConnCommand::MessageSend(body) => {
-            let msg = api.send_message_rest(body).await?;
-            Ok(CommandOk::Message(Box::new(msg)))
-        }
-        ConnCommand::MessageEdit {
-            message_id,
-            content,
-        } => {
-            api.edit_message(*message_id, content.clone()).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::MessageDelete { message_id } => {
-            api.delete_message(*message_id).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::ReactionSet {
-            message_id,
-            emoji,
-            active,
-        } => {
-            api.set_reaction(*message_id, emoji.clone(), *active)
-                .await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::Typing => {
-            api.send_typing(conn_id).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::RtcAnswer(body) => {
-            api.send_voice_answer(conn_id, body).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::PresenceSet(presence) => {
-            api.set_presence(conn_id, *presence).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::VoiceJoin(flags) => {
-            let joined = api.join_voice(conn_id, *flags).await?;
-            Ok(CommandOk::VoiceJoined(joined))
-        }
-        ConnCommand::VoiceLeave => {
-            api.leave_voice(conn_id).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::VoiceStateSet(flags) => {
-            let confirmed = api.set_voice_flags(conn_id, *flags).await?;
-            Ok(CommandOk::VoiceFlags(confirmed))
-        }
-        ConnCommand::RtcRestart(body) => {
-            api.restart_voice(conn_id, body).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::ScreenShareStart(body) => {
-            api.start_screen_share(conn_id, body).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::ScreenShareUpdate(body) => {
-            api.update_screen_share(conn_id, body).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::ScreenShareStop => {
-            api.stop_screen_share(conn_id).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::ScreenShareWatch(body) => {
-            api.watch_screen_share(conn_id, body).await?;
-            Ok(CommandOk::Empty)
-        }
-        ConnCommand::ScreenShareUnwatch => {
-            api.unwatch_screen_share(conn_id).await?;
-            Ok(CommandOk::Empty)
-        }
-    }
 }

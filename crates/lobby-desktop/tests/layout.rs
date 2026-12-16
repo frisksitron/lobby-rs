@@ -331,14 +331,14 @@ fn nothing_moves_through_a_lost_connection_a_failed_send_and_the_return(cx: &mut
     ];
     let before = bounds(cx, &w.o, &SURFACES);
 
-    w.lobby.refuse_ws(true);
+    w.lobby.refuse_sse(true);
     w.lobby.drop_socket();
     settle_until(cx, &w.o, "the connection given up on", |m| {
         m["lobby"]["phase"] == "unavailable"
     });
     assert_eq!(bounds(cx, &w.o, &SURFACES), before, "lost");
 
-    w.lobby.refuse_ws(false);
+    w.lobby.refuse_sse(false);
     click(cx, &w.o, "notification-bell");
     click(cx, &w.o, "connection-try-now");
     settle_until(cx, &w.o, "back online", |m| {
@@ -688,7 +688,7 @@ fn a_long_lobby_name_never_pushes_the_bell_or_the_cog(cx: &mut TestAppContext) {
     cx.run_until_parked();
     for name in ["The Den".into(), "W".repeat(40)] {
         let mut lobby = FakeLobby::lobby_info(PROTOCOL_VERSION);
-        lobby.name = name.clone();
+        lobby.name = name.clone().into();
         w.lobby.emit(LiveEvent::LobbyUpdate(Box::new(lobby)));
         settle_until(cx, &w.o, "the long name", |m| {
             m["lobby"]["name"] == name.as_str()

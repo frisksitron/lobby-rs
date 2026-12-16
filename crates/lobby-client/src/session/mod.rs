@@ -3,8 +3,8 @@
 //! into `LobbyState`, keeps a deadline per outstanding command, and owns the IO it starts (REST
 //! through its `IoRunner`, and the call's media), whose results come back as [`Completion`]s on
 //! its event channel. It also owns this client's presence: what the person wants others to see
-//! (Do Not Disturb, idle from the OS) goes with every IDENTIFY and is re-sent whenever the
-//! server's snapshot says otherwise.
+//! (Do Not Disturb, idle from the OS) goes on `GET /events?presence=` and updates via
+//! `PUT /presence`.
 
 mod account;
 mod admission;
@@ -15,21 +15,19 @@ mod ink;
 mod intent;
 mod io;
 mod owner;
+mod pending;
 mod presence;
 mod recovery;
+mod share;
 mod strain;
 mod voice;
 mod watch;
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use lobby_protocol::{
     AccessRequest, AccessRequestId, ChatEvent, ErrorCode, Message, Presence, SequencedEvent,
-    UserId, Username, VoiceFlags,
+    UserId, Username,
 };
 use tokio::{runtime::Handle, sync::mpsc};
 use tracing::{debug, info, warn};
@@ -43,17 +41,20 @@ use crate::{
     copy,
     ink::InkPen,
     issues::{Issue, IssueKind},
-    media::{ShareOpId, VideoFeed, VoiceCallId, VoiceEvent, sounds::Sound},
+    media::{VideoFeed, VoiceCallId, VoiceEvent, sounds::Sound},
     state::{AccountOp, Applied, LobbyState},
     volume::Volume,
 };
 
 pub(crate) use self::driver::{RuntimeClock, drive};
+#[cfg(feature = "test-support")]
+pub use self::pending::COMMAND_DEADLINE;
 use self::{
     account::Leave,
     cache_writer::{CacheOp, CacheWriter},
     chat::FailedSends,
     io::{Done, IoRunner, Op},
+    pending::{Command, PendingCommands},
     voice::{Ended, VoiceCall},
 };
 pub use self::{
@@ -62,10 +63,6 @@ pub use self::{
     intent::Intent,
     io::Completion,
 };
-
-pub const COMMAND_DEADLINE: Duration = Duration::from_secs(5);
-
-const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub enum SessionEvent {
@@ -105,13 +102,13 @@ pub enum UiEffect {
     OwnerActed {
         user: UserId,
     },
-    /// A Message that arrived live and was not in the chat yet: never one from READY, a history
+    /// A Message that arrived live and was not in the chat yet: never one from `ready`, a history
     /// page or a gap fill. The window decides whether it is worth an OS toast.
     MessageArrived(Message),
-    /// An Ask to Join that arrived live: never one READY carries. The Center keeps those.
+    /// An Ask to Join that arrived live: never one `ready` carries. The Center keeps those.
     AccessRequested(AccessRequest),
     /// A request that was waiting is gone: handled by a Member, or handled while this device was
-    /// away (READY no longer carries it).
+    /// away (`ready` no longer carries it).
     AccessRequestGone(AccessRequestId),
     /// The Lobby confirmed a change to this Voice session, or another Member joined or left it.
     /// Never for an action it refused. The window decides whether sounds are on.
@@ -135,95 +132,6 @@ impl UiEffects {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-}
-
-/// Which command a [`CmdId`] belongs to, so its terminal outcome is handled by the right logic.
-/// Voice commands name their Voice session, and share and watch commands their share or watch: a
-/// late outcome of an ended one is ignored, never applied to the next.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Command {
-    MessageSend {
-        nonce: String,
-    },
-    /// An edit, delete, or reaction: the SSE broadcast changes the state, so only failure matters.
-    MessageChange,
-    VoiceJoin {
-        call: VoiceCallId,
-    },
-    VoiceLeave,
-    /// `previous` is what the controls showed before the request: a refusal puts it back.
-    VoiceStateSet {
-        call: VoiceCallId,
-        previous: VoiceFlags,
-    },
-    RtcAnswer {
-        call: VoiceCallId,
-    },
-    RtcRestart,
-    ShareStart {
-        call: VoiceCallId,
-        share: ShareOpId,
-    },
-    ShareStop,
-    Watch {
-        call: VoiceCallId,
-        watch: ShareOpId,
-    },
-    Unwatch,
-    DrawingSet,
-    PresenceSet,
-}
-
-#[derive(Debug, Default)]
-struct PendingCommands {
-    /// Each command sent and not answered, with its deadline. A Watch past it stays, with none:
-    /// the server may still take or refuse it, and its answer counts.
-    deadlines: HashMap<CmdId, (Command, Option<Instant>)>,
-}
-
-impl PendingCommands {
-    fn insert(&mut self, id: CmdId, command: Command, now: Instant) {
-        let wait = match command {
-            Command::RtcAnswer { .. } => ANSWER_DEADLINE,
-            _ => COMMAND_DEADLINE,
-        };
-        self.deadlines.insert(id, (command, Some(now + wait)));
-    }
-
-    fn remove(&mut self, id: CmdId) -> Option<Command> {
-        self.deadlines.remove(&id).map(|(c, _)| c)
-    }
-
-    fn remove_send_nonce(&mut self, nonce: &str) {
-        let id = self.deadlines.iter().find_map(|(id, (c, _))| match c {
-            Command::MessageSend { nonce: n } if n == nonce => Some(*id),
-            _ => None,
-        });
-        if let Some(id) = id {
-            self.deadlines.remove(&id);
-        }
-    }
-
-    fn expired(&mut self, now: Instant) -> Vec<(CmdId, Command)> {
-        let mut gone = Vec::new();
-        self.deadlines.retain(|id, (command, deadline)| {
-            if deadline.is_none_or(|d| d > now) {
-                return true;
-            }
-            gone.push((*id, command.clone()));
-            *deadline = None;
-            matches!(command, Command::Watch { .. })
-        });
-        gone
-    }
-
-    fn drain(&mut self) -> Vec<(CmdId, Command)> {
-        self.deadlines.drain().map(|(id, (c, _))| (id, c)).collect()
-    }
-
-    fn next_deadline(&self) -> Option<Instant> {
-        self.deadlines.values().filter_map(|(_, d)| *d).min()
     }
 }
 
@@ -366,6 +274,15 @@ impl Session {
 
     /// The one way a Member's action comes in. A refusal is an Issue among the next effects.
     pub fn dispatch(&mut self, intent: Intent, now: Instant) {
+        if let Some((cap, refusal)) = intent.capability_gate()
+            && !self.state.capabilities.has(cap)
+        {
+            if let Some((kind, msg)) = refusal {
+                self.raise(kind, msg);
+            }
+            self.show_call();
+            return;
+        }
         match intent {
             Intent::Send(draft) => self.send(&draft, None, now),
             Intent::Reply { content, to } => self.send(&content, Some(to), now),
@@ -385,32 +302,10 @@ impl Session {
             Intent::AttachFailed(e) => self.attach_refused(&e),
             Intent::RetryAttachment(id) => self.retry_attachment(id),
             Intent::RemoveAttachment(id) => self.remove_attachment(id),
-            Intent::JoinVoice { media, volumes } => {
-                if !self.state.capabilities.voice {
-                    self.raise(IssueKind::VoiceRefused, "This Lobby doesn't support Voice.");
-                } else {
-                    self.join_voice(*media, volumes, now);
-                }
-            }
-            Intent::LeaveVoice => {
-                if self.state.capabilities.voice {
-                    self.leave_voice(now);
-                }
-            }
-            Intent::ToggleMute => {
-                if !self.state.capabilities.voice {
-                    self.raise(IssueKind::VoiceRefused, "This Lobby doesn't support Voice.");
-                } else {
-                    self.toggle_mute(now);
-                }
-            }
-            Intent::ToggleDeafen => {
-                if !self.state.capabilities.voice {
-                    self.raise(IssueKind::VoiceRefused, "This Lobby doesn't support Voice.");
-                } else {
-                    self.toggle_deafen(now);
-                }
-            }
+            Intent::JoinVoice { media, volumes } => self.join_voice(*media, volumes, now),
+            Intent::LeaveVoice => self.leave_voice(now),
+            Intent::ToggleMute => self.toggle_mute(now),
+            Intent::ToggleDeafen => self.toggle_deafen(now),
             Intent::MemberVolume { user, volume } => self.set_member_volume(user, volume),
             Intent::ShareVolume(volume) => self.set_share_volume(volume),
             Intent::ChooseDevice { kind, choice } => self.choose_device(kind, choice),
@@ -418,61 +313,15 @@ impl Session {
                 source,
                 quality,
                 audio,
-            } => {
-                if !self.state.capabilities.screen_share {
-                    self.raise(
-                        IssueKind::ShareFailed,
-                        "This Lobby doesn't support Screen Share.",
-                    );
-                } else {
-                    self.start_share(source, quality, audio, now);
-                }
-            }
-            Intent::SetShareAudio(audio) => {
-                if self.state.capabilities.screen_share {
-                    self.set_share_audio(audio, now);
-                }
-            }
-            Intent::StopShare => {
-                if self.state.capabilities.screen_share {
-                    self.stop_share(now);
-                }
-            }
-            Intent::Watch(sharer) => {
-                if !self.state.capabilities.screen_share {
-                    self.raise(
-                        IssueKind::ShareFailed,
-                        "This Lobby doesn't support Screen Share.",
-                    );
-                } else {
-                    self.watch(&sharer, now);
-                }
-            }
-            Intent::Unwatch => {
-                if self.state.capabilities.screen_share {
-                    self.unwatch(now);
-                }
-            }
-            Intent::SetDrawing(enabled) => {
-                if self.state.capabilities.ink {
-                    self.set_drawing(enabled, now);
-                }
-            }
-            Intent::PenDown { share, at } => {
-                if self.state.capabilities.ink {
-                    self.pen_down(share, at, now);
-                }
-            }
-            Intent::PenTo(at) => {
-                if self.state.capabilities.ink {
-                    self.pen_to(at, now);
-                }
-            }
-            Intent::PenUp(at) => {
-                if self.state.capabilities.ink {
-                    self.pen_up(at, now);
-                }
-            }
+            } => self.start_share(source, quality, audio, now),
+            Intent::SetShareAudio(audio) => self.set_share_audio(audio, now),
+            Intent::StopShare => self.stop_share(now),
+            Intent::Watch(sharer) => self.watch(&sharer, now),
+            Intent::Unwatch => self.unwatch(now),
+            Intent::SetDrawing(enabled) => self.set_drawing(enabled, now),
+            Intent::PenDown { share, at } => self.pen_down(share, at, now),
+            Intent::PenTo(at) => self.pen_to(at, now),
+            Intent::PenUp(at) => self.pen_up(at, now),
             Intent::SetDnd(on) => self.set_dnd(on, now),
             Intent::SetIdle(idle) => self.set_idle(idle, now),
             Intent::Vouch(id) => self.decide(&id, true),
@@ -485,26 +334,8 @@ impl Session {
             Intent::SetIcon(path) => self.set_icon(path),
             Intent::SetIconBytes(bytes) => self.set_icon_bytes(bytes),
             Intent::RemoveIcon => self.remove_icon(),
-            Intent::AddEmote(add) => {
-                if !self.state.capabilities.emotes_7tv {
-                    self.raise(
-                        IssueKind::EmoteFailed,
-                        "This Lobby doesn't support 7TV emotes.",
-                    );
-                } else {
-                    self.request(Op::AddEmote(add));
-                }
-            }
-            Intent::RemoveEmote(name) => {
-                if !self.state.capabilities.emotes_7tv {
-                    self.raise(
-                        IssueKind::EmoteFailed,
-                        "This Lobby doesn't support 7TV emotes.",
-                    );
-                } else {
-                    self.request(Op::RemoveEmote(name));
-                }
-            }
+            Intent::AddEmote(add) => self.request(Op::AddEmote(add)),
+            Intent::RemoveEmote(name) => self.request(Op::RemoveEmote(name)),
             Intent::LeaveLobby => self.leave_lobby_request(),
             Intent::HandOverAndLeave(heir) => self.hand_over_and_leave(heir),
             Intent::RetryNow => self.conn.retry_now(),
@@ -687,7 +518,7 @@ impl Session {
         let (applied, chat_changes) = match ev {
             LiveEvent::Chat(ev) => {
                 if self.older_req.is_some() {
-                    self.older_buffer.insert(ev.cursor, ev.event.clone());
+                    self.older_buffer.insert(ev.cursor.get(), ev.event.clone());
                 }
                 let (applied, changes) = self.state.apply_chat_event(ev);
                 if self.delta_through.is_some_and(|t| self.state.cursor >= t) {
@@ -788,8 +619,8 @@ impl Session {
             LiveEvent::Chat(SequencedEvent {
                 cursor,
                 event: ChatEvent::Created { message },
-            }) if *cursor > self.state.cursor
-                && self.delta_through.is_none_or(|t| *cursor > t)
+            }) if cursor.get() > self.state.cursor
+                && self.delta_through.is_none_or(|t| cursor.get() > t)
                 && !self.state.chat.contains_key(&message.id) =>
             {
                 vec![UiEffect::MessageArrived((**message).clone())]

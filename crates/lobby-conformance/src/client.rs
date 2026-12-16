@@ -6,15 +6,13 @@ use std::{pin::Pin, sync::Arc, time::Duration};
 use futures_util::{Stream, StreamExt as _};
 use http::{HeaderMap, StatusCode, header};
 use lobby_protocol::{
-    AccessToken, ConnId, Email, JoinTicket, MagicChallenge, MagicCode, MessageId, Nonce, Presence,
-    RefreshToken, UserId, Username,
-    generated::{
-        ErrorEnvelope, JoinOutcome, JoinRequest, LobbyInfo, MagicCodeRequest, MagicCodeRequested,
-        MagicCodeVerify, Message, MessageEdit, MessagePage, MessageSend, Operation, PresenceSet,
-        ReactionEmoji, ReactionSet, RefreshRequest, SendNonce, SessionTokens, SseEvent,
-        VerifyOutcome, paths,
-    },
+    AccessToken, ConnId, Email, ErrorEnvelope, JoinOutcome, JoinRequest, JoinTicket, LobbyInfo,
+    MagicChallenge, MagicCode, MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Message,
+    MessageEdit, MessageId, MessagePage, MessageSend, Nonce, Operation, Presence, PresenceSet,
+    ReactionEmoji, ReactionSet, RefreshRequest, RefreshToken, SessionTokens, SseEvent, UserId,
+    Username, VerifyOutcome, paths,
 };
+use reqwest::Method;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use url::Url;
@@ -119,6 +117,31 @@ impl ConformanceClient {
         })
     }
 
+    async fn get_validated<Res: DeserializeOwned>(
+        &self,
+        op: &'static str,
+        url: Url,
+        token: Option<&AccessToken>,
+        schema: &'static str,
+    ) -> Result<Res> {
+        let mut req = self.http.get(url);
+        if let Some(tok) = token {
+            req = req.bearer_auth(tok.expose());
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status != StatusCode::OK {
+            return Err(ConformanceError::Status {
+                op,
+                expected: "200".into(),
+                actual: status,
+                body: text,
+            });
+        }
+        self.validate_and_decode(op, schema, &text)
+    }
+
     async fn post_json<Req: Serialize, Res: DeserializeOwned>(
         &self,
         op: &'static str,
@@ -147,23 +170,34 @@ impl ConformanceClient {
         Ok((status, decoded))
     }
 
-    pub async fn get_lobby(&self) -> Result<LobbyInfo> {
-        let resp = self
+    async fn no_content_or_error<Req: Serialize>(
+        &self,
+        op: &'static str,
+        method: Method,
+        path: &str,
+        token: &AccessToken,
+        body: Option<&Req>,
+    ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
+        let mut req = self
             .http
-            .get(self.url(Operation::GetLobby.path())?)
-            .send()
-            .await?;
+            .request(method, self.url(path)?)
+            .bearer_auth(token.expose());
+        if let Some(payload) = body {
+            req = req.json(payload);
+        }
+        let resp = req.send().await?;
         let status = resp.status();
         let text = resp.text().await?;
-        if status != StatusCode::OK {
-            return Err(ConformanceError::Status {
-                op: "getLobby",
-                expected: "200".into(),
-                actual: status,
-                body: text,
-            });
+        if status == StatusCode::NO_CONTENT {
+            return Ok((status, None));
         }
-        self.validate_and_decode("getLobby", "LobbyInfo", &text)
+        let err: ErrorEnvelope = self.validate_and_decode(op, "ErrorEnvelope", &text)?;
+        Ok((status, Some(err)))
+    }
+
+    pub async fn get_lobby(&self) -> Result<LobbyInfo> {
+        let url = self.url(Operation::GetLobby.path())?;
+        self.get_validated("getLobby", url, None, "LobbyInfo").await
     }
 
     pub async fn request_magic_code(&self, email: Email) -> Result<MagicCodeRequested> {
@@ -231,21 +265,14 @@ impl ConformanceClient {
         token: &AccessToken,
         conn_id: &ConnId,
     ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
-        let path = paths::connection_heartbeat(conn_id);
-        let resp = self
-            .http
-            .post(self.url(&path)?)
-            .bearer_auth(token.expose())
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status == StatusCode::NO_CONTENT {
-            return Ok((status, None));
-        }
-        let err: ErrorEnvelope =
-            self.validate_and_decode("connectionHeartbeat", "ErrorEnvelope", &text)?;
-        Ok((status, Some(err)))
+        self.no_content_or_error::<()>(
+            "connectionHeartbeat",
+            Method::POST,
+            &paths::connection_heartbeat(conn_id),
+            token,
+            None,
+        )
+        .await
     }
 
     pub async fn set_presence(
@@ -254,21 +281,14 @@ impl ConformanceClient {
         conn_id: &ConnId,
         presence: Presence,
     ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
-        let path = paths::set_presence(conn_id);
-        let resp = self
-            .http
-            .put(self.url(&path)?)
-            .bearer_auth(token.expose())
-            .json(&PresenceSet { presence })
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status == StatusCode::NO_CONTENT {
-            return Ok((status, None));
-        }
-        let err: ErrorEnvelope = self.validate_and_decode("setPresence", "ErrorEnvelope", &text)?;
-        Ok((status, Some(err)))
+        self.no_content_or_error(
+            "setPresence",
+            Method::PUT,
+            &paths::set_presence(conn_id),
+            token,
+            Some(&PresenceSet { presence }),
+        )
+        .await
     }
 
     pub async fn send_typing(
@@ -276,20 +296,14 @@ impl ConformanceClient {
         token: &AccessToken,
         conn_id: &ConnId,
     ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
-        let path = paths::send_typing(conn_id);
-        let resp = self
-            .http
-            .post(self.url(&path)?)
-            .bearer_auth(token.expose())
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status == StatusCode::NO_CONTENT {
-            return Ok((status, None));
-        }
-        let err: ErrorEnvelope = self.validate_and_decode("sendTyping", "ErrorEnvelope", &text)?;
-        Ok((status, Some(err)))
+        self.no_content_or_error::<()>(
+            "sendTyping",
+            Method::POST,
+            &paths::send_typing(conn_id),
+            token,
+            None,
+        )
+        .await
     }
 
     pub async fn send_message(
@@ -305,7 +319,10 @@ impl ConformanceClient {
             &MessageSend {
                 attachment_ids: Vec::new(),
                 content,
-                nonce: SendNonce::new(nonce.as_str()),
+                nonce: nonce
+                    .as_str()
+                    .parse()
+                    .expect("conformance send nonce is 16-64 chars"),
                 reply_to: None,
             },
             &[StatusCode::CREATED, StatusCode::OK],
@@ -330,44 +347,14 @@ impl ConformanceClient {
                 q.append_pair("limit", &l.to_string());
             }
         }
-        let resp = self
-            .http
-            .get(url)
-            .bearer_auth(token.expose())
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status != StatusCode::OK {
-            return Err(ConformanceError::Status {
-                op: "listMessages",
-                expected: "200".into(),
-                actual: status,
-                body: text,
-            });
-        }
-        self.validate_and_decode("listMessages", "MessagePage", &text)
+        self.get_validated("listMessages", url, Some(token), "MessagePage")
+            .await
     }
 
     pub async fn get_message(&self, token: &AccessToken, id: MessageId) -> Result<Message> {
-        let path = paths::get_message(&id);
-        let resp = self
-            .http
-            .get(self.url(&path)?)
-            .bearer_auth(token.expose())
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status != StatusCode::OK {
-            return Err(ConformanceError::Status {
-                op: "getMessage",
-                expected: "200".into(),
-                actual: status,
-                body: text,
-            });
-        }
-        self.validate_and_decode("getMessage", "Message", &text)
+        let url = self.url(&paths::get_message(&id))?;
+        self.get_validated("getMessage", url, Some(token), "Message")
+            .await
     }
 
     pub async fn edit_message(
@@ -376,21 +363,14 @@ impl ConformanceClient {
         id: MessageId,
         content: String,
     ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
-        let path = paths::edit_message(&id);
-        let resp = self
-            .http
-            .patch(self.url(&path)?)
-            .bearer_auth(token.expose())
-            .json(&MessageEdit { content })
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status == StatusCode::NO_CONTENT {
-            return Ok((status, None));
-        }
-        let err: ErrorEnvelope = self.validate_and_decode("editMessage", "ErrorEnvelope", &text)?;
-        Ok((status, Some(err)))
+        self.no_content_or_error(
+            "editMessage",
+            Method::PATCH,
+            &paths::edit_message(&id),
+            token,
+            Some(&MessageEdit { content }),
+        )
+        .await
     }
 
     pub async fn delete_message(
@@ -398,21 +378,14 @@ impl ConformanceClient {
         token: &AccessToken,
         id: MessageId,
     ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
-        let path = paths::delete_message(&id);
-        let resp = self
-            .http
-            .delete(self.url(&path)?)
-            .bearer_auth(token.expose())
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status == StatusCode::NO_CONTENT {
-            return Ok((status, None));
-        }
-        let err: ErrorEnvelope =
-            self.validate_and_decode("deleteMessage", "ErrorEnvelope", &text)?;
-        Ok((status, Some(err)))
+        self.no_content_or_error::<()>(
+            "deleteMessage",
+            Method::DELETE,
+            &paths::delete_message(&id),
+            token,
+            None,
+        )
+        .await
     }
 
     pub async fn set_reaction(
@@ -422,24 +395,17 @@ impl ConformanceClient {
         emoji: &str,
         active: bool,
     ) -> Result<(StatusCode, Option<ErrorEnvelope>)> {
-        let path = paths::set_reaction(&id);
-        let resp = self
-            .http
-            .put(self.url(&path)?)
-            .bearer_auth(token.expose())
-            .json(&ReactionSet {
+        self.no_content_or_error(
+            "setReaction",
+            Method::PUT,
+            &paths::set_reaction(&id),
+            token,
+            Some(&ReactionSet {
                 active,
                 emoji: ReactionEmoji::new(emoji),
-            })
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status == StatusCode::NO_CONTENT {
-            return Ok((status, None));
-        }
-        let err: ErrorEnvelope = self.validate_and_decode("setReaction", "ErrorEnvelope", &text)?;
-        Ok((status, Some(err)))
+            }),
+        )
+        .await
     }
 
     pub async fn search_messages(
@@ -456,23 +422,8 @@ impl ConformanceClient {
                 pairs.append_pair("author", a.as_str());
             }
         }
-        let resp = self
-            .http
-            .get(url)
-            .bearer_auth(token.expose())
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await?;
-        if status != StatusCode::OK {
-            return Err(ConformanceError::Status {
-                op: "searchMessages",
-                expected: "200".into(),
-                actual: status,
-                body: text,
-            });
-        }
-        self.validate_and_decode("searchMessages", "MessagePage", &text)
+        self.get_validated("searchMessages", url, Some(token), "MessagePage")
+            .await
     }
 
     pub async fn open_events(
@@ -521,7 +472,8 @@ impl ConformanceClient {
         Ok(SseStream {
             headers,
             bytes,
-            buf: Vec::new(),
+            decoder: lobby_protocol::sse::SseDecoder::new(4 * 1024 * 1024),
+            eof: false,
             validator: self.validator.clone(),
         })
     }
@@ -540,7 +492,8 @@ type ByteStream =
 pub struct SseStream {
     headers: HeaderMap,
     bytes: ByteStream,
-    buf: Vec<u8>,
+    decoder: lobby_protocol::sse::SseDecoder,
+    eof: bool,
     validator: Arc<Validator>,
 }
 
@@ -576,72 +529,43 @@ impl SseStream {
 
     async fn next_event_inner(&mut self) -> Option<Result<ReceivedSse>> {
         loop {
-            if let Some(frame) = self.take_frame() {
-                return Some(self.parse_frame(&frame));
+            match self.decoder.next_item() {
+                Ok(Some(lobby_protocol::sse::SseItem::Comment)) => continue,
+                Ok(Some(lobby_protocol::sse::SseItem::Frame(frame))) => {
+                    return Some(self.decode_frame(frame));
+                }
+                Ok(None) => {}
+                Err(e) => return Some(Err(ConformanceError::Assertion(e.to_string()))),
+            }
+            if self.eof {
+                self.decoder.finish_eof();
+                return None;
             }
             match self.bytes.next().await {
                 Some(Ok(chunk)) => {
-                    self.buf.extend_from_slice(&chunk);
+                    if let Err(e) = self.decoder.push(&chunk) {
+                        return Some(Err(ConformanceError::Assertion(e.to_string())));
+                    }
                 }
                 Some(Err(e)) => return Some(Err(ConformanceError::Http(e))),
-                None => return None,
+                None => self.eof = true,
             }
         }
     }
 
-    fn take_frame(&mut self) -> Option<String> {
-        let mut i = 0;
-        while i + 1 < self.buf.len() {
-            if self.buf[i] == b'\n' && self.buf[i + 1] == b'\n' {
-                let raw = self.buf.drain(..i + 2).collect::<Vec<u8>>();
-                return Some(String::from_utf8_lossy(&raw[..raw.len() - 2]).into_owned());
-            }
-            if i + 3 < self.buf.len()
-                && self.buf[i] == b'\r'
-                && self.buf[i + 1] == b'\n'
-                && self.buf[i + 2] == b'\r'
-                && self.buf[i + 3] == b'\n'
-            {
-                let raw = self.buf.drain(..i + 4).collect::<Vec<u8>>();
-                return Some(String::from_utf8_lossy(&raw[..raw.len() - 4]).into_owned());
-            }
-            i += 1;
-        }
-        None
-    }
-
-    fn parse_frame(&self, raw: &str) -> Result<ReceivedSse> {
-        let mut event_name = "message".to_owned();
-        let mut id = None;
-        let mut data_lines = Vec::new();
-        for line in raw.lines() {
-            if line.starts_with(':') || line.is_empty() {
-                continue;
-            }
-            let (field, val) = match line.split_once(':') {
-                Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
-                None => (line, ""),
-            };
-            match field {
-                "event" => event_name = val.to_owned(),
-                "id" => id = Some(val.to_owned()),
-                "data" => data_lines.push(val),
-                _ => {}
-            }
-        }
-        let data = data_lines.join("\n");
-        let parsed = SseEvent::decode(&event_name, &data).map_err(|e| {
-            ConformanceError::Assertion(format!("failed decoding SSE `{event_name}`: {e}"))
+    fn decode_frame(&self, frame: lobby_protocol::sse::RawSseFrame) -> Result<ReceivedSse> {
+        let parsed = SseEvent::decode(&frame.event, &frame.data).map_err(|e| {
+            ConformanceError::Assertion(format!("failed decoding SSE `{}`: {e}", frame.event))
         })?;
         if parsed.is_some() {
             let json: Value =
-                serde_json::from_str(&data).map_err(|source| ConformanceError::Json {
+                serde_json::from_str(&frame.data).map_err(|source| ConformanceError::Json {
                     op: "sse",
-                    body: data.clone(),
+                    body: frame.data.clone(),
                     source,
                 })?;
             self.validator
-                .validate_sse_event(&event_name, &json)
+                .validate_sse_event(&frame.event, &json)
                 .map_err(|violations| ConformanceError::Schema {
                     op: "sse",
                     schema: "SseEvents",
@@ -649,8 +573,8 @@ impl SseStream {
                 })?;
         }
         Ok(ReceivedSse {
-            event_name,
-            id,
+            event_name: frame.event,
+            id: frame.id,
             event: parsed,
         })
     }

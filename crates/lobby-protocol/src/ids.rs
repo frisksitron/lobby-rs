@@ -1,6 +1,6 @@
 //! Identifiers. Prefixed ids are `prefix_<24 lowercase hex>`, validated on parse.
 
-use std::{fmt, num::NonZeroU64, str::FromStr};
+use std::{borrow::Borrow, fmt, num::NonZeroU64, ops::Deref, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,10 +11,8 @@ pub enum IdError {
         kind: &'static str,
         prefix: &'static str,
     },
-    #[error("invalid {kind}: expected 1-64 characters of [A-Za-z0-9_-]")]
-    Token { kind: &'static str },
-    #[error("invalid rid: expected 1-64 characters of [A-Za-z0-9_-]")]
-    Rid,
+    #[error("invalid {kind}: expected {min}-64 characters of [A-Za-z0-9_-]")]
+    Token { kind: &'static str, min: usize },
     #[error("invalid {kind}: expected an integer greater than 0")]
     NotPositive { kind: &'static str },
 }
@@ -320,81 +318,73 @@ impl fmt::Display for ShareId {
     }
 }
 
-/// Client-chosen command id: 1-64 characters of `[A-Za-z0-9_-]`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Rid(Box<str>);
-
-impl Rid {
-    pub const MAX_LEN: usize = 64;
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    fn is_valid(s: &str) -> bool {
-        (1..=Self::MAX_LEN).contains(&s.len())
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    }
-}
-
-impl FromStr for Rid {
-    type Err = IdError;
-    fn from_str(s: &str) -> Result<Self, IdError> {
-        if Self::is_valid(s) {
-            Ok(Self(s.into()))
-        } else {
-            Err(IdError::Rid)
-        }
-    }
-}
-
-impl TryFrom<String> for Rid {
-    type Error = IdError;
-    fn try_from(s: String) -> Result<Self, IdError> {
-        if Self::is_valid(&s) {
-            Ok(Self(s.into_boxed_str()))
-        } else {
-            Err(IdError::Rid)
-        }
-    }
-}
-
-impl From<Rid> for String {
-    fn from(rid: Rid) -> String {
-        rid.0.into_string()
-    }
-}
-
-impl fmt::Display for Rid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
 macro_rules! token_id {
-    ($(#[$meta:meta])* $name:ident) => {
+    ($(#[$meta:meta])* $name:ident, min = $min:expr) => {
         $(#[$meta])*
         #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(try_from = "String", into = "String")]
         pub struct $name(Box<str>);
 
         impl $name {
+            pub const MIN_LEN: usize = $min;
             pub const MAX_LEN: usize = 64;
 
             pub fn as_str(&self) -> &str {
                 &self.0
             }
 
+            pub fn into_string(self) -> String {
+                self.0.into_string()
+            }
+
             fn is_valid(s: &str) -> bool {
-                (1..=Self::MAX_LEN).contains(&s.len())
+                (Self::MIN_LEN..=Self::MAX_LEN).contains(&s.len())
                     && s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             }
 
             fn invalid() -> IdError {
-                IdError::Token { kind: stringify!($name) }
+                IdError::Token {
+                    kind: stringify!($name),
+                    min: Self::MIN_LEN,
+                }
+            }
+        }
+
+        impl Deref for $name {
+            type Target = str;
+            fn deref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl Borrow<str> for $name {
+            fn borrow(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl PartialEq<str> for $name {
+            fn eq(&self, other: &str) -> bool {
+                self.as_str() == other
+            }
+        }
+
+        impl PartialEq<&str> for $name {
+            fn eq(&self, other: &&str) -> bool {
+                self.as_str() == *other
+            }
+        }
+
+        impl PartialEq<String> for $name {
+            fn eq(&self, other: &String) -> bool {
+                self.as_str() == other.as_str()
             }
         }
 
@@ -442,11 +432,25 @@ macro_rules! token_id {
 
 token_id!(
     /// Live SSE connection identifier assigned by the server in `ready`.
-    ConnId
+    ConnId,
+    min = 1
 );
 
 token_id!(
     /// Client-chosen idempotency key for a Message (1-64 chars of `[A-Za-z0-9_-]`; `POST /messages`
-    /// requires at least 16 chars).
-    Nonce
+    /// requires at least 16 chars via [`SendNonce`]).
+    Nonce,
+    min = 1
 );
+
+token_id!(
+    /// Client-chosen idempotency key required by `POST /api/v1/messages` (16-64 chars).
+    SendNonce,
+    min = 16
+);
+
+impl From<SendNonce> for Nonce {
+    fn from(nonce: SendNonce) -> Self {
+        Self(nonce.0)
+    }
+}

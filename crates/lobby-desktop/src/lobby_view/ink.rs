@@ -183,7 +183,7 @@ impl LobbyView {
         let share_audio = state.is_some_and(|s| s.share.sharing_audio);
         let ink_cap = state.is_some_and(|s| s.capabilities.ink);
         let blocked = if !ink_cap {
-            Some("This Lobby doesn't support drawing.")
+            Some(lobby_client::copy::CAP_INK_UNSUPPORTED)
         } else {
             self.drawing_blocked().map(|blocked| match blocked {
                 Blocked::Opening => PEN_OPENING,

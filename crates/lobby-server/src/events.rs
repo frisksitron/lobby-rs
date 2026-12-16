@@ -1,10 +1,9 @@
-//! Live SSE event stream (`GET /api/v1/events`) and unified heartbeat + live re-auth
-//! (`POST /api/v1/connections/{connId}/heartbeat`).
+//! Live SSE event stream (`GET /api/v1/events`), unified heartbeat + live re-auth
+//! (`POST /api/v1/connections/{connId}/heartbeat`), presence, and typing.
 
 use std::{collections::VecDeque, convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
-    Json,
     extract::{Query, State, rejection::QueryRejection},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{
@@ -14,12 +13,8 @@ use axum::{
 };
 use futures_util::stream;
 use lobby_protocol::{
-    LobbyInstanceId, Presence, ShareStart as ProtocolShareStart, SourceSize as ProtocolSourceSize,
-    SyncCursor, UnixMs, UserId,
-    generated::{
-        Closed, ClosedReason, Operation, RtcAnswer, RtcRestart, ShareStart, ShareUpdate,
-        ShareWatch, VoiceFlags, VoiceJoined,
-    },
+    Closed, ClosedReason, LobbyInstanceId, Operation, Presence, PresenceSet, SseEvent, SyncCursor,
+    UnixMs, UserId,
 };
 use serde::Deserialize;
 use tokio::{
@@ -34,12 +29,10 @@ use crate::{
     error::{ApiError, AppJson, AppPath},
     lobby::{
         CloseReason, EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, HeartbeatError, Kick, Lobby,
-        RegisterError, SseConn, SseEphemeralQueue, SseFrame, SseHeartbeat, VoiceRestError,
+        RegisterError, SseConn, SseEphemeralQueue, SseFrame, SseHeartbeat,
     },
-    refusal,
     server::App,
     tiers::ConnId,
-    voice::{VoiceCommand, VoiceOutcome},
 };
 
 /// Per-Member `/api/v1/events` open limit per `ROUTE_WINDOW` (friends behind one NAT get separate
@@ -49,10 +42,6 @@ const EVENTS_PER_MEMBER_LIMIT: usize = 30;
 const HEARTBEAT_PER_MEMBER_LIMIT: usize = 120;
 /// Per-Member presence update limit per `ROUTE_WINDOW`.
 const PRESENCE_PER_MEMBER_LIMIT: usize = 60;
-/// Per-Member RTC signaling limit per `ROUTE_WINDOW` (`voice/answer`, `voice/restart`).
-const RTC_PER_MEMBER_LIMIT: usize = 300;
-/// Per-Member Screen Share control limit per `ROUTE_WINDOW`.
-const SHARE_PER_MEMBER_LIMIT: usize = 120;
 const SYNC_STALE_RETRIES: usize = 3;
 
 #[derive(Deserialize)]
@@ -81,8 +70,17 @@ fn sse_event_from_frame(frame: SseFrame) -> Event {
 }
 
 fn closed_event(reason: ClosedReason) -> Event {
-    let data = serde_json::to_string(&Closed { reason }).expect("Closed serializes");
-    Event::default().event("closed").data(data)
+    let (name, data) = SseEvent::Closed(Closed { reason }).encode();
+    Event::default().event(name).data(data)
+}
+
+pub(crate) fn parse_conn_id(conn_id: &lobby_protocol::ConnId) -> Result<ConnId, ApiError> {
+    conn_id
+        .as_str()
+        .parse::<u64>()
+        .ok()
+        .map(ConnId)
+        .ok_or_else(ApiError::connection_closed)
 }
 
 struct UnregisterGuard {
@@ -331,9 +329,7 @@ pub(crate) async fn heartbeat(
             retry_at.saturating_duration_since(now),
         ));
     }
-    let Some(server_conn) = conn_id.as_str().parse::<u64>().ok().map(ConnId) else {
-        return Err(ApiError::connection_closed());
-    };
+    let server_conn = parse_conn_id(&conn_id)?;
     match app.lobby.heartbeat(
         &who.user,
         who.session,
@@ -350,7 +346,7 @@ pub(crate) async fn set_presence(
     State(app): State<App>,
     AuthUser(who): AuthUser,
     AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-    AppJson(cmd): AppJson<lobby_protocol::generated::PresenceSet>,
+    AppJson(cmd): AppJson<PresenceSet>,
 ) -> Result<StatusCode, ApiError> {
     if !cmd.presence.is_settable() {
         return Err(ApiError::invalid_request("Presence cannot be 'offline'"));
@@ -367,9 +363,7 @@ pub(crate) async fn set_presence(
             retry_at.saturating_duration_since(now),
         ));
     }
-    let Some(server_conn) = conn_id.as_str().parse::<u64>().ok().map(ConnId) else {
-        return Err(ApiError::connection_closed());
-    };
+    let server_conn = parse_conn_id(&conn_id)?;
     match app
         .lobby
         .set_presence_for_session(&who.user, who.session, server_conn, cmd.presence)
@@ -384,9 +378,7 @@ pub(crate) async fn typing(
     AuthUser(who): AuthUser,
     AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
 ) -> Result<StatusCode, ApiError> {
-    let Some(server_conn) = conn_id.as_str().parse::<u64>().ok().map(ConnId) else {
-        return Err(ApiError::connection_closed());
-    };
+    let server_conn = parse_conn_id(&conn_id)?;
     match app.lobby.typing_for_session(
         &who.user,
         who.session,
@@ -397,314 +389,4 @@ pub(crate) async fn typing(
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(HeartbeatError::ConnectionClosed) => Err(ApiError::connection_closed()),
     }
-}
-
-fn parse_conn_id(conn_id: &lobby_protocol::ConnId) -> Result<ConnId, ApiError> {
-    conn_id
-        .as_str()
-        .parse::<u64>()
-        .ok()
-        .map(ConnId)
-        .ok_or_else(ApiError::connection_closed)
-}
-
-fn map_voice_err(err: VoiceRestError, now: Instant) -> ApiError {
-    match err {
-        VoiceRestError::ConnectionClosed => ApiError::connection_closed(),
-        VoiceRestError::Refusal(r) => refusal::voice_api_error(r, now),
-    }
-}
-
-pub(crate) async fn join_voice(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-    AppJson(flags): AppJson<VoiceFlags>,
-) -> Result<Json<VoiceJoined>, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    let outcome = app
-        .lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::Join {
-                muted: flags.muted,
-                deafened: flags.deafened,
-            },
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    let VoiceOutcome::Joined {
-        voice_session_id,
-        muted,
-        deafened,
-    } = outcome
-    else {
-        return Err(ApiError::internal());
-    };
-    Ok(Json(VoiceJoined {
-        deafened,
-        muted,
-        voice_session_id,
-    }))
-}
-
-pub(crate) async fn set_voice_flags(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-    AppJson(flags): AppJson<VoiceFlags>,
-) -> Result<Json<VoiceFlags>, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    let outcome = app
-        .lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::SetState {
-                muted: flags.muted,
-                deafened: flags.deafened,
-            },
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    let VoiceOutcome::Flags { muted, deafened } = outcome else {
-        return Err(ApiError::internal());
-    };
-    Ok(Json(VoiceFlags { deafened, muted }))
-}
-
-pub(crate) async fn leave_voice(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-) -> Result<StatusCode, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    app.lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::Leave,
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn voice_answer(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-    AppJson(ans): AppJson<RtcAnswer>,
-) -> Result<StatusCode, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    if let Err(retry_at) = app.limits.try_acquire_member(
-        Operation::SendVoiceAnswer.path(),
-        RTC_PER_MEMBER_LIMIT,
-        &who.user,
-        now,
-    ) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            lobby_protocol::ErrorCode::SignalingRateLimited,
-            "Too many signaling messages",
-        )
-        .with_retry_after(retry_at.saturating_duration_since(now)));
-    }
-    app.lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::Answer {
-                vsid: ans.voice_session_id,
-                rev: ans.rev.get(),
-                sdp: ans.sdp,
-            },
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn voice_restart(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-    AppJson(req): AppJson<RtcRestart>,
-) -> Result<StatusCode, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    if let Err(retry_at) = app.limits.try_acquire_member(
-        Operation::RestartVoice.path(),
-        RTC_PER_MEMBER_LIMIT,
-        &who.user,
-        now,
-    ) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            lobby_protocol::ErrorCode::SignalingRateLimited,
-            "Too many signaling messages",
-        )
-        .with_retry_after(retry_at.saturating_duration_since(now)));
-    }
-    app.lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::Restart {
-                vsid: req.voice_session_id,
-            },
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn start_screen_share(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-    AppJson(req): AppJson<ShareStart>,
-) -> Result<StatusCode, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    if let Err(retry_at) = app.limits.try_acquire_member(
-        Operation::StartScreenShare.path(),
-        SHARE_PER_MEMBER_LIMIT,
-        &who.user,
-        now,
-    ) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            lobby_protocol::ErrorCode::SignalingRateLimited,
-            "Too many screen share changes",
-        )
-        .with_retry_after(retry_at.saturating_duration_since(now)));
-    }
-    app.lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::ShareStart(ProtocolShareStart {
-                audio: req.audio,
-                quality: req.quality,
-            }),
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn update_screen_share(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-    AppJson(req): AppJson<ShareUpdate>,
-) -> Result<StatusCode, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    if req.drawing == Some(true) && !app.lobby.has_capability("ink") {
-        return Err(ApiError::not_found("Not found"));
-    }
-    let now = Instant::now();
-    if let Err(retry_at) = app.limits.try_acquire_member(
-        Operation::UpdateScreenShare.path(),
-        SHARE_PER_MEMBER_LIMIT,
-        &who.user,
-        now,
-    ) {
-        return Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            lobby_protocol::ErrorCode::SignalingRateLimited,
-            "Too many screen share changes",
-        )
-        .with_retry_after(retry_at.saturating_duration_since(now)));
-    }
-    let source = req.source.map(|s| ProtocolSourceSize {
-        width: s.width,
-        height: s.height,
-    });
-    app.lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::ShareUpdate {
-                audio: req.audio,
-                source,
-                drawing: req.drawing,
-            },
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn stop_screen_share(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-) -> Result<StatusCode, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    app.lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::ShareStop,
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn watch_screen_share(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-    AppJson(req): AppJson<ShareWatch>,
-) -> Result<StatusCode, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    app.lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::Watch {
-                sharer: req.sharer_id,
-            },
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn unwatch_screen_share(
-    State(app): State<App>,
-    AuthUser(who): AuthUser,
-    AppPath(conn_id): AppPath<lobby_protocol::ConnId>,
-) -> Result<StatusCode, ApiError> {
-    let server_conn = parse_conn_id(&conn_id)?;
-    let now = Instant::now();
-    app.lobby
-        .voice_rest(
-            &who.user,
-            who.session,
-            server_conn,
-            VoiceCommand::Unwatch,
-            now,
-        )
-        .map_err(|e| map_voice_err(e, now))?;
-    Ok(StatusCode::NO_CONTENT)
 }

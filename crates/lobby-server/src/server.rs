@@ -106,7 +106,7 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
         sink_lobby.on_sfu_event(ev, tokio::time::Instant::now());
     });
     let mut sfu_cfg = cfg.sfu.clone();
-    sfu_cfg.ink_enabled = lobby.has_capability("ink");
+    sfu_cfg.ink_enabled = lobby.has_capability(lobby_protocol::Capability::Ink);
     let sfu = SfuThread::spawn(
         sockets.udp,
         sockets.sfu_tcp,
@@ -259,7 +259,7 @@ fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
     Ok(Seed {
         info: LobbyInfo {
             instance_id: db.instance_id()?,
-            name: cfg.lobby.name.clone(),
+            name: cfg.lobby.name.clone().into(),
             icon,
             upload_max_bytes: cfg.storage.upload_max_bytes,
             magic_code_sends: cfg.auth.magic_code_sends.per_email_per_10m,
@@ -269,23 +269,13 @@ fn load_seed(cfg: &Config, db: &Db) -> Result<Seed, DbError> {
             protocol_version: PROTOCOL_VERSION,
             server_version: env!("CARGO_PKG_VERSION").into(),
             capabilities: {
-                let mut caps = cfg.lobby.capabilities_override.clone().unwrap_or_else(|| {
-                    vec![
-                        "emotes_7tv".into(),
-                        "ink".into(),
-                        "push".into(),
-                        "screen_share".into(),
-                        "voice".into(),
-                    ]
-                });
+                let mut caps = lobby_protocol::normalize_capabilities(
+                    cfg.lobby
+                        .capabilities_override
+                        .clone()
+                        .unwrap_or_else(|| lobby_protocol::Capabilities::ALL.to_advertised()),
+                );
                 caps.sort();
-                caps.dedup();
-                // Enforce the strict capability ladder: ink => screen_share => voice.
-                if !caps.iter().any(|c| c == "voice") {
-                    caps.retain(|c| c != "screen_share" && c != "ink");
-                } else if !caps.iter().any(|c| c == "screen_share") {
-                    caps.retain(|c| c != "ink");
-                }
                 caps
             },
         },

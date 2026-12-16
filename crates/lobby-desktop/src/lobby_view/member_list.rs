@@ -547,7 +547,7 @@ impl MemberList {
         let panel = if open.compact {
             panel
         } else {
-            let panel = if row.is_me {
+            let panel = if row.is_me || !state.capabilities.voice {
                 panel
             } else {
                 panel.volume(self.volume.clone())

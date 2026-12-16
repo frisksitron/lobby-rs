@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use lobby_protocol::{LobbyInfo, Message, MessageId, PushSubscriptionRequest, RestMessageSend};
+use lobby_protocol::{LobbyInfo, Message, MessageId, MessageSend, PushSubscriptionRequest};
 use tokio::{runtime::Handle, sync::mpsc};
 use tracing::{Instrument as _, info_span};
 
@@ -245,7 +245,7 @@ impl Client {
     pub fn send_message_rest(
         &self,
         origin: &LobbyOrigin,
-        body: RestMessageSend,
+        body: MessageSend,
     ) -> ClientTask<Result<Message, crate::ApiError>> {
         let api = self.api(origin);
         ClientTask::spawn(&self.rt, async move { api.send_message_rest(&body).await })

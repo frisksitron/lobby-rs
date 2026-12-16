@@ -41,7 +41,7 @@ impl TestConn {
 }
 
 fn no_history(lobby: &Lobby) -> SyncRead {
-    let cursor = lobby.lock().cursor;
+    let cursor = lobby.lock().recent.cursor();
     SyncRead {
         cursor,
         sync: SyncMode::Reset,
@@ -143,7 +143,7 @@ fn a_replaced_connection_gets_voice_ended_before_replaced_and_the_new_one_stays(
         matches!(
             old.last(),
             Some(SseEvent::VoiceEnded(e))
-                if e.reason == lobby_protocol::generated::VoiceEndReason::Replaced
+                if e.reason == VoiceEndReason::Replaced
                     && e.voice_session_id == vsid
         ),
         "{old:?}"
@@ -272,7 +272,7 @@ fn distinct_sessions_stay_connected_aggregate_presence_and_transfer_voice() {
             e,
             SseEvent::VoiceEnded(ve)
                 if ve.voice_session_id == vsid1
-                    && ve.reason == lobby_protocol::generated::VoiceEndReason::Replaced
+                    && ve.reason == VoiceEndReason::Replaced
         )),
         "{phone_events:?}"
     );
@@ -427,7 +427,7 @@ fn member_removed_ends_voice_then_removes_then_closes_removed() {
         matches!(
             mine.last(),
             Some(SseEvent::VoiceEnded(e))
-                if e.reason == lobby_protocol::generated::VoiceEndReason::Kicked
+                if e.reason == VoiceEndReason::Kicked
                     && e.voice_session_id == vsid
         ),
         "alice's last event is her Voice ending: {mine:?}"
@@ -505,7 +505,7 @@ fn message(seq: i64, author: &Profile) -> Message {
         },
         content: format!("{seq}"),
         attachments: Vec::new(),
-        nonce: format!("nonce-{seq}"),
+        nonce: format!("nonce-{seq}").parse().unwrap(),
         created_at: UnixMs(seq),
         edited_at: None,
         reply_to: None,
@@ -515,7 +515,7 @@ fn message(seq: i64, author: &Profile) -> Message {
 
 fn chat_ev(seq: i64, author: &Profile) -> SequencedEvent {
     SequencedEvent {
-        cursor: seq as u64,
+        cursor: ChatCursor::new(seq as u64),
         event: ChatEvent::Created {
             message: Box::new(message(seq, author)),
         },
@@ -551,9 +551,7 @@ fn concurrent_broadcasts_reach_every_connection_in_one_order() {
                 .into_iter()
                 .filter_map(|e| match e {
                     SseEvent::Chat(ev) => match ev.event {
-                        lobby_protocol::generated::ChatEvent::Created { message } => {
-                            Some(message.id.get())
-                        }
+                        ChatEvent::Created { message } => Some(message.id.get()),
                         _ => None,
                     },
                     _ => None,
@@ -738,13 +736,13 @@ fn register_tops_up_overlapping_events_for_delta_and_signals_reset() {
     // `test_lobby` seeds cursor = 7. Event 8 happens before DB read; event 9 happens between DB
     // read (cursor 8) and register_sse().
     let ev1 = SequencedEvent {
-        cursor: 8,
+        cursor: ChatCursor::new(8),
         event: ChatEvent::Deleted {
             message_id: MessageId::new(1).unwrap(),
         },
     };
     let ev2 = SequencedEvent {
-        cursor: 9,
+        cursor: ChatCursor::new(9),
         event: ChatEvent::Deleted {
             message_id: MessageId::new(2).unwrap(),
         },
@@ -792,7 +790,7 @@ fn register_tops_up_overlapping_events_for_delta_and_signals_reset() {
     assert_eq!(r.cursor.get(), 9);
     assert_eq!(
         r.sync,
-        WireReadySync::Delta {
+        ReadySync::Delta {
             through: ChatCursor::new(9),
         }
     );
@@ -813,7 +811,7 @@ fn register_tops_up_overlapping_events_for_delta_and_signals_reset() {
         panic!("expected ready");
     };
     assert_eq!(r.cursor.get(), 9);
-    assert_eq!(r.sync, WireReadySync::Reset);
+    assert_eq!(r.sync, ReadySync::Reset);
     assert!(reg.replay.is_empty());
 }
 
@@ -824,7 +822,7 @@ fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_t
     let (lobby, _inbox) = test_lobby(&[alice.clone(), bob.clone()]);
 
     let mk_created = |cursor: u64, id: i64, content: &str| SequencedEvent {
-        cursor,
+        cursor: ChatCursor::new(cursor),
         event: ChatEvent::Created {
             message: Box::new(Message {
                 id: MessageId::new(id).unwrap(),
@@ -838,7 +836,7 @@ fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_t
                 attachments: Vec::new(),
                 reply_to: None,
                 reactions: Vec::new(),
-                nonce: format!("nonce-00000000000000{cursor}"),
+                nonce: format!("nonce-00000000000000{cursor}").parse().unwrap(),
                 created_at: UnixMs(cursor as i64 * 1000),
                 edited_at: None,
             }),
@@ -849,7 +847,7 @@ fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_t
     // deleted Created text so a registering client topping up from cursor 7 never receives it.
     lobby.broadcast_chat_event(mk_created(8, 1, "secret deleted text"));
     lobby.broadcast_chat_event(SequencedEvent {
-        cursor: 9,
+        cursor: ChatCursor::new(9),
         event: ChatEvent::Deleted {
             message_id: MessageId::new(1).unwrap(),
         },

@@ -457,7 +457,7 @@ async fn forward_fcm(
     headers: HeaderMap,
     Json(wakeup): Json<PushWakeup>,
 ) -> StatusCode {
-    let token = wakeup.token.trim();
+    let token = wakeup.token.expose().trim();
     if token.is_empty() || token.len() > limits::PUSH_TOKEN_MAX_LEN {
         return StatusCode::BAD_REQUEST;
     }
@@ -590,7 +590,7 @@ mod tests {
         let r1 = client
             .post(format!("http://{relay_addr}/fcm"))
             .json(&PushWakeup {
-                token: "live_token".into(),
+                token: lobby_protocol::PushToken::new("live_token"),
                 lobby_instance_id: instance.clone(),
                 kind: PushWakeupKind::Mention,
                 message_id: Some(MessageId::new(42).unwrap()),
@@ -604,7 +604,7 @@ mod tests {
         let r2 = client
             .post(format!("http://{relay_addr}/fcm"))
             .json(&PushWakeup {
-                token: "dead_token".into(),
+                token: lobby_protocol::PushToken::new("dead_token"),
                 lobby_instance_id: instance,
                 kind: PushWakeupKind::AccessRequest,
                 message_id: None,

@@ -166,7 +166,7 @@ pub(crate) fn access_requested(
     let toast = OsToast {
         tag: decision_tag(origin, &request.id),
         title: copy::asks_to_join(request.username.as_str()),
-        body: request.requester_label.clone(),
+        body: request.requester_label.as_str().to_owned(),
         kind: OsToastKind::AskToJoin,
     };
     let (shell, view) = (cx.weak_entity(), view.downgrade());

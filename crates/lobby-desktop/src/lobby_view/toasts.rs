@@ -102,7 +102,7 @@ pub(crate) fn decision_toast(
         code: format!("decision-{}", request.username).into(),
         who: Who::Member(request.username.to_string().into()),
         title: copy::asks_to_join(request.username.as_str()).into(),
-        detail: request.requester_label.clone().into(),
+        detail: request.requester_label.as_str().to_owned().into(),
     };
     let (id, name) = (request.id.clone(), request.username.to_string());
     let open = open_center(lobby.clone());

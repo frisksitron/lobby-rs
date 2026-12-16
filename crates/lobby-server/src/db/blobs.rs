@@ -61,8 +61,8 @@ pub fn row_to_attachment(r: &BlobRow) -> Attachment {
     });
     Attachment {
         id: r.id.clone(),
-        name: r.original_name.clone(),
-        mime_type: r.mime_type.clone(),
+        name: r.original_name.clone().into(),
+        mime_type: r.mime_type.clone().into(),
         size: r.size_bytes,
         preview,
     }

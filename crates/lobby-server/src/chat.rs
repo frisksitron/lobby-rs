@@ -6,8 +6,8 @@ use axum::{
     http::StatusCode,
 };
 use lobby_protocol::{
-    ErrorCode, HistoryQuery, Message, MessageId, MessagePage, RestMessageSend, Rid, SearchQuery,
-    UserId, content, limits,
+    ErrorCode, HistoryQuery, Message, MessageEdit, MessageId, MessagePage, MessageSend,
+    ReactionSet, SearchQuery, SendNonce, UserId, content, limits,
 };
 use tokio::time::Instant;
 use tracing::debug;
@@ -20,13 +20,8 @@ use crate::{
     server::App,
 };
 
-/// Message nonces must be long and random for idempotent sends.
-const NONCE_LEN: std::ops::RangeInclusive<usize> = 16..=64;
-
 #[derive(Debug, thiserror::Error)]
 pub enum ChatError {
-    #[error("Message nonce must be 16-64 characters")]
-    BadNonce,
     #[error("Too many attachments")]
     TooManyAttachments,
     #[error("Message is too long")]
@@ -44,7 +39,7 @@ pub enum ChatError {
 }
 
 struct ValidatedSend {
-    nonce: Rid,
+    nonce: SendNonce,
     content: String,
     attachments: Vec<lobby_protocol::BlobId>,
 }
@@ -52,14 +47,10 @@ struct ValidatedSend {
 fn validate_send(
     app: &App,
     user: &UserId,
-    rid: Option<&Rid>,
+    nonce: SendNonce,
     content: String,
     mut attachments: Vec<lobby_protocol::BlobId>,
 ) -> Result<ValidatedSend, ChatError> {
-    let nonce = rid
-        .filter(|r| NONCE_LEN.contains(&r.as_str().len()))
-        .ok_or(ChatError::BadNonce)?
-        .clone();
     let mut seen = HashSet::new();
     attachments.retain(|id| seen.insert(id.clone()));
     if attachments.len() > limits::ATTACHMENTS_MAX {
@@ -102,10 +93,9 @@ impl From<ChatError> for ApiError {
                 "You are sending Messages too quickly",
                 retry_at.saturating_duration_since(Instant::now()),
             ),
-            ChatError::BadNonce
-            | ChatError::TooManyAttachments
-            | ChatError::Empty
-            | ChatError::InvalidEmoji => ApiError::invalid_request(e.to_string()),
+            ChatError::TooManyAttachments | ChatError::Empty | ChatError::InvalidEmoji => {
+                ApiError::invalid_request(e.to_string())
+            }
         }
     }
 }
@@ -201,15 +191,9 @@ pub async fn get_one(
 pub async fn send_rest(
     State(app): State<App>,
     AuthUser(who): AuthUser,
-    AppJson(cmd): AppJson<RestMessageSend>,
+    AppJson(cmd): AppJson<MessageSend>,
 ) -> Result<(StatusCode, Json<Message>), ApiError> {
-    let valid = validate_send(
-        &app,
-        &who.user,
-        Some(&cmd.nonce),
-        cmd.content,
-        cmd.attachment_ids,
-    )?;
+    let valid = validate_send(&app, &who.user, cmd.nonce, cmd.content, cmd.attachment_ids)?;
     let (message, created) = app
         .domain
         .send_message_rest(
@@ -232,7 +216,7 @@ pub async fn edit_rest(
     State(app): State<App>,
     AuthUser(who): AuthUser,
     AppPath(id): AppPath<MessageId>,
-    AppJson(cmd): AppJson<lobby_protocol::generated::MessageEdit>,
+    AppJson(cmd): AppJson<MessageEdit>,
 ) -> Result<StatusCode, ApiError> {
     edit(&app, &who.user, id, cmd.content).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -251,7 +235,7 @@ pub async fn react_rest(
     State(app): State<App>,
     AuthUser(who): AuthUser,
     AppPath(id): AppPath<MessageId>,
-    AppJson(cmd): AppJson<lobby_protocol::generated::ReactionSet>,
+    AppJson(cmd): AppJson<ReactionSet>,
 ) -> Result<StatusCode, ApiError> {
     react(&app, &who.user, id, cmd.emoji.as_str(), cmd.active).await?;
     Ok(StatusCode::NO_CONTENT)

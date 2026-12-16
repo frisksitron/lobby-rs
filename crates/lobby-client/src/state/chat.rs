@@ -1,4 +1,4 @@
-//! Chat feed folding: single-cursor `CHAT_EVENT`s, `ReadySync::{Snapshot, Delta}`, history pages,
+//! Chat feed folding: single-cursor `event: chat`, `ReadySync::{Reset, Delta}`, history pages,
 //! pending-send settlement, and reaction updates.
 
 use std::{
@@ -29,7 +29,7 @@ fn apply_reaction(reactions: &mut Vec<Reaction>, user_id: &UserId, emoji: &str, 
             }
         } else {
             reactions.push(Reaction {
-                emoji: emoji.to_owned(),
+                emoji: emoji.into(),
                 users: vec![user_id.clone()],
             });
         }
@@ -64,7 +64,7 @@ impl LobbyState {
         self.chat = Shared::default();
         self.older = older_after(page);
         let settled = self.merge_page(page);
-        self.cursor = page.cursor;
+        self.cursor = page.cursor.get();
         self.history = History::Loaded;
         (settled, page.messages.clone())
     }
@@ -85,7 +85,7 @@ impl LobbyState {
     /// Always checks pending sends by nonce before the cursor guard so duplicate-nonce replays
     /// (carrying their original cursor) still settle the sender's pending send.
     pub fn apply_chat_event(&mut self, ev: &SequencedEvent) -> (Applied, ChatChanges) {
-        if ev.cursor <= self.cursor {
+        if ev.cursor.get() <= self.cursor {
             if let ChatEvent::Created { message } = &ev.event
                 && let Some(nonce) = self.settle_pending(std::slice::from_ref(message)).pop()
             {
@@ -93,7 +93,7 @@ impl LobbyState {
             }
             return (Applied::Nothing, ChatChanges::default());
         }
-        self.cursor = ev.cursor;
+        self.cursor = ev.cursor.get();
         self.fold_chat_event(&ev.event)
     }
 

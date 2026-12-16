@@ -650,7 +650,9 @@ impl Sfu {
                     Event::ChannelClose(cid) if p.ink_channel == Some(cid) => {
                         p.ink_open = false;
                     }
-                    Event::ChannelData(cd) if p.ink_channel == Some(cd.id) && !p.closing => {
+                    Event::ChannelData(cd)
+                        if p.ink_channel == Some(cd.id) && !p.closing && !cd.binary =>
+                    {
                         if cd.data.len() <= INK_MAX_BATCH_BYTES {
                             self.ink_incoming.push((i, cd.data));
                         }

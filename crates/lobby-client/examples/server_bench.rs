@@ -26,13 +26,11 @@ use std::{
 };
 
 use lobby_protocol::{
-    ConnId, RestMessageSend, Rid, RtcTrack, Sdp, TrackPurpose, UserId,
+    ChatEvent as GenChatEvent, ClosedReason, ConnId, MessageSend, Operation,
+    RtcAnswer as GenRtcAnswer, RtcTrack, Sdp, SendNonce, ShareStart as GenShareStart,
+    ShareWatch as GenShareWatch, SseEvent, TrackPurpose, UserId, VoiceFlags as GenVoiceFlags,
     encoder::{BWE_START_BPS, H264_LEVEL, Quality, desired_bps},
-    generated::{
-        ChatEvent as GenChatEvent, ClosedReason, Operation, RtcAnswer as GenRtcAnswer,
-        ShareStart as GenShareStart, ShareWatch as GenShareWatch, SseEvent,
-        VoiceFlags as GenVoiceFlags, paths as gen_paths,
-    },
+    paths as gen_paths,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -310,10 +308,10 @@ fn run_tag() -> u32 {
     *TAG.get_or_init(rand::random)
 }
 
-fn next_rid(prefix: &str, client_ix: usize, seq: u64) -> Rid {
+fn next_rid(prefix: &str, client_ix: usize, seq: u64) -> SendNonce {
     let tag = run_tag();
     let raw = format!("{prefix}-{tag:08x}-{client_ix:04}-{seq:06}");
-    raw.parse().expect("valid rid")
+    raw.parse().expect("valid SendNonce")
 }
 
 fn parse_args() -> Result<Command, String> {
@@ -633,7 +631,7 @@ async fn chat_client_task(
                         let tag = if rec { "LBYB" } else { "WARM" };
                         let content = format!("{tag}{ts:016X}{seq:016X}{pad}");
                         let nonce = next_rid("chat", ix, seq);
-                        let body = RestMessageSend {
+                        let body = MessageSend {
                             content,
                             nonce,
                             attachment_ids: Vec::new(),
@@ -1245,21 +1243,8 @@ async fn voice_peer_task(
                         let tracks: Vec<RtcTrack> = offer
                             .tracks
                             .iter()
-                            .filter_map(|t| {
-                                let purpose = match t.purpose {
-                                    lobby_protocol::generated::TrackPurpose::VoiceAudio => TrackPurpose::VoiceAudio,
-                                    lobby_protocol::generated::TrackPurpose::ScreenVideo => TrackPurpose::ScreenVideo,
-                                    lobby_protocol::generated::TrackPurpose::WatchVideo => TrackPurpose::WatchVideo,
-                                    lobby_protocol::generated::TrackPurpose::ScreenAudio => TrackPurpose::ScreenAudio,
-                                    lobby_protocol::generated::TrackPurpose::WatchAudio => TrackPurpose::WatchAudio,
-                                    lobby_protocol::generated::TrackPurpose::Unknown => return None,
-                                };
-                                Some(RtcTrack {
-                                    mid: t.mid.as_str().to_owned(),
-                                    user_id: t.user_id.clone(),
-                                    purpose,
-                                })
-                            })
+                            .filter(|t| t.purpose != TrackPurpose::Unknown)
+                            .cloned()
                             .collect();
                         match tr.accept_offer(&me, &offer.sdp, &tracks) {
                             Ok(answer) => {
@@ -1777,21 +1762,8 @@ async fn share_peer_task(
                         let tracks: Vec<RtcTrack> = offer
                             .tracks
                             .iter()
-                            .filter_map(|t| {
-                                let purpose = match t.purpose {
-                                    lobby_protocol::generated::TrackPurpose::VoiceAudio => TrackPurpose::VoiceAudio,
-                                    lobby_protocol::generated::TrackPurpose::ScreenVideo => TrackPurpose::ScreenVideo,
-                                    lobby_protocol::generated::TrackPurpose::WatchVideo => TrackPurpose::WatchVideo,
-                                    lobby_protocol::generated::TrackPurpose::ScreenAudio => TrackPurpose::ScreenAudio,
-                                    lobby_protocol::generated::TrackPurpose::WatchAudio => TrackPurpose::WatchAudio,
-                                    lobby_protocol::generated::TrackPurpose::Unknown => return None,
-                                };
-                                Some(RtcTrack {
-                                    mid: t.mid.as_str().to_owned(),
-                                    user_id: t.user_id.clone(),
-                                    purpose,
-                                })
-                            })
+                            .filter(|t| t.purpose != TrackPurpose::Unknown)
+                            .cloned()
                             .collect();
                         match tr.accept_offer(&me, &offer.sdp, &tracks) {
                             Ok(answer) => {

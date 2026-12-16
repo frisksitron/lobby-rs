@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use lobby_protocol::{
-    BlobId, ErrorCode, Message, MessageId, MessagePage, RestMessageSend, UserId, content, limits,
+    BlobId, ErrorCode, Message, MessageId, MessagePage, MessageSend, UserId, content, limits,
 };
 use tracing::{debug, info, warn};
 
@@ -174,7 +174,8 @@ impl Session {
         for nonce in &settled {
             self.pending.remove_send_nonce(nonce);
         }
-        self.state.replay_over_older(&buffered, p.cursor, &page_ids);
+        self.state
+            .replay_over_older(&buffered, p.cursor.get(), &page_ids);
         if let (Page::Before(before), Some(info)) = (page, &self.state.lobby) {
             let kept = p
                 .messages
@@ -210,7 +211,7 @@ impl Session {
         self.hold_sync();
         debug!(
             count = page.messages.len(),
-            cursor = page.cursor,
+            cursor = page.cursor.get(),
             "ready reset snapshot"
         );
         self.cache.send(CacheOp::ReadySnapshot {
@@ -239,13 +240,13 @@ impl Session {
         self.history_pages
     }
 
-    /// The next connect's IDENTIFY sends our persisted sync cursor.
+    /// The next `GET /events` sends our persisted sync cursor as `Last-Event-ID`.
     pub(super) fn hold_sync(&self) {
         self.conn.set_sync(self.state.sync_cursor());
     }
 
-    /// The `ACK` of a send whose Message was stored and deleted since: a resend of a delivery
-    /// whose answer was lost. It settles as deleted.
+    /// A `404` on a resent `POST /messages` whose Message was stored and deleted since: a resend
+    /// of a delivery whose answer was lost. It settles as deleted.
     pub(super) fn send_acked(&mut self, nonce: &str) {
         if self.state.take_pending(nonce).is_some() {
             info!(nonce, "a resent Message was deleted meanwhile");
@@ -294,7 +295,7 @@ impl Session {
             return fx;
         };
         for m in messages.iter().filter(|m| m.author.id == me) {
-            if let Some(f) = self.failed.take_by(now, |f| f.nonce == m.nonce) {
+            if let Some(f) = self.failed.take_by(now, |f| f.nonce == m.nonce.as_str()) {
                 info!(id = m.id.get(), "a send reported as failed was delivered");
                 // Its restored attachments went with it after all.
                 self.state.drafts.withdraw(&m.attachments);
@@ -418,8 +419,8 @@ impl Session {
         Ok(())
     }
 
-    /// Not optimistic: the feed shows the edit when the Lobby's `MESSAGE_UPDATE` comes. An edit
-    /// that changes nothing sends nothing.
+    /// Not optimistic: the feed shows the edit when the Lobby's `event: chat` (`edited`) comes.
+    /// An edit that changes nothing sends nothing.
     pub(super) fn edit_message(&mut self, id: MessageId, content: String, now: Instant) {
         let content = content
             .trim_end()
@@ -483,11 +484,11 @@ impl Session {
     }
 
     fn send_pending(&mut self, p: &PendingMessage, now: Instant) -> Result<(), ConnError> {
-        let body = RestMessageSend {
+        let body = MessageSend {
             content: p.content.clone(),
             attachment_ids: blob_ids(&p.attachments),
             reply_to: p.reply_to.as_ref().map(|r| r.id),
-            nonce: p.nonce.parse().expect("a nonce is a valid rid"),
+            nonce: p.nonce.parse().expect("a nonce is a valid SendNonce"),
         };
         let _ = self.command(
             ConnCommand::MessageSend(body),

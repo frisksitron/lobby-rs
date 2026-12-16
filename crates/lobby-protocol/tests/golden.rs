@@ -108,7 +108,7 @@ fn message_sample() -> Message {
         },
         content: "**hi** see `x`".into(),
         attachments: vec![attachment_image_sample(), attachment_file_sample()],
-        nonce: "9f2c4a1be07d4c55a1d0f3e2b6a7c8d9".into(),
+        nonce: "9f2c4a1be07d4c55a1d0f3e2b6a7c8d9".parse().unwrap(),
         created_at: UnixMs(1_792_750_245_123),
         edited_at: None,
         reply_to: None,
@@ -225,7 +225,7 @@ fn message_page_sample() -> MessagePage {
     MessagePage {
         messages: vec![message_sample()],
         has_more: true,
-        cursor: 310,
+        cursor: lobby_protocol::ChatCursor::new(310),
     }
 }
 

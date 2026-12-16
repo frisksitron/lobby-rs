@@ -52,7 +52,7 @@ fn msg(id: i64, author: &UserId, content: &str) -> Message {
         attachments: vec![],
         reply_to: None,
         reactions: vec![],
-        nonce: format!("nonce-000000000000-{id}"),
+        nonce: format!("nonce-000000000000-{id}").parse().unwrap(),
         created_at: UnixMs(id * 1000),
         edited_at: None,
     }
@@ -187,7 +187,7 @@ fn lobby_cache_persists_tail_saves_changes_prepends_older_and_resets_cleanly() {
         let page = MessagePage {
             messages: vec![msg(2, &me, "two"), msg(3, &me, "three")],
             has_more: true,
-            cursor: 10,
+            cursor: lobby_protocol::ChatCursor::new(10),
         };
         let ready = ready_for(info_a.clone(), me.clone(), 10);
         store.apply_ready_snapshot(&one, &ready, &page).unwrap();
@@ -269,7 +269,7 @@ fn cache_schema_bump_and_corrupt_cache_row_preserve_lobbies_and_settings() {
         let page = MessagePage {
             messages: vec![msg(1, &me, "hi")],
             has_more: false,
-            cursor: 1,
+            cursor: lobby_protocol::ChatCursor::new(1),
         };
         let ready = ready_for(info_a.clone(), me.clone(), 1);
         store.apply_ready_snapshot(&one, &ready, &page).unwrap();
@@ -326,7 +326,7 @@ fn cached_tail_stays_bounded_and_sets_has_older() {
     let page = MessagePage {
         messages: all,
         has_more: false,
-        cursor: total as u64,
+        cursor: lobby_protocol::ChatCursor::new(total as u64),
     };
     let ready = ready_for(info_a.clone(), me.clone(), total as u64);
     store.apply_ready_snapshot(&one, &ready, &page).unwrap();
@@ -462,7 +462,7 @@ fn non_durable_cache_writes_are_promoted_and_unclean_snapshot_recovers_on_open()
     let page = MessagePage {
         messages: vec![msg(77, &me, "cached hello")],
         has_more: false,
-        cursor: 77,
+        cursor: lobby_protocol::ChatCursor::new(77),
     };
     let ready = ready_for(info_a.clone(), me.clone(), 77);
     store.apply_ready_snapshot(&one, &ready, &page).unwrap();
@@ -576,7 +576,7 @@ fn emptying_cached_tail_while_has_older_clears_cache_instead_of_stranding() {
     let page = MessagePage {
         messages: vec![msg(10, &me, "ten")],
         has_more: true,
-        cursor: 10,
+        cursor: lobby_protocol::ChatCursor::new(10),
     };
     let ready = ready_for(info_a.clone(), me.clone(), 10);
     store.apply_ready_snapshot(&one, &ready, &page).unwrap();

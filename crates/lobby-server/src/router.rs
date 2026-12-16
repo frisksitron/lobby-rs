@@ -15,7 +15,7 @@ use axum::{
     routing::{MethodRouter, delete, get, patch, post, put},
 };
 use ipnet::IpNet;
-use lobby_protocol::{LobbyInfo, UnixMs, generated::Operation, limits};
+use lobby_protocol::{Capability, LobbyInfo, Operation, UnixMs, limits};
 use serde::Serialize;
 use tower_http::{
     catch_panic::CatchPanicLayer, limit::RequestBodyLimitLayer, timeout::TimeoutLayer,
@@ -30,7 +30,7 @@ use crate::{
     error::ApiError,
     events, landing, media, members, push,
     server::App,
-    uploads,
+    uploads, voice,
 };
 
 const HEALTH_PATH: &str = "/health";
@@ -63,7 +63,7 @@ struct Route {
     path: &'static str,
     group: Group,
     limit: Limit,
-    capability: Option<&'static str>,
+    capability: Option<Capability>,
     methods: MethodRouter<App>,
 }
 
@@ -107,16 +107,24 @@ fn bind_operation(op: Operation) -> (Group, Limit, MethodRouter<App>) {
         Op::ConnectionHeartbeat => (Json, PerWindow(600), post(events::heartbeat)),
         Op::SetPresence => (Json, PerWindow(300), put(events::set_presence)),
         Op::SendTyping => (Json, PerWindow(600), post(events::typing)),
-        Op::JoinVoice => (Json, PerWindow(300), post(events::join_voice)),
-        Op::SetVoiceFlags => (Json, PerWindow(300), patch(events::set_voice_flags)),
-        Op::LeaveVoice => (Json, PerWindow(300), delete(events::leave_voice)),
-        Op::SendVoiceAnswer => (Json, PerWindow(600), post(events::voice_answer)),
-        Op::RestartVoice => (Json, PerWindow(300), post(events::voice_restart)),
-        Op::StartScreenShare => (Json, PerWindow(300), post(events::start_screen_share)),
-        Op::UpdateScreenShare => (Json, PerWindow(300), patch(events::update_screen_share)),
-        Op::StopScreenShare => (Json, PerWindow(300), delete(events::stop_screen_share)),
-        Op::WatchScreenShare => (Json, PerWindow(300), put(events::watch_screen_share)),
-        Op::UnwatchScreenShare => (Json, PerWindow(300), delete(events::unwatch_screen_share)),
+        Op::JoinVoice => (Json, PerWindow(300), post(voice::http::join_voice)),
+        Op::SetVoiceFlags => (Json, PerWindow(300), patch(voice::http::set_voice_flags)),
+        Op::LeaveVoice => (Json, PerWindow(300), delete(voice::http::leave_voice)),
+        Op::SendVoiceAnswer => (Json, PerWindow(600), post(voice::http::voice_answer)),
+        Op::RestartVoice => (Json, PerWindow(300), post(voice::http::voice_restart)),
+        Op::StartScreenShare => (Json, PerWindow(300), post(voice::http::start_screen_share)),
+        Op::UpdateScreenShare => (
+            Json,
+            PerWindow(300),
+            patch(voice::http::update_screen_share),
+        ),
+        Op::StopScreenShare => (Json, PerWindow(300), delete(voice::http::stop_screen_share)),
+        Op::WatchScreenShare => (Json, PerWindow(300), put(voice::http::watch_screen_share)),
+        Op::UnwatchScreenShare => (
+            Json,
+            PerWindow(300),
+            delete(voice::http::unwatch_screen_share),
+        ),
         Op::UploadAttachment => (Uploads, PerWindow(10), post(uploads::create)),
         Op::SetAvatar => (Uploads, PerWindow(10), put(uploads::set_avatar)),
         Op::RemoveAvatar => (Uploads, PerWindow(10), delete(uploads::remove_avatar)),
@@ -257,13 +265,9 @@ fn build_group(app: &App, group: Group, routes: Vec<Route>) -> Router<App> {
 
 pub(crate) fn router(app: App) -> Router {
     let proxies: Arc<[IpNet]> = app.cfg.http.trusted_proxy_cidrs.clone().into();
-    let advertised = app.lobby.info().capabilities;
     let mut rest: Vec<Route> = table()
         .into_iter()
-        .filter(|r| {
-            r.capability
-                .is_none_or(|cap| advertised.iter().any(|c| c == cap))
-        })
+        .filter(|r| r.capability.is_none_or(|cap| app.lobby.has_capability(cap)))
         .collect();
     let mut routed = Router::new();
     for g in [Group::Json, Group::Events, Group::Uploads, Group::Media] {

@@ -97,14 +97,14 @@ impl Shell {
         let lobbies = self.lobbies.read(cx);
         let name_of = |origin: &LobbyOrigin| lobbies.display_name(origin, None);
         let to = match &target {
-            SwitchTarget::Reached { info, .. } => info.name.clone(),
+            SwitchTarget::Reached { info, .. } => info.name.as_str().to_owned(),
             SwitchTarget::Saved(origin) => name_of(origin),
             SwitchTarget::Address(_) => "another Lobby".to_owned(),
         };
         let color = lobbies.color_of(target.origin());
         let state = self.session().and_then(|s| s.read(cx).state());
         let from = state
-            .and_then(|s| s.lobby.as_ref().map(|l| l.name.clone()))
+            .and_then(|s| s.lobby.as_ref().map(|l| l.name.as_str().to_owned()))
             .or_else(|| self.current_origin().map(name_of))
             .unwrap_or_else(|| "this Lobby".to_owned());
         let sharing = state.is_some_and(|s| s.share.sharing.is_some());

@@ -250,32 +250,7 @@ pub struct SearchState {
     pub error: Option<String>,
 }
 
-/// Capabilities resolved from `LobbyInfo.capabilities` with the strict dependency ladder
-/// enforced (`voice` -> `screen_share` -> `ink`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Capabilities {
-    pub emotes_7tv: bool,
-    pub push: bool,
-    pub voice: bool,
-    pub screen_share: bool,
-    pub ink: bool,
-}
-
-impl Capabilities {
-    pub fn from_advertised(advertised: &[String]) -> Self {
-        let has = |name: &str| advertised.iter().any(|c| c == name);
-        let voice = has("voice");
-        let screen_share = voice && has("screen_share");
-        let ink = screen_share && has("ink");
-        Self {
-            emotes_7tv: has("emotes_7tv"),
-            push: has("push"),
-            voice,
-            screen_share,
-            ink,
-        }
-    }
-}
+pub use lobby_protocol::{Capabilities, Capability};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LobbyState {

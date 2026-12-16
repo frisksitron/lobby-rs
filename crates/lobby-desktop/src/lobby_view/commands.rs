@@ -41,7 +41,8 @@ impl LobbyView {
                 if !self.session.read(cx).state().is_some_and(|state| {
                     matches!(crate::components::voice_bar_model(state),
                         crate::components::VoiceBarModel::InVoice(voice)
-                            if crate::components::voice::share_start_enabled(&voice.share, voice.reconnecting))
+                            if voice.can_share
+                                && crate::components::voice::share_start_enabled(&voice.share, voice.reconnecting))
                 }) {
                     return Err(Refused::State("Screen Share is not available now."));
                 }
@@ -74,7 +75,7 @@ impl LobbyView {
             Drawing => {
                 let state = self.session.read(cx).state().ok_or(Refused::Lobby)?;
                 if !state.capabilities.ink {
-                    return Err(Refused::State("This Lobby doesn't support drawing."));
+                    return Err(Refused::State(lobby_client::copy::CAP_INK_UNSUPPORTED));
                 }
                 if self.drawing_blocked().is_some() {
                     return Err(Refused::State("Your screen is not ready for drawing."));

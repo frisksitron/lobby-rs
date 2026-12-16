@@ -225,7 +225,7 @@ impl RenderOnce for PictureCard {
         let focus_ring = focused.then(|| ui::focus_ring(&shape, window, cx));
         let open = self.on_open;
         let attachment = self.attachment;
-        let name: SharedString = attachment.name.clone().into();
+        let name: SharedString = attachment.name.as_str().to_owned().into();
         div()
             .id(self.id)
             .test_support()
@@ -342,7 +342,7 @@ fn file_card(
                 SharedString::from(format!("{id}-card")),
                 CardSize::Feed,
                 file_icon(&a.mime_type),
-                a.name.clone(),
+                a.name.as_str().to_owned(),
                 detail,
             )
             .rounded(u(radius))

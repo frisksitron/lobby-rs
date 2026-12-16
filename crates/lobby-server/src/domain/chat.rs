@@ -1,7 +1,7 @@
 //! Messages. The author must still be a Member and every attachment theirs, unclaimed and live.
 //! Only its author edits or deletes a Message.
 
-use lobby_protocol::{BlobId, Message, MessageId, Rid, UnixMs, UserId};
+use lobby_protocol::{BlobId, Message, MessageId, SendNonce, UnixMs, UserId};
 use tracing::debug;
 
 use super::{Domain, WriteError, Writer};
@@ -36,7 +36,12 @@ fn publish_new_message(
     tx: redb::WriteTransaction,
     stored: StoredMessage,
 ) -> Result<Message, WriteError> {
-    let subs = push::list_all_in_tx(&tx)?;
+    let push_enabled = w.lobby.has_capability(lobby_protocol::Capability::Push);
+    let subs = if push_enabled {
+        push::list_all_in_tx(&tx)?
+    } else {
+        Vec::new()
+    };
     tx.commit().map_err(DbError::from)?;
     let message = stored.message.clone();
     let reply_author = message
@@ -46,14 +51,16 @@ fn publish_new_message(
         .map(|a| a.id.clone());
     w.lobby.reset_typing(&message.author.id);
     w.lobby.broadcast_chat_event(stored.into_event());
-    let (instance_id, recipients) = w.lobby.push_context();
-    w.pusher.notify_message(
-        &instance_id,
-        &message,
-        reply_author.as_ref(),
-        &recipients,
-        subs,
-    );
+    if push_enabled {
+        let (instance_id, recipients) = w.lobby.push_context();
+        w.pusher.notify_message(
+            &instance_id,
+            &message,
+            reply_author.as_ref(),
+            &recipients,
+            subs,
+        );
+    }
     Ok(message)
 }
 
@@ -63,7 +70,7 @@ impl Domain {
     pub async fn send_message_rest(
         &self,
         author: UserId,
-        nonce: Rid,
+        nonce: SendNonce,
         content: String,
         attachments: Vec<BlobId>,
         reply_to: Option<MessageId>,

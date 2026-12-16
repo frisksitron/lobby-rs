@@ -3,12 +3,14 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use lobby_protocol::{
-    AccessRequestId, EmoteAdd, EmoteName, MessageId, Quality, ShareId, UserId, Username,
+    AccessRequestId, Capability, EmoteAdd, EmoteName, MessageId, Quality, ShareId, UserId, Username,
 };
 
 use crate::{
+    copy,
     drafts::{AttachError, DraftId, DraftSource},
     ink::PenPoint,
+    issues::IssueKind,
     media::{DeviceChoice, DeviceKind, MediaConfig, ScreenSource},
     state::OwnerAction,
     volume::Volume,
@@ -120,4 +122,35 @@ pub enum Intent {
     RetryNow,
     /// The network may have changed: check the connection now.
     ProbeNow,
+}
+
+impl Intent {
+    /// Required capability for this intent, plus the optional user-facing refusal when absent.
+    pub(crate) fn capability_gate(
+        &self,
+    ) -> Option<(Capability, Option<(IssueKind, &'static str)>)> {
+        match self {
+            Intent::JoinVoice { .. } | Intent::ToggleMute | Intent::ToggleDeafen => Some((
+                Capability::Voice,
+                Some((IssueKind::VoiceRefused, copy::CAP_VOICE_UNSUPPORTED)),
+            )),
+            Intent::LeaveVoice => Some((Capability::Voice, None)),
+            Intent::StartShare { .. } | Intent::Watch(_) => Some((
+                Capability::ScreenShare,
+                Some((IssueKind::ShareFailed, copy::CAP_SHARE_UNSUPPORTED)),
+            )),
+            Intent::SetShareAudio(_) | Intent::StopShare | Intent::Unwatch => {
+                Some((Capability::ScreenShare, None))
+            }
+            Intent::SetDrawing(_)
+            | Intent::PenDown { .. }
+            | Intent::PenTo(_)
+            | Intent::PenUp(_) => Some((Capability::Ink, None)),
+            Intent::AddEmote(_) | Intent::RemoveEmote(_) => Some((
+                Capability::Emotes7tv,
+                Some((IssueKind::EmoteFailed, copy::CAP_EMOTES_UNSUPPORTED)),
+            )),
+            _ => None,
+        }
+    }
 }

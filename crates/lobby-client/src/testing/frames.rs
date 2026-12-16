@@ -101,7 +101,7 @@ pub fn ready(me: &str, others: &[(&str, Presence)]) -> LiveEvent {
         page: MessagePage {
             messages: vec![],
             has_more: false,
-            cursor: 0,
+            cursor: lobby_protocol::ChatCursor::ZERO,
         },
     }
 }
@@ -110,7 +110,7 @@ pub fn access_request(name: &str, minute: i64) -> lobby_protocol::AccessRequest 
     lobby_protocol::AccessRequest {
         id: request_id(name),
         username: name.parse().expect("valid username"),
-        requester_label: format!("{name}@example.com"),
+        requester_label: format!("{name}@example.com").into(),
         created_at: UnixMs(1_792_000_000_000 + minute * 60_000),
     }
 }
@@ -127,7 +127,7 @@ pub fn request_id(name: &str) -> lobby_protocol::AccessRequestId {
 
 pub fn message(id: i64, author: &str, content: &str, nonce: &str) -> LiveEvent {
     LiveEvent::Chat(SequencedEvent {
-        cursor: id.max(1) as u64,
+        cursor: lobby_protocol::ChatCursor::new(id.max(1) as u64),
         event: ChatEvent::Created {
             message: Box::new(Message {
                 id: lobby_protocol::MessageId::new(id).expect("positive id"),
@@ -139,7 +139,7 @@ pub fn message(id: i64, author: &str, content: &str, nonce: &str) -> LiveEvent {
                 },
                 content: content.into(),
                 attachments: Vec::new(),
-                nonce: nonce.into(),
+                nonce: nonce.parse().expect("valid test nonce"),
                 created_at: UnixMs(1_792_750_245_123),
                 edited_at: None,
                 reply_to: None,

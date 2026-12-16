@@ -8,6 +8,8 @@
 //! session) and watch one share. The join and unmute cooldowns are per Member and outlive a
 //! session and a reconnect.
 
+pub(crate) mod http;
+
 use std::{collections::HashMap, time::Duration};
 
 use lobby_protocol::{
@@ -630,7 +632,7 @@ impl VoiceMachine {
                 s.offer_rev = rev;
                 let offer = RtcOffer {
                     voice_session_id: vsid,
-                    rev,
+                    rev: lobby_protocol::OfferRev::new(rev),
                     sdp,
                     tracks,
                 };

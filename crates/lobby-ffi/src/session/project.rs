@@ -83,8 +83,8 @@ fn project_message(
         .iter()
         .map(|att| MobileAttachment {
             id: att.id.as_str().to_owned(),
-            name: att.name.clone(),
-            mime_type: att.mime_type.clone(),
+            name: att.name.as_str().to_owned(),
+            mime_type: att.mime_type.as_str().to_owned(),
             size: att.size,
             preview_width: att.preview.map(|p| p.width),
             preview_height: att.preview.map(|p| p.height),
@@ -120,7 +120,7 @@ fn project_message(
                     None => (None, None, None, None),
                 };
             MobileReaction {
-                emoji: r.emoji.clone(),
+                emoji: r.emoji.as_str().to_owned(),
                 seven_tv_id,
                 emote_name,
                 emote_width,
@@ -430,7 +430,7 @@ pub(super) fn project(
         .map(|r| MobileAccessRequest {
             id: r.id.to_string(),
             username: r.username.as_str().to_owned(),
-            requester_label: r.requester_label.clone(),
+            requester_label: r.requester_label.as_str().to_owned(),
         })
         .collect();
 
@@ -440,7 +440,7 @@ pub(super) fn project(
     let lobby_name = state
         .lobby
         .as_ref()
-        .map(|l| l.name.clone())
+        .map(|l| l.name.as_str().to_owned())
         .or_else(|| saved_lobby.as_ref().map(|l| l.name.clone()));
     let lobby_icon_blob_id = state
         .lobby

@@ -717,7 +717,7 @@ impl LobbyView {
         self.close_attachment(window, cx);
         let lobby = cx.weak_entity();
         let images = self.images.clone();
-        let title: SharedString = attachment.name.clone().into();
+        let title: SharedString = attachment.name.as_str().to_owned().into();
         let view = cx.new(|cx| AttachmentDialog::new(attachment, images, lobby.clone(), cx));
         let body = view.clone();
         let dialog_id = dialog::open(window, cx, move |dialog, window, cx| {
@@ -941,7 +941,7 @@ impl LobbyView {
                     msg.reactions
                         .iter()
                         .filter(|r| r.users.contains(me))
-                        .map(|r| r.emoji.clone())
+                        .map(|r| r.emoji.as_str().to_owned())
                         .collect(),
                 )
             })

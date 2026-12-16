@@ -10,9 +10,10 @@ use std::{
 };
 
 use lobby_protocol::{
-    ErrorCode, LobbyInfo, LobbyInstanceId, Message, PROTOCOL_VERSION, Presence, RestMessageSend,
-    RtcAnswer, RtcRestart, ShareStart, ShareWatch, VoiceFlags,
-    generated::{Closed, ClosedReason, ShareUpdate},
+    AccessRequestUpsert, Capabilities, ChatCursor, Closed, ClosedReason, EmoteRemoved, EmoteUpsert,
+    ErrorCode, LobbyInfo, LobbyInstanceId, LobbyUpdate, MemberUpsert, Message, MessageSend,
+    PROTOCOL_VERSION, Pong, Presence, Ready, ReadySync, RtcAnswer, RtcRestart, ShareStart,
+    ShareUpdate, ShareWatch, SseEvent, VoiceFlags,
 };
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -65,7 +66,7 @@ pub struct FakeBehavior {
     pub heartbeat_ms: u32,
     /// After `ready`, never answer heartbeats with `pong` or close the SSE stream.
     pub stall_after_ready: bool,
-    pub refuse_ws: bool,
+    pub refuse_sse: bool,
     /// Hold `POST /connections/{connId}/voice` until the test answers via `admit_voice` /
     /// `reply_voice_join`.
     pub hold_voice_join: bool,
@@ -95,7 +96,7 @@ impl Default for FakeBehavior {
             refresh: RefreshReply::Ok,
             heartbeat_ms: 10_000,
             stall_after_ready: false,
-            refuse_ws: false,
+            refuse_sse: false,
             hold_voice_join: false,
             hold_message_send: false,
             upload_max_bytes: None,
@@ -132,7 +133,7 @@ pub enum Observed {
     Connected,
     StreamClosed,
     Command(ConnCommand),
-    WsRefused,
+    SseRefused,
     UploadRequested {
         name: String,
         bytes: usize,
@@ -215,7 +216,7 @@ impl FakeLobby {
     }
 
     /// While on, `GET /api/v1/events` is answered with `503 Unavailable`.
-    pub fn refuse_ws(&self, on: bool) {
+    pub fn refuse_sse(&self, on: bool) {
         self.shared.refusing.store(on, Ordering::SeqCst);
     }
 
@@ -298,16 +299,7 @@ impl FakeLobby {
     }
 
     pub fn lobby_info(protocol_version: u32) -> LobbyInfo {
-        Self::lobby_info_with_caps(
-            protocol_version,
-            vec![
-                "emotes_7tv".into(),
-                "ink".into(),
-                "push".into(),
-                "screen_share".into(),
-                "voice".into(),
-            ],
-        )
+        Self::lobby_info_with_caps(protocol_version, Capabilities::ALL.to_advertised())
     }
 
     pub fn lobby_info_with_caps(protocol_version: u32, capabilities: Vec<String>) -> LobbyInfo {
@@ -330,53 +322,29 @@ impl FakeLobby {
 }
 
 fn encode_live_sse(ev: &LiveEvent) -> Option<(&'static str, String)> {
-    match ev {
-        LiveEvent::Chat(c) => Some(("chat", serde_json::to_string(c).expect("serialize"))),
-        LiveEvent::MemberUpsert(m) => Some((
-            "member_upsert",
-            serde_json::to_string(&serde_json::json!({ "member": m })).expect("serialize"),
-        )),
-        LiveEvent::MemberRemoved(r) => Some((
-            "member_removed",
-            serde_json::to_string(r).expect("serialize"),
-        )),
-        LiveEvent::AccessRequestUpsert(r) => Some((
-            "access_request_upsert",
-            serde_json::to_string(&serde_json::json!({ "request": r })).expect("serialize"),
-        )),
-        LiveEvent::AccessRequestRemoved(r) => Some((
-            "access_request_removed",
-            serde_json::to_string(r).expect("serialize"),
-        )),
-        LiveEvent::LobbyUpdate(l) => Some((
-            "lobby_update",
-            serde_json::to_string(&serde_json::json!({ "lobby": l })).expect("serialize"),
-        )),
-        LiveEvent::EmoteUpsert(e) => Some((
-            "emote_upsert",
-            serde_json::to_string(&serde_json::json!({ "emote": e })).expect("serialize"),
-        )),
-        LiveEvent::EmoteRemoved(name) => Some((
-            "emote_removed",
-            serde_json::to_string(&serde_json::json!({ "name": name })).expect("serialize"),
-        )),
-        LiveEvent::TypingStart(t) => {
-            Some(("typing_start", serde_json::to_string(t).expect("serialize")))
+    let wire = match ev {
+        LiveEvent::Chat(c) => SseEvent::Chat(c.clone()),
+        LiveEvent::MemberUpsert(m) => SseEvent::MemberUpsert(MemberUpsert { member: m.clone() }),
+        LiveEvent::MemberRemoved(r) => SseEvent::MemberRemoved(r.clone()),
+        LiveEvent::AccessRequestUpsert(r) => {
+            SseEvent::AccessRequestUpsert(AccessRequestUpsert { request: r.clone() })
         }
-        LiveEvent::VoiceSpeaking(s) => Some((
-            "voice_speaking",
-            serde_json::to_string(s).expect("serialize"),
-        )),
-        LiveEvent::RtcOffer(o) => Some(("rtc_offer", serde_json::to_string(o).expect("serialize"))),
-        LiveEvent::VoiceEnded(e) => {
-            Some(("voice_ended", serde_json::to_string(e).expect("serialize")))
+        LiveEvent::AccessRequestRemoved(r) => SseEvent::AccessRequestRemoved(r.clone()),
+        LiveEvent::LobbyUpdate(l) => SseEvent::LobbyUpdate(LobbyUpdate {
+            lobby: (**l).clone(),
+        }),
+        LiveEvent::EmoteUpsert(e) => SseEvent::EmoteUpsert(EmoteUpsert { emote: e.clone() }),
+        LiveEvent::EmoteRemoved(name) => {
+            SseEvent::EmoteRemoved(EmoteRemoved { name: name.clone() })
         }
-        LiveEvent::WatchDropped(d) => Some((
-            "watch_dropped",
-            serde_json::to_string(d).expect("serialize"),
-        )),
-        LiveEvent::ReadyReset { .. } | LiveEvent::ReadyDelta { .. } => None,
-    }
+        LiveEvent::TypingStart(t) => SseEvent::TypingStart(t.clone()),
+        LiveEvent::VoiceSpeaking(s) => SseEvent::VoiceSpeaking(s.clone()),
+        LiveEvent::RtcOffer(o) => SseEvent::RtcOffer(o.clone()),
+        LiveEvent::VoiceEnded(e) => SseEvent::VoiceEnded(*e),
+        LiveEvent::WatchDropped(d) => SseEvent::WatchDropped(*d),
+        LiveEvent::ReadyReset { .. } | LiveEvent::ReadyDelta { .. } => return None,
+    };
+    Some(wire.encode())
 }
 
 async fn serve(stream: TcpStream, shared: Arc<Shared>) {
@@ -401,10 +369,10 @@ async fn serve(stream: TcpStream, shared: Arc<Shared>) {
             let _ = respond(stream, status, &envelope(code, "scripted events error")).await;
             return;
         }
-        if shared.behavior.refuse_ws || shared.refusing.load(Ordering::SeqCst) {
+        if shared.behavior.refuse_sse || shared.refusing.load(Ordering::SeqCst) {
             let mut stream = stream;
             let _ = read_request(&mut stream).await;
-            let _ = shared.tx.send(Observed::WsRefused);
+            let _ = shared.tx.send(Observed::SseRefused);
             let _ = respond(stream, 503, &envelope(ErrorCode::Unavailable, "down")).await;
             return;
         }
@@ -509,40 +477,33 @@ async fn serve_events(mut stream: TcpStream, shared: &Shared) {
         .map(|(name, presence)| (name.as_str(), *presence))
         .collect();
     let mut ready = frames::ready_snapshot(&behavior.me, &others);
-    let caps = behavior.capabilities.clone().unwrap_or_else(|| {
-        vec![
-            "emotes_7tv".into(),
-            "ink".into(),
-            "push".into(),
-            "screen_share".into(),
-            "voice".into(),
-        ]
-    });
+    let caps = behavior
+        .capabilities
+        .clone()
+        .unwrap_or_else(|| Capabilities::ALL.to_advertised());
     ready.lobby = FakeLobby::lobby_info_with_caps(behavior.protocol_version, caps);
-    let cursor = behavior.history.last().map_or(0, |m| m.id.get() as u64);
-    let sync_json = if behavior.close_with.is_some() && behavior.history.is_empty() {
-        serde_json::json!({ "kind": "delta", "through": cursor })
+    let cursor = ChatCursor::new(behavior.history.last().map_or(0, |m| m.id.get() as u64));
+    let sync = if behavior.close_with.is_some() && behavior.history.is_empty() {
+        ReadySync::Delta { through: cursor }
     } else {
-        serde_json::json!({ "kind": "reset" })
+        ReadySync::Reset
     };
-    let ready_json = serde_json::json!({
-        "connId": format!("conn_{conn_num}"),
-        "protocolVersion": behavior.protocol_version,
-        "serverVersion": FakeLobby::SERVER_VERSION,
-        "heartbeatMs": behavior.heartbeat_ms,
-        "me": ready.me,
-        "email": ready.email,
-        "lobby": ready.lobby,
-        "members": ready.members,
-        "accessRequests": ready.access_requests,
-        "emotes": ready.emotes,
-        "cursor": cursor,
-        "sync": sync_json
-    });
-    let frame = format!(
-        "event: ready\nid: {}:{cursor}\ndata: {ready_json}\n\n",
-        ready.lobby.instance_id
-    );
+    let wire_ready = Ready {
+        conn_id: format!("conn_{conn_num}").parse().expect("valid ConnId"),
+        protocol_version: behavior.protocol_version,
+        server_version: FakeLobby::SERVER_VERSION.into(),
+        heartbeat_ms: behavior.heartbeat_ms,
+        me: ready.me,
+        email: ready.email,
+        lobby: ready.lobby,
+        members: ready.members,
+        access_requests: ready.access_requests,
+        emotes: ready.emotes,
+        cursor,
+        sync,
+    };
+    let (name, data) = SseEvent::Ready(Box::new(wire_ready)).encode();
+    let frame = format!("event: {name}\ndata: {data}\n\n");
     if stream.write_all(frame.as_bytes()).await.is_err() {
         return;
     }
@@ -553,9 +514,9 @@ async fn serve_events(mut stream: TcpStream, shared: &Shared) {
         std::future::pending::<()>().await;
     }
     if let Some(reason) = behavior.close_with {
-        let data = serde_json::to_string(&Closed { reason }).expect("Closed serializes");
+        let (name, data) = SseEvent::Closed(Closed { reason }).encode();
         let _ = stream
-            .write_all(format!("event: closed\ndata: {data}\n\n").as_bytes())
+            .write_all(format!("event: {name}\ndata: {data}\n\n").as_bytes())
             .await;
         let _ = stream.shutdown().await;
         let _ = shared.tx.send(Observed::StreamClosed);
@@ -573,9 +534,9 @@ async fn serve_events(mut stream: TcpStream, shared: &Shared) {
                     let _ = stream.flush().await;
                 }
                 Some(Push::Close(reason)) => {
-                    let data = serde_json::to_string(&Closed { reason }).expect("Closed serializes");
+                    let (name, data) = SseEvent::Closed(Closed { reason }).encode();
                     let _ = stream
-                        .write_all(format!("event: closed\ndata: {data}\n\n").as_bytes())
+                        .write_all(format!("event: {name}\ndata: {data}\n\n").as_bytes())
                         .await;
                     let _ = stream.shutdown().await;
                     break;
@@ -594,11 +555,10 @@ async fn serve_events(mut stream: TcpStream, shared: &Shared) {
 async fn serve_heartbeat(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     read_request(&mut stream).await?;
     if !shared.behavior.stall_after_ready {
+        let (name, data) = SseEvent::Pong(Pong {}).encode();
+        let pong = format!("event: {name}\ndata: {data}\n\n");
         let mut live = shared.live.lock().expect("live streams");
-        live.retain(|s| {
-            s.send(Push::Raw("event: pong\ndata: {}\n\n".into()))
-                .is_ok()
-        });
+        live.retain(|s| s.send(Push::Raw(pong.clone())).is_ok());
     }
     respond_with(stream, 204, "application/json", "", b"").await
 }
@@ -726,7 +686,7 @@ async fn serve_watch(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
 
 async fn serve_send_message(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     let (_, body) = read_request_and_body(&mut stream).await?;
-    let send: RestMessageSend = serde_json::from_slice(&body).expect("RestMessageSend");
+    let send: MessageSend = serde_json::from_slice(&body).expect("MessageSend");
     if shared.behavior.hold_message_send {
         let (tx, rx) = oneshot::channel();
         shared
@@ -766,15 +726,11 @@ async fn serve_lobby_info(mut stream: TcpStream, shared: &Shared) -> io::Result<
     let _ = shared.tx.send(Observed::LobbyInfoRequested);
     match &shared.behavior.lobby_info {
         LobbyInfoReply::Ok => {
-            let caps = shared.behavior.capabilities.clone().unwrap_or_else(|| {
-                vec![
-                    "emotes_7tv".into(),
-                    "ink".into(),
-                    "push".into(),
-                    "screen_share".into(),
-                    "voice".into(),
-                ]
-            });
+            let caps = shared
+                .behavior
+                .capabilities
+                .clone()
+                .unwrap_or_else(|| Capabilities::ALL.to_advertised());
             let body = serde_json::to_vec(&FakeLobby::lobby_info_with_caps(
                 shared.behavior.protocol_version,
                 caps,
@@ -824,11 +780,13 @@ async fn serve_messages(mut stream: TcpStream, shared: &Shared) -> io::Result<()
         gate.notified().await;
     }
     let page = lobby_protocol::MessagePage {
-        cursor: shared
-            .behavior
-            .history
-            .last()
-            .map_or(0, |m| m.id.get() as u64),
+        cursor: ChatCursor::new(
+            shared
+                .behavior
+                .history
+                .last()
+                .map_or(0, |m| m.id.get() as u64),
+        ),
         messages: shared.behavior.history.clone(),
         has_more: false,
     };
@@ -867,7 +825,7 @@ async fn serve_upload(mut stream: TcpStream, line: &str, shared: &Shared) -> io:
     let is_png = body.starts_with(b"\x89PNG");
     let attachment = lobby_protocol::Attachment {
         id: lobby_protocol::BlobId::random(),
-        name,
+        name: name.into(),
         mime_type: if is_png {
             "image/png"
         } else {

@@ -292,7 +292,7 @@ fn project(view: &EntryView) -> MobileEntryView {
         step,
         rail,
         origin: view.origin.as_ref().map(|o| o.as_str().to_owned()),
-        lobby_name: view.info.as_ref().map(|i| i.name.clone()),
+        lobby_name: view.info.as_ref().map(|i| i.name.as_str().to_owned()),
         lobby_icon_blob_id: view
             .info
             .as_ref()

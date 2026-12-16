@@ -143,7 +143,7 @@ async fn each_close_reason_gets_its_reconnect() {
 #[tokio::test]
 async fn ten_failed_attempts_give_up_until_retry_now() {
     let mut fake = FakeLobby::start(FakeBehavior {
-        refuse_ws: true,
+        refuse_sse: true,
         ..FakeBehavior::default()
     })
     .await;
@@ -160,7 +160,7 @@ async fn ten_failed_attempts_give_up_until_retry_now() {
     let refused = fake
         .observed_now()
         .into_iter()
-        .filter(|o| *o == Observed::WsRefused)
+        .filter(|o| *o == Observed::SseRefused)
         .count();
     assert_eq!(refused, 11, "the first connect and ten reconnect attempts");
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -327,7 +327,7 @@ async fn sse_events_arriving_before_rest_response_are_buffered_and_reconciled() 
     // Push `rtc_offer` on SSE BEFORE replying `200 VoiceJoined`!
     fake.emit(LiveEvent::RtcOffer(RtcOffer {
         voice_session_id: vsid,
-        rev: 1,
+        rev: lobby_protocol::OfferRev::new(1),
         sdp: Sdp::new("v=0\r\n"),
         tracks: vec![],
     }));

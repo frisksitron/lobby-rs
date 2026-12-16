@@ -1025,7 +1025,7 @@ mod tests {
             author,
             content: format!("line {}", id.get()),
             attachments: Vec::new(),
-            nonce: format!("n{}", id.get()),
+            nonce: format!("n{}", id.get()).parse().expect("valid nonce"),
             created_at,
             edited_at: None,
             reply_to: None,

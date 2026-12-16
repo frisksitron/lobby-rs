@@ -41,7 +41,7 @@ impl Step {
 impl AuthView {
     fn step(&self, cx: &Context<Self>) -> Step {
         Step {
-            name: self.info(cx).name.clone(),
+            name: self.info(cx).name.as_str().to_owned(),
             busy: self.busy(cx),
             held: self.view(cx).held,
             feedback: self.feedback(cx),
@@ -56,7 +56,7 @@ impl AuthView {
     ) -> AuthScreen {
         let view = cx.weak_entity();
         let rail = StepRail::new(self.rail().to_vec())
-            .lobby_mark(self.info(cx).name.clone(), self.mark)
+            .lobby_mark(self.info(cx).name.as_str().to_owned(), self.mark)
             .on_go(move |stage, window, cx| {
                 let _ = view.update(cx, |v, cx| v.go_to(stage, window, cx));
             });

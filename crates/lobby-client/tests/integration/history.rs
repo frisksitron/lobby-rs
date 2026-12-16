@@ -117,7 +117,7 @@ fn ready_reset(messages: Vec<Message>, has_more: bool, cursor: u64) -> LiveEvent
         page: MessagePage {
             messages,
             has_more,
-            cursor,
+            cursor: lobby_protocol::ChatCursor::new(cursor),
         },
     }
 }
@@ -142,13 +142,13 @@ async fn ready_delta_applies_creates_edits_deletes_and_reactions() {
         vec![
             // Cursor 2 was already applied: must be ignored.
             SequencedEvent {
-                cursor: 2,
+                cursor: lobby_protocol::ChatCursor::new(2),
                 event: ChatEvent::Deleted {
                     message_id: MessageId::new(1).unwrap(),
                 },
             },
             SequencedEvent {
-                cursor: 3,
+                cursor: lobby_protocol::ChatCursor::new(3),
                 event: ChatEvent::Edited {
                     message_id: MessageId::new(1).unwrap(),
                     content: "the cat".into(),
@@ -156,19 +156,19 @@ async fn ready_delta_applies_creates_edits_deletes_and_reactions() {
                 },
             },
             SequencedEvent {
-                cursor: 4,
+                cursor: lobby_protocol::ChatCursor::new(4),
                 event: ChatEvent::Deleted {
                     message_id: MessageId::new(2).unwrap(),
                 },
             },
             SequencedEvent {
-                cursor: 5,
+                cursor: lobby_protocol::ChatCursor::new(5),
                 event: ChatEvent::Created {
                     message: Box::new(third),
                 },
             },
             SequencedEvent {
-                cursor: 6,
+                cursor: lobby_protocol::ChatCursor::new(6),
                 event: ChatEvent::ReactionSet {
                     message_id: MessageId::new(1).unwrap(),
                     user_id: alice_id,
@@ -272,7 +272,7 @@ async fn an_older_page_in_flight_does_not_undo_live_edit_or_resurrect_delete() {
 
     s.fake
         .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
-            cursor: 4,
+            cursor: lobby_protocol::ChatCursor::new(4),
             event: ChatEvent::Edited {
                 message_id: MessageId::new(1).unwrap(),
                 content: "the cat".into(),
@@ -281,7 +281,7 @@ async fn an_older_page_in_flight_does_not_undo_live_edit_or_resurrect_delete() {
         })));
     s.fake
         .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
-            cursor: 5,
+            cursor: lobby_protocol::ChatCursor::new(5),
             event: ChatEvent::Deleted {
                 message_id: MessageId::new(2).unwrap(),
             },
@@ -354,7 +354,7 @@ async fn an_older_page_in_flight_across_a_ready_delta_keeps_the_delta_edit() {
     s.ready_delta(
         3,
         vec![SequencedEvent {
-            cursor: 3,
+            cursor: lobby_protocol::ChatCursor::new(3),
             event: ChatEvent::Edited {
                 message_id: MessageId::new(1).unwrap(),
                 content: "the cat".into(),
@@ -406,7 +406,7 @@ async fn deleting_oldest_message_while_load_older_is_in_flight_does_not_strand_l
 
     s.fake
         .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
-            cursor: 4,
+            cursor: lobby_protocol::ChatCursor::new(4),
             event: ChatEvent::Deleted {
                 message_id: MessageId::new(2).unwrap(),
             },

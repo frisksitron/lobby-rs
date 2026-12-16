@@ -181,7 +181,7 @@ impl DecisionRow {
         Self {
             id: request.id.clone(),
             username: request.username.to_string().into(),
-            label: request.requester_label.clone().into(),
+            label: request.requester_label.as_str().to_owned().into(),
             created_at: request.created_at,
             ago: time_ago(request.created_at, now).into(),
             when: local_date_time(request.created_at).into(),

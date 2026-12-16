@@ -346,7 +346,7 @@ fn confirmed_item<'a>(
                     None => (None, who),
                 };
                 ReactionRow {
-                    emoji: r.emoji.clone().into(),
+                    emoji: r.emoji.as_str().to_owned().into(),
                     emote,
                     count: r.users.len(),
                     reacted,

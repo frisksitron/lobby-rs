@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use lobby_protocol::{
-    AuthorRef, ChatEvent, LobbyInfo, Member, Message, MessageId, MessagePage, PROTOCOL_VERSION,
-    Presence, SequencedEvent, UnixMs, UserId,
+    AuthorRef, ChatCursor, ChatEvent, LobbyInfo, Member, Message, MessageId, MessagePage,
+    PROTOCOL_VERSION, Presence, SequencedEvent, UnixMs, UserId,
 };
 
 use super::*;
@@ -19,7 +19,7 @@ fn message_by(id: i64, author: UserId, name: &str, nonce: &str) -> Message {
         },
         content: format!("{id}"),
         attachments: Vec::new(),
-        nonce: nonce.into(),
+        nonce: nonce.parse().unwrap(),
         created_at: UnixMs(id),
         edited_at: None,
         reply_to: None,
@@ -53,7 +53,7 @@ fn chat_events_fold_edits_reactions_deletes_and_advance_cursor() {
     let page = MessagePage {
         messages: (5..=8).map(|i| message(i, &format!("n{i}"))).collect(),
         has_more: true,
-        cursor: 10,
+        cursor: ChatCursor::new(10),
     };
     state.apply_ready_reset(&page);
     assert_eq!(state.cursor, 10);
@@ -64,7 +64,7 @@ fn chat_events_fold_edits_reactions_deletes_and_advance_cursor() {
     state.apply_ready_delta_start();
     for ev in [
         SequencedEvent {
-            cursor: 11,
+            cursor: ChatCursor::new(11),
             event: ChatEvent::Edited {
                 message_id: MessageId::new(6).unwrap(),
                 content: "fixed".into(),
@@ -72,7 +72,7 @@ fn chat_events_fold_edits_reactions_deletes_and_advance_cursor() {
             },
         },
         SequencedEvent {
-            cursor: 12,
+            cursor: ChatCursor::new(12),
             event: ChatEvent::ReactionSet {
                 message_id: MessageId::new(6).unwrap(),
                 user_id: reactor.clone(),
@@ -81,7 +81,7 @@ fn chat_events_fold_edits_reactions_deletes_and_advance_cursor() {
             },
         },
         SequencedEvent {
-            cursor: 13,
+            cursor: ChatCursor::new(13),
             event: ChatEvent::Deleted {
                 message_id: MessageId::new(7).unwrap(),
             },
@@ -108,13 +108,13 @@ fn sync_cursor_drops_when_deletions_empty_tail_with_older_available() {
     let page = MessagePage {
         messages: vec![message(10, "n10")],
         has_more: true,
-        cursor: 10,
+        cursor: ChatCursor::new(10),
     };
     state.apply_ready_reset(&page);
     assert!(state.sync_cursor().is_some());
 
     state.apply_chat_event(&SequencedEvent {
-        cursor: 11,
+        cursor: ChatCursor::new(11),
         event: ChatEvent::Deleted {
             message_id: MessageId::new(10).unwrap(),
         },
@@ -134,7 +134,7 @@ fn replay_over_older_applies_buffered_events_in_cursor_order() {
     state.merge_older(&MessagePage {
         messages: vec![m5.clone()],
         has_more: false,
-        cursor: 3,
+        cursor: ChatCursor::new(3),
     });
     // Out-of-order insertion (cursor 5 then duplicate cursor 4) still replays 4 then 5.
     let mut buffered = BTreeMap::new();

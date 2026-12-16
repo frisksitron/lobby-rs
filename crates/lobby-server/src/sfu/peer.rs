@@ -366,13 +366,16 @@ impl Peer {
     }
 
     pub(super) fn mlines(&self) -> usize {
-        // Voice uplink + ink application m-line + voice downlinks + share + watch lines.
-        2 + self.downlinks.len() + 2 * usize::from(self.share.is_some()) + 2 * self.watch.len()
+        // Voice uplink + optional ink application m-line + voice downlinks + share + watch lines.
+        1 + usize::from(self.ink_channel.is_some())
+            + self.downlinks.len()
+            + 2 * usize::from(self.share.is_some())
+            + 2 * self.watch.len()
     }
 
     pub(super) fn tracks(&self) -> Vec<RtcTrack> {
         let track = |mid: Mid, user: &UserId, purpose| RtcTrack {
-            mid: mid.to_string(),
+            mid: mid.to_string().into(),
             user_id: user.clone(),
             purpose,
         };

@@ -186,7 +186,7 @@ async fn message_send_validation_table() {
             json!({"nonce": "short", "content": "hi"}),
             400,
             "INVALID_REQUEST",
-            "Message nonce must be 16-64 characters",
+            "nonce: invalid SendNonce: expected 16-64 characters of [A-Za-z0-9_-]",
         ),
         (
             json!({"nonce": nonce(), "content": "hi", "attachmentIds": too_many}),

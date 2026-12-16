@@ -1,6 +1,6 @@
 // Generated from `spec/generated/openapi.json` by `cargo xtask gen-protocol`. Do not edit by hand.
 
-use std::fmt;
+use std::{borrow::Borrow, fmt, ops::Deref};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize as _;
@@ -193,6 +193,65 @@ impl DeviceId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for DeviceId {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for DeviceId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for DeviceId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for DeviceId {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for DeviceId {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<DeviceId> for String {
+    fn from(value: DeviceId) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for DeviceId {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for DeviceId {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for DeviceId {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
 }
 
 impl fmt::Display for DeviceId {
@@ -346,6 +405,65 @@ impl FileName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for FileName {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for FileName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for FileName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for FileName {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for FileName {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<FileName> for String {
+    fn from(value: FileName) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for FileName {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for FileName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for FileName {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
 }
 
 impl fmt::Display for FileName {
@@ -453,6 +571,65 @@ impl LobbyName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for LobbyName {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for LobbyName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for LobbyName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for LobbyName {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for LobbyName {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<LobbyName> for String {
+    fn from(value: LobbyName) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for LobbyName {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for LobbyName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for LobbyName {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
 }
 
 impl fmt::Display for LobbyName {
@@ -553,7 +730,7 @@ pub struct MessageSend {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachment_ids: Vec<crate::BlobId>,
     pub content: String,
-    pub nonce: SendNonce,
+    pub nonce: crate::SendNonce,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<crate::MessageId>,
 }
@@ -570,6 +747,65 @@ impl MimeType {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for MimeType {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for MimeType {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for MimeType {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for MimeType {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for MimeType {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<MimeType> for String {
+    fn from(value: MimeType) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for MimeType {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for MimeType {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for MimeType {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
     }
 }
 
@@ -625,6 +861,65 @@ impl PushEndpoint {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for PushEndpoint {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for PushEndpoint {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for PushEndpoint {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for PushEndpoint {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for PushEndpoint {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<PushEndpoint> for String {
+    fn from(value: PushEndpoint) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for PushEndpoint {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for PushEndpoint {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for PushEndpoint {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
     }
 }
 
@@ -716,6 +1011,65 @@ impl ReactionEmoji {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for ReactionEmoji {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ReactionEmoji {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for ReactionEmoji {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for ReactionEmoji {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for ReactionEmoji {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<ReactionEmoji> for String {
+    fn from(value: ReactionEmoji) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for ReactionEmoji {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for ReactionEmoji {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for ReactionEmoji {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
 }
 
 impl fmt::Display for ReactionEmoji {
@@ -789,6 +1143,65 @@ impl RequesterLabel {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for RequesterLabel {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RequesterLabel {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for RequesterLabel {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for RequesterLabel {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for RequesterLabel {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<RequesterLabel> for String {
+    fn from(value: RequesterLabel) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for RequesterLabel {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for RequesterLabel {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for RequesterLabel {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
 }
 
 impl fmt::Display for RequesterLabel {
@@ -817,6 +1230,65 @@ impl RtcMid {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for RtcMid {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for RtcMid {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for RtcMid {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for RtcMid {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for RtcMid {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<RtcMid> for String {
+    fn from(value: RtcMid) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for RtcMid {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for RtcMid {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for RtcMid {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
     }
 }
 
@@ -864,27 +1336,6 @@ pub struct ScreenShare {
     pub source: Option<SourceSize>,
 }
 
-/// Client-chosen idempotency key required by `POST /api/v1/messages` (16-64 chars).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct SendNonce(Box<str>);
-
-impl SendNonce {
-    pub fn new(value: impl Into<Box<str>>) -> Self {
-        Self(value.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for SendNonce {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SequencedEvent {
@@ -904,6 +1355,65 @@ impl ServerVersion {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0.into_string()
+    }
+}
+
+impl Deref for ServerVersion {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ServerVersion {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for ServerVersion {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for ServerVersion {
+    fn from(value: String) -> Self {
+        Self(value.into_boxed_str())
+    }
+}
+
+impl From<&str> for ServerVersion {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<ServerVersion> for String {
+    fn from(value: ServerVersion) -> String {
+        value.0.into_string()
+    }
+}
+
+impl PartialEq<str> for ServerVersion {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for ServerVersion {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for ServerVersion {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
     }
 }
 
@@ -1486,53 +1996,53 @@ impl Operation {
         }
     }
 
-    pub const fn capability(self) -> Option<&'static str> {
+    pub const fn capability(self) -> Option<crate::Capability> {
         match self {
-            Operation::AddEmote => Some("emotes_7tv"),
+            Operation::AddEmote => Some(crate::Capability::Emotes7tv),
             Operation::CheckJoinStatus => None,
             Operation::ConnectionHeartbeat => None,
             Operation::DeclineAccessRequest => None,
             Operation::DeleteMessage => None,
-            Operation::DeletePushSubscription => Some("push"),
+            Operation::DeletePushSubscription => Some(crate::Capability::Push),
             Operation::EditMessage => None,
             Operation::GetLobby => None,
             Operation::GetMedia => None,
             Operation::GetMediaPreview => None,
             Operation::GetMessage => None,
             Operation::JoinLobby => None,
-            Operation::JoinVoice => Some("voice"),
+            Operation::JoinVoice => Some(crate::Capability::Voice),
             Operation::LeaveLobby => None,
-            Operation::LeaveVoice => Some("voice"),
+            Operation::LeaveVoice => Some(crate::Capability::Voice),
             Operation::ListMessages => None,
             Operation::RefreshSession => None,
             Operation::RemoveAvatar => None,
-            Operation::RemoveEmote => Some("emotes_7tv"),
+            Operation::RemoveEmote => Some(crate::Capability::Emotes7tv),
             Operation::RemoveLobbyIcon => None,
             Operation::RemoveMember => None,
             Operation::RenameMe => None,
             Operation::RequestMagicCode => None,
-            Operation::RestartVoice => Some("voice"),
+            Operation::RestartVoice => Some(crate::Capability::Voice),
             Operation::SearchMessages => None,
             Operation::SendMessage => None,
             Operation::SendTyping => None,
-            Operation::SendVoiceAnswer => Some("voice"),
+            Operation::SendVoiceAnswer => Some(crate::Capability::Voice),
             Operation::SetAvatar => None,
             Operation::SetLobbyIcon => None,
             Operation::SetPresence => None,
             Operation::SetReaction => None,
-            Operation::SetVoiceFlags => Some("voice"),
+            Operation::SetVoiceFlags => Some(crate::Capability::Voice),
             Operation::SignOut => None,
-            Operation::StartScreenShare => Some("screen_share"),
-            Operation::StopScreenShare => Some("screen_share"),
+            Operation::StartScreenShare => Some(crate::Capability::ScreenShare),
+            Operation::StopScreenShare => Some(crate::Capability::ScreenShare),
             Operation::StreamEvents => None,
             Operation::TransferOwnership => None,
-            Operation::UnwatchScreenShare => Some("screen_share"),
-            Operation::UpdateScreenShare => Some("screen_share"),
+            Operation::UnwatchScreenShare => Some(crate::Capability::ScreenShare),
+            Operation::UpdateScreenShare => Some(crate::Capability::ScreenShare),
             Operation::UploadAttachment => None,
-            Operation::UpsertPushSubscription => Some("push"),
+            Operation::UpsertPushSubscription => Some(crate::Capability::Push),
             Operation::VerifyMagicCode => None,
             Operation::VouchAccessRequest => None,
-            Operation::WatchScreenShare => Some("screen_share"),
+            Operation::WatchScreenShare => Some(crate::Capability::ScreenShare),
         }
     }
 }
@@ -1552,127 +2062,139 @@ pub fn percent_encode_segment(raw: &str) -> String {
 pub mod paths {
     use super::percent_encode_segment;
     pub fn connection_heartbeat(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/heartbeat".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/heartbeat",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn decline_access_request(id: &crate::AccessRequestId) -> String {
-        let mut path = "/api/v1/access-requests/{id}/decline".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!(
+            "/api/v1/access-requests/{}/decline",
+            percent_encode_segment(id.as_str())
+        )
     }
     pub fn delete_message(id: &crate::MessageId) -> String {
-        let mut path = "/api/v1/messages/{id}".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!(
+            "/api/v1/messages/{}",
+            percent_encode_segment(&id.to_string())
+        )
     }
     pub fn delete_push_subscription(device_id: &super::DeviceId) -> String {
-        let mut path = "/api/v1/push/subscription/{deviceId}".to_owned();
-        path = path.replace(
-            "{deviceId}",
-            &percent_encode_segment(&device_id.to_string()),
-        );
-        path
+        format!(
+            "/api/v1/push/subscription/{}",
+            percent_encode_segment(device_id.as_str())
+        )
     }
     pub fn edit_message(id: &crate::MessageId) -> String {
-        let mut path = "/api/v1/messages/{id}".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!(
+            "/api/v1/messages/{}",
+            percent_encode_segment(&id.to_string())
+        )
     }
     pub fn get_media(id: &crate::BlobId) -> String {
-        let mut path = "/media/{id}".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!("/media/{}", percent_encode_segment(id.as_str()))
     }
     pub fn get_media_preview(id: &crate::BlobId) -> String {
-        let mut path = "/media/{id}/preview".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!("/media/{}/preview", percent_encode_segment(id.as_str()))
     }
     pub fn get_message(id: &crate::MessageId) -> String {
-        let mut path = "/api/v1/messages/{id}".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!(
+            "/api/v1/messages/{}",
+            percent_encode_segment(&id.to_string())
+        )
     }
     pub fn join_voice(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/voice".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/voice",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn leave_voice(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/voice".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/voice",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn remove_emote(name: &crate::EmoteName) -> String {
-        let mut path = "/api/v1/emotes/{name}".to_owned();
-        path = path.replace("{name}", &percent_encode_segment(&name.to_string()));
-        path
+        format!("/api/v1/emotes/{}", percent_encode_segment(name.as_str()))
     }
     pub fn remove_member(id: &crate::UserId) -> String {
-        let mut path = "/api/v1/members/{id}/remove".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!(
+            "/api/v1/members/{}/remove",
+            percent_encode_segment(id.as_str())
+        )
     }
     pub fn restart_voice(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/voice/restart".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/voice/restart",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn send_typing(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/typing".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/typing",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn send_voice_answer(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/voice/answer".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/voice/answer",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn set_presence(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/presence".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/presence",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn set_reaction(id: &crate::MessageId) -> String {
-        let mut path = "/api/v1/messages/{id}/reactions".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!(
+            "/api/v1/messages/{}/reactions",
+            percent_encode_segment(&id.to_string())
+        )
     }
     pub fn set_voice_flags(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/voice".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/voice",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn start_screen_share(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/screen-share".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/screen-share",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn stop_screen_share(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/screen-share".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/screen-share",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn unwatch_screen_share(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/watch".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/watch",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn update_screen_share(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/screen-share".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/screen-share",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
     pub fn vouch_access_request(id: &crate::AccessRequestId) -> String {
-        let mut path = "/api/v1/access-requests/{id}/vouch".to_owned();
-        path = path.replace("{id}", &percent_encode_segment(&id.to_string()));
-        path
+        format!(
+            "/api/v1/access-requests/{}/vouch",
+            percent_encode_segment(id.as_str())
+        )
     }
     pub fn watch_screen_share(conn_id: &crate::ConnId) -> String {
-        let mut path = "/api/v1/connections/{connId}/watch".to_owned();
-        path = path.replace("{connId}", &percent_encode_segment(&conn_id.to_string()));
-        path
+        format!(
+            "/api/v1/connections/{}/watch",
+            percent_encode_segment(conn_id.as_str())
+        )
     }
 }
 
@@ -1918,6 +2440,22 @@ mod generated_tests {
         assert!(
             serde_json::from_str::<crate::RequestLabel>("\"BCDF\"").is_err(),
             "RequestLabel: expected invalid example \"BCDF\""
+        );
+        assert!(
+            serde_json::from_str::<crate::SendNonce>("\"nonce-0123456789abcdef\"").is_ok(),
+            "SendNonce: expected valid example \"nonce-0123456789abcdef\""
+        );
+        assert!(
+            serde_json::from_str::<crate::SendNonce>("\"\"").is_err(),
+            "SendNonce: expected invalid example \"\""
+        );
+        assert!(
+            serde_json::from_str::<crate::SendNonce>("\"too-short\"").is_err(),
+            "SendNonce: expected invalid example \"too-short\""
+        );
+        assert!(
+            serde_json::from_str::<crate::SendNonce>("\"bad nonce 0123456789\"").is_err(),
+            "SendNonce: expected invalid example \"bad nonce 0123456789\""
         );
         assert!(
             serde_json::from_str::<crate::SevenTvId>("\"01F6M38F000000000000000000\"").is_ok(),

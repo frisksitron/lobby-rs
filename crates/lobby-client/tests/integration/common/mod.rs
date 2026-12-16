@@ -301,7 +301,7 @@ impl Member {
         s.pending
             .iter()
             .map(|p| p.nonce.clone())
-            .chain(mine.map(|m| m.nonce.clone()))
+            .chain(mine.map(|m| m.nonce.as_str().to_owned()))
             .collect()
     }
 

@@ -2,8 +2,8 @@
 //! Message keeps its tombstone row so a resend of its nonce still sees it.
 
 use lobby_protocol::{
-    AuthorRef, BlobId, ChatEvent, Message, MessageId, MessagePage, Reaction, ReplyRef,
-    SequencedEvent, SyncCursor, UnixMs, UserId, limits,
+    AuthorRef, BlobId, ChatCursor, ChatEvent, Message, MessageId, MessagePage, Nonce, Reaction,
+    ReactionEmoji, ReplyRef, SequencedEvent, SyncCursor, UnixMs, UserId, limits,
 };
 use redb::{ReadableTable as _, WriteTransaction};
 use tracing::warn;
@@ -33,7 +33,7 @@ pub struct StoredMessage {
 impl StoredMessage {
     pub fn into_event(self) -> SequencedEvent {
         SequencedEvent {
-            cursor: self.cursor,
+            cursor: ChatCursor::new(self.cursor),
             event: ChatEvent::Created {
                 message: Box::new(self.message),
             },
@@ -195,7 +195,10 @@ pub fn edit(
         edited_at: now,
     };
     append_event(tx, cursor, &event)?;
-    Ok(Ok(SequencedEvent { cursor, event }))
+    Ok(Ok(SequencedEvent {
+        cursor: ChatCursor::new(cursor),
+        event,
+    }))
 }
 
 #[derive(Debug)]
@@ -230,7 +233,10 @@ pub fn delete(
     append_event(tx, cursor, &event)?;
     Ok(Ok(Deleted {
         files,
-        event: SequencedEvent { cursor, event },
+        event: SequencedEvent {
+            cursor: ChatCursor::new(cursor),
+            event,
+        },
     }))
 }
 
@@ -277,7 +283,7 @@ pub fn set_reaction(
                 return Ok(Err(ReactionRefused::TooManyReactions));
             }
             row.reactions.push(Reaction {
-                emoji: emoji.to_owned(),
+                emoji: ReactionEmoji::from(emoji),
                 users: vec![user.clone()],
             });
             true
@@ -304,11 +310,14 @@ pub fn set_reaction(
     let event = ChatEvent::ReactionSet {
         message_id: id,
         user_id: user.clone(),
-        emoji: emoji.to_owned(),
+        emoji: ReactionEmoji::from(emoji),
         active,
     };
     append_event(tx, cursor, &event)?;
-    Ok(Ok(Some(SequencedEvent { cursor, event })))
+    Ok(Ok(Some(SequencedEvent {
+        cursor: ChatCursor::new(cursor),
+        event,
+    })))
 }
 
 fn append_event(tx: &WriteTransaction, cursor: u64, event: &ChatEvent) -> Result<(), DbError> {
@@ -485,7 +494,7 @@ pub fn ready_sync(db: &Db, client_sync: Option<&SyncCursor>) -> Result<SyncRead,
                 }
                 match codec::decode::<ChatEvent>(v.value()) {
                     Ok(event) => events.push(SequencedEvent {
-                        cursor: k.value(),
+                        cursor: ChatCursor::new(k.value()),
                         event,
                     }),
                     Err(e) => {
@@ -525,7 +534,7 @@ pub fn page(db: &Db, page: Page, limit: u8) -> Result<MessagePage, DbError> {
     Ok(MessagePage {
         messages,
         has_more,
-        cursor,
+        cursor: ChatCursor::new(cursor),
     })
 }
 
@@ -597,7 +606,7 @@ pub fn search(
         return Ok(MessagePage {
             messages: Vec::new(),
             has_more: false,
-            cursor,
+            cursor: ChatCursor::new(cursor),
         });
     }
     let messages_t = MESSAGES.open_read(&tx)?;
@@ -637,7 +646,7 @@ pub fn search(
     Ok(MessagePage {
         messages: out,
         has_more,
-        cursor,
+        cursor: ChatCursor::new(cursor),
     })
 }
 
@@ -693,6 +702,7 @@ fn hydrate_row(
         }
         None => None,
     };
+    let nonce = Nonce::try_from(row.nonce.clone()).map_err(|e| DbError::Corrupt(e.to_string()))?;
     Ok(Message {
         id,
         author,
@@ -700,7 +710,7 @@ fn hydrate_row(
         attachments,
         reply_to,
         reactions: row.reactions.clone(),
-        nonce: row.nonce.clone(),
+        nonce,
         created_at: row.created_at,
         edited_at: row.edited_at,
     })

@@ -246,7 +246,7 @@ fn sync_cursor_scrubs_edited_and_deleted_events_and_falls_back_on_corrupt_or_pru
         "expected Reset fallback on corrupt chat_events row"
     );
     let page = messages::page(&db, messages::Page::Latest, 50).unwrap();
-    assert_eq!(page.cursor, 6);
+    assert_eq!(page.cursor.get(), 6);
     let ids: Vec<MessageId> = page.messages.iter().map(|m| m.id).collect();
     assert_eq!(ids, vec![seqs[1], seqs[2]]);
     assert_eq!(page.messages[0].content, "edited 2");

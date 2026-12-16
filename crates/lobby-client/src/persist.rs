@@ -98,7 +98,7 @@ impl Persisted {
         let entry = Lobby {
             origin: origin.clone(),
             instance_id: info.instance_id.clone(),
-            name: info.name.clone(),
+            name: info.name.as_str().to_owned(),
             icon: info.icon.clone(),
             upload_max_bytes: info.upload_max_bytes,
             capabilities: info.capabilities.clone(),

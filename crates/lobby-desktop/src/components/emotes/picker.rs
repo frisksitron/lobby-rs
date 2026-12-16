@@ -91,8 +91,16 @@ impl EmotePickerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search emoji & 7TV emotes…"));
+        let emotes_7tv = session
+            .read(cx)
+            .state()
+            .is_some_and(|s| s.capabilities.emotes_7tv);
+        let placeholder = if emotes_7tv {
+            "Search emoji & 7TV emotes…"
+        } else {
+            "Search emoji…"
+        };
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let emotes_topic = session.read(cx).emotes_topic();
         let subscriptions = vec![
             cx.observe(&emotes_topic, |_, _, cx| cx.notify()),
@@ -284,7 +292,12 @@ impl EmotePickerView {
             .into_any_element()
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tabs(
+        &self,
+        emotes_7tv: bool,
+        active_tab: PickerTab,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (fg, muted, secondary, border) = {
             let t = cx.theme();
             (t.foreground, t.muted_foreground, t.secondary, t.border)
@@ -294,7 +307,7 @@ impl EmotePickerView {
                           tip: &'static str,
                           child: AnyElement,
                           wide: bool| {
-            let selected = self.tab == target;
+            let selected = active_tab == target;
             div()
                 .id(id)
                 .h(u(TAB_H))
@@ -333,13 +346,15 @@ impl EmotePickerView {
                 div().child("All").into_any_element(),
                 true,
             ))
-            .child(tab_button(
-                "picker-tab-7tv",
-                PickerTab::SevenTv,
-                "7TV emotes",
-                div().child("7TV").into_any_element(),
-                true,
-            ));
+            .children(emotes_7tv.then(|| {
+                tab_button(
+                    "picker-tab-7tv",
+                    PickerTab::SevenTv,
+                    "7TV emotes",
+                    div().child("7TV").into_any_element(),
+                    true,
+                )
+            }));
 
         for category in EmojiCategory::ALL {
             row = row.child(tab_button(
@@ -372,18 +387,33 @@ impl Render for EmotePickerView {
         };
         let query = self.filter.read(cx).value().trim().to_lowercase();
         let searching = !query.is_empty();
-        let lobby_emotes: Vec<Emote> = self
+        let emotes_7tv = self
             .session
             .read(cx)
             .state()
-            .map(|s| {
-                s.emotes
-                    .values()
-                    .filter(|e| query.is_empty() || e.name.as_str().to_lowercase().contains(&query))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+            .is_some_and(|s| s.capabilities.emotes_7tv);
+        let active_tab = if !emotes_7tv && self.tab == PickerTab::SevenTv {
+            PickerTab::All
+        } else {
+            self.tab
+        };
+        let lobby_emotes: Vec<Emote> = if emotes_7tv {
+            self.session
+                .read(cx)
+                .state()
+                .map(|s| {
+                    s.emotes
+                        .values()
+                        .filter(|e| {
+                            query.is_empty() || e.name.as_str().to_lowercase().contains(&query)
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         let reacted_keys: HashSet<String> = match &self.action {
             EmotePickAction::React { reacted, .. } => reacted.clone(),
@@ -426,6 +456,11 @@ impl Render for EmotePickerView {
                 );
             }
             if sections.is_empty() {
+                let empty_msg = if emotes_7tv {
+                    "No matching emoji or emotes"
+                } else {
+                    "No matching emoji"
+                };
                 sections.push(
                     div()
                         .py(u(20.))
@@ -434,12 +469,12 @@ impl Render for EmotePickerView {
                         .justify_center()
                         .text_xs()
                         .text_color(muted)
-                        .child("No matching emoji or emotes")
+                        .child(empty_msg)
                         .into_any_element(),
                 );
             }
         } else {
-            match self.tab {
+            match active_tab {
                 PickerTab::All => {
                     if !lobby_emotes.is_empty() {
                         sections.push(
@@ -529,11 +564,6 @@ impl Render for EmotePickerView {
                     .child(Scrollbar::new(&self.scroll).axis(ScrollbarAxis::Vertical)),
             );
 
-        let emotes_7tv = self
-            .session
-            .read(cx)
-            .state()
-            .is_some_and(|s| s.capabilities.emotes_7tv);
         let search_row = div()
             .flex()
             .items_center()
@@ -587,7 +617,9 @@ impl Render for EmotePickerView {
             .gap(u(8.))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(search_row)
-            .when(!searching, |d| d.child(self.render_tabs(cx)))
+            .when(!searching, |d| {
+                d.child(self.render_tabs(emotes_7tv, active_tab, cx))
+            })
             .child(grid)
     }
 }

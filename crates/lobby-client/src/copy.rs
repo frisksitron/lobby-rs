@@ -43,6 +43,10 @@ pub const OLDER_FAILED: &str = "The older ones didn't load. Try Load older Messa
 pub const LOAD_OLDER: &str = "Load older Messages";
 pub const BEGINNING_OF_HISTORY: &str = "Beginning of Message history";
 pub const NO_MESSAGES_YET: &str = "No Messages yet";
+pub const CAP_VOICE_UNSUPPORTED: &str = "This Lobby doesn't support Voice.";
+pub const CAP_SHARE_UNSUPPORTED: &str = "This Lobby doesn't support Screen Share.";
+pub const CAP_EMOTES_UNSUPPORTED: &str = "This Lobby doesn't support 7TV emotes.";
+pub const CAP_INK_UNSUPPORTED: &str = "This Lobby doesn't support drawing.";
 pub const TODAY: &str = "Today";
 pub const YESTERDAY: &str = "Yesterday";
 
@@ -771,7 +775,7 @@ pub const SOUNDS: &str = "Play join and leave sounds";
 pub fn voice_ended(reason: VoiceEndReason) -> &'static str {
     match reason {
         VoiceEndReason::Timeout => VOICE_TIMED_OUT,
-        VoiceEndReason::Failed => VOICE_CONNECTION_FAILED,
+        VoiceEndReason::Failed | VoiceEndReason::Unknown => VOICE_CONNECTION_FAILED,
         VoiceEndReason::ConnectionLost => "The connection was lost. Rejoin when ready.",
         VoiceEndReason::Replaced => VOICE_ENDED_REPLACED,
         VoiceEndReason::Kicked => "Your session was ended.",

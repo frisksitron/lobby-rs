@@ -191,6 +191,28 @@ impl ConnPool {
             .find(|c| c.id == conn)
     }
 
+    /// Returns the connection only if it belongs to `(user, session)` and has not been kicked.
+    pub(super) fn live_for_session(
+        &self,
+        user: &UserId,
+        session: SessionId,
+        conn: ConnId,
+    ) -> Option<&LiveConn> {
+        self.get(user, conn)
+            .filter(|live| live.session == session && !live.kick.is_cancelled())
+    }
+
+    /// Mutable counterpart to [`Self::live_for_session`].
+    pub(super) fn live_for_session_mut(
+        &mut self,
+        user: &UserId,
+        session: SessionId,
+        conn: ConnId,
+    ) -> Option<&mut LiveConn> {
+        self.get_mut(user, conn)
+            .filter(|live| live.session == session && !live.kick.is_cancelled())
+    }
+
     pub(super) fn insert(&mut self, user: UserId, live: LiveConn) {
         self.by_user.entry(user).or_default().push(live);
     }

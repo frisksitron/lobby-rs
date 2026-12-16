@@ -164,7 +164,7 @@ async fn mentions_replies_levels_online_suppression_and_gone_cleanup() {
     assert_eq!(mention.status, 201, "{}", mention.body);
     let mention_id = mention.json()["id"].as_i64().unwrap();
     let w = relay.next().await;
-    assert_eq!(w.token, "fcm_bob_1");
+    assert_eq!(w.token.expose(), "fcm_bob_1");
     assert_eq!(w.kind, PushWakeupKind::Mention);
     assert_eq!(w.message_id.unwrap().get(), mention_id);
 

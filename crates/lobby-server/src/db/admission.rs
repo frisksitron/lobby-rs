@@ -148,7 +148,7 @@ impl From<&AccessRequestRow> for AccessRequest {
         AccessRequest {
             id: r.id.clone(),
             username: r.username.clone(),
-            requester_label: r.email.as_str().to_owned(),
+            requester_label: r.email.as_str().into(),
             created_at: r.created_at,
         }
     }

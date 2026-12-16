@@ -127,7 +127,7 @@ impl ClientStore {
             me: ready.me.clone(),
             members: strip_live_member_fields(&ready.members),
             emotes: ready.emotes.clone(),
-            cursor: page.cursor,
+            cursor: page.cursor.get(),
             oldest_cached: page.messages.first().map(|m| m.id.get()),
             has_older: page.has_more,
         };

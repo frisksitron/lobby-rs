@@ -161,7 +161,7 @@ fn ready_reset(cursor: u64, messages: Vec<Message>) -> LiveEvent {
         page: MessagePage {
             messages,
             has_more: false,
-            cursor,
+            cursor: lobby_protocol::ChatCursor::new(cursor),
         },
     }
 }
@@ -224,7 +224,7 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
         ready_delta(5),
         vec![
             SequencedEvent {
-                cursor: 4,
+                cursor: lobby_protocol::ChatCursor::new(4),
                 event: ChatEvent::Edited {
                     message_id: MessageId::new(2).unwrap(),
                     content: "the cat".into(),
@@ -232,7 +232,7 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
                 },
             },
             SequencedEvent {
-                cursor: 5,
+                cursor: lobby_protocol::ChatCursor::new(5),
                 event: ChatEvent::Deleted {
                     message_id: MessageId::new(3).unwrap(),
                 },
@@ -250,7 +250,7 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
     // Duplicate cursor 4 is ignored; newer cursor 6 applies.
     d.fake
         .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
-            cursor: 4,
+            cursor: lobby_protocol::ChatCursor::new(4),
             event: ChatEvent::Edited {
                 message_id: MessageId::new(2).unwrap(),
                 content: "stale".into(),
@@ -259,7 +259,7 @@ async fn back_from_away_the_feed_shows_what_was_edited_and_deleted_meanwhile() {
         })));
     d.fake
         .emit(ConnEvent::Event(LiveEvent::Chat(SequencedEvent {
-            cursor: 6,
+            cursor: lobby_protocol::ChatCursor::new(6),
             event: ChatEvent::Edited {
                 message_id: MessageId::new(1).unwrap(),
                 content: "hi!".into(),

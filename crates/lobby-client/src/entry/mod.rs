@@ -892,7 +892,10 @@ mod tests {
         reach(&mut entry, "http://127.0.0.1:2", described("Lobby B"));
         entry.complete(asked, Done::Described(a, Ok(described("Lobby A"))), now);
         let view = entry.view(now);
-        assert_eq!(view.info.map(|i| i.name), Some("Lobby B".to_owned()));
+        assert_eq!(
+            view.info.map(|i| i.name.into_string()),
+            Some("Lobby B".to_owned())
+        );
     }
 
     fn refused(code: ErrorCode) -> ApiError {

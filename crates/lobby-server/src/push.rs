@@ -202,7 +202,7 @@ impl Pusher {
         };
         let token = sub.token;
         let wakeup = PushWakeup {
-            token: token.clone(),
+            token: lobby_protocol::PushToken::new(token.clone()),
             lobby_instance_id: instance_id.clone(),
             kind,
             message_id,
@@ -480,7 +480,7 @@ pub async fn upsert(
     let device_id = validate_device_id(&req.device_id)?;
     let url = validate_endpoint(&req.endpoint, app.pusher.allow_loopback())
         .map_err(ApiError::invalid_request)?;
-    let token = req.token.trim();
+    let token = req.token.expose().trim();
     if token.is_empty() || token.len() > limits::PUSH_TOKEN_MAX_LEN {
         return Err(ApiError::invalid_request("Invalid push token"));
     }

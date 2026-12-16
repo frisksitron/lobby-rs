@@ -25,8 +25,8 @@ use lobby_client::{
     copy, os_toast,
 };
 use lobby_protocol::{
-    BlobId, MessageId, NotificationLevel, PushSubscriptionRequest, RestMessageSend, Rid,
-    SessionTokens, SevenTvId,
+    BlobId, MessageId, MessageSend, NotificationLevel, PushSubscriptionRequest, PushToken,
+    SendNonce, SessionTokens, SevenTvId,
 };
 
 pub use crate::{
@@ -495,9 +495,9 @@ impl LobbyCore {
             .unwrap_or_default()
             .notification_level(&parsed);
         let req = PushSubscriptionRequest {
-            device_id,
-            endpoint,
-            token,
+            device_id: device_id.into(),
+            endpoint: endpoint.into(),
+            token: PushToken::new(token),
             level,
         };
         let task = self.client.put_push_subscription(&parsed, req);
@@ -633,13 +633,13 @@ impl LobbyCore {
             rand::random::<u64>(),
             rand::random::<u64>()
         );
-        let nonce: Rid =
+        let nonce: SendNonce =
             nonce_raw
                 .parse()
                 .map_err(|e: lobby_protocol::IdError| FfiError::Client {
                     detail: e.to_string(),
                 })?;
-        let body = RestMessageSend {
+        let body = MessageSend {
             nonce,
             content: trimmed.to_owned(),
             attachment_ids: Vec::new(),
@@ -689,7 +689,7 @@ impl LobbyCore {
             })?;
         Ok(MobileLobbyProbe {
             origin: parsed.as_str().to_owned(),
-            name: info.name,
+            name: info.name.into_string(),
             set_up: info.set_up,
             join_requests_enabled: info.join_requests_enabled,
             protocol_version: info.protocol_version,
