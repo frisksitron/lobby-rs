@@ -598,56 +598,78 @@ async fn chat_client_task(
     all_ready.wait().await;
 
     let mut local_latencies = Vec::with_capacity(2048);
-    let mut send_tick = tokio::time::interval(Duration::from_millis(interval_ms));
-    send_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut hb_tick = tokio::time::interval(Duration::from_millis(u64::from(hb_ms.max(100))));
     hb_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    // Spread sender phases evenly across the interval to avoid artificial lock-step spikes.
-    if is_sender && interval_ms > 1 {
-        let phase = (ix as u64 * 997) % interval_ms;
-        tokio::time::sleep(Duration::from_millis(phase)).await;
-        send_tick.reset();
-    }
 
-    let pad_len = payload_bytes.saturating_sub(STAMP_LEN);
-    let pad: String = "x".repeat(pad_len);
-    let mut seq = 0u64;
     let msg_url = format!("{base}{}", Operation::SendMessage.path());
     let hb_url = format!("{base}{}", gen_paths::connection_heartbeat(&conn_id));
+
+    // Run outgoing HTTP POSTs concurrently so draining the SSE stream never blocks on POST RTT,
+    // and drain each response body so reqwest reuses the HTTP/1.1 keep-alive socket.
+    let sender_task = if is_sender {
+        let http = http.clone();
+        let token = token.clone();
+        let counters = counters.clone();
+        let stop = stop.clone();
+        Some(tokio::spawn(async move {
+            let mut send_tick = tokio::time::interval(Duration::from_millis(interval_ms));
+            send_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            if interval_ms > 1 {
+                let phase = (ix as u64 * 997) % interval_ms;
+                tokio::time::sleep(Duration::from_millis(phase)).await;
+                send_tick.reset();
+            }
+            let pad_len = payload_bytes.saturating_sub(STAMP_LEN);
+            let pad: String = "x".repeat(pad_len);
+            let mut seq = 0u64;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = stop.cancelled() => break,
+                    _ = send_tick.tick() => {
+                        seq += 1;
+                        let rec = counters.recording.load(Ordering::Relaxed);
+                        let ts = now_us();
+                        let tag = if rec { "LBYB" } else { "WARM" };
+                        let content = format!("{tag}{ts:016X}{seq:016X}{pad}");
+                        let nonce = next_rid("chat", ix, seq);
+                        let body = RestMessageSend {
+                            content,
+                            nonce,
+                            attachment_ids: Vec::new(),
+                            reply_to: None,
+                        };
+                        match http.post(&msg_url).bearer_auth(&token).json(&body).send().await {
+                            Ok(resp) => {
+                                let ok = resp.status().is_success();
+                                let _ = resp.bytes().await;
+                                if ok {
+                                    if rec {
+                                        counters.messages_sent.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                } else {
+                                    counters.ws_errors.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                            Err(_) => {
+                                counters.ws_errors.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+    } else {
+        None
+    };
 
     loop {
         tokio::select! {
             biased;
             () = stop.cancelled() => break,
             _ = hb_tick.tick() => {
-                let _ = http.post(&hb_url).bearer_auth(&token).send().await;
-            }
-            _ = send_tick.tick(), if is_sender => {
-                seq += 1;
-                let rec = counters.recording.load(Ordering::Relaxed);
-                let ts = now_us();
-                let tag = if rec { "LBYB" } else { "WARM" };
-                let content = format!("{tag}{ts:016X}{seq:016X}{pad}");
-                let nonce = next_rid("chat", ix, seq);
-                let body = RestMessageSend {
-                    content,
-                    nonce,
-                    attachment_ids: Vec::new(),
-                    reply_to: None,
-                };
-                match http.post(&msg_url).bearer_auth(&token).json(&body).send().await {
-                    Ok(resp) if resp.status().is_success() => {
-                        if rec {
-                            counters.messages_sent.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    Ok(_) => {
-                        counters.ws_errors.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(_) => {
-                        counters.disconnects.fetch_add(1, Ordering::Relaxed);
-                        break;
-                    }
+                if let Ok(resp) = http.post(&hb_url).bearer_auth(&token).send().await {
+                    let _ = resp.bytes().await;
                 }
             }
             ev = stream.next_event() => match ev {
@@ -677,6 +699,10 @@ async fn chat_client_task(
                 }
             }
         }
+    }
+
+    if let Some(t) = sender_task {
+        t.abort();
     }
 
     if !local_latencies.is_empty() {
