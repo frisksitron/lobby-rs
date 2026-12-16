@@ -9,13 +9,12 @@ publish.workspace = true
 
 [features]
 # `lobby_client::testing`: test doubles for e2e and desktop tests.
-test-support = ["lobby-protocol/rand"]
+test-support = ["lobby-protocol/rand", "dep:fast_image_resize", "dep:yuvutils-rs"]
 
 [dependencies]
 lobby-protocol.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-tokio-rustls.workspace = true
 rustls-graviola.workspace = true
 reqwest.workspace = true
 futures-util.workspace = true
@@ -45,16 +44,20 @@ realfft.workspace = true
 socket2.workspace = true
 # Decoding attachments (`media_cache`) and re-encoding pasted bitmaps (`drafts`).
 image = { workspace = true, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+# Used by Windows Screen Share capture/decode and non-Windows test-support benches/tests.
+fast_image_resize = { workspace = true, optional = true }
+yuvutils-rs = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 keyring.workspace = true
-fast_image_resize.workspace = true
-yuvutils-rs.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
+tokio-rustls.workspace = true
 webpki-roots.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+fast_image_resize.workspace = true
+yuvutils-rs.workspace = true
 windows-capture.workspace = true
 # Direct3D 11 and DXGI for Screen Share's GPU path (`media::gpu`), Media Foundation for its
 # hardware encoder (`media::mf`) and the Viewer's decoder (`media::mf_decode`). The microphone's

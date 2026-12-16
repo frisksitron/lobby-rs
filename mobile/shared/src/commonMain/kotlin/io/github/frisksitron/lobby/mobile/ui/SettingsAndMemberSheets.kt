@@ -222,6 +222,7 @@ internal fun MembersAndSettingsSheet(
                                 member = member,
                                 isMe = member.id == snapshot.meId,
                                 inVoiceGroup = false,
+                                screenShareEnabled = snapshot.capabilities.screenShare,
                                 onClick = {
                                     haptics(HapticKind.TICK)
                                     onDismiss()
@@ -241,6 +242,7 @@ internal fun MembersAndSettingsSheet(
                                 member = member,
                                 isMe = member.id == snapshot.meId,
                                 inVoiceGroup = false,
+                                screenShareEnabled = snapshot.capabilities.screenShare,
                                 onClick = {
                                     haptics(HapticKind.TICK)
                                     onDismiss()
@@ -357,10 +359,19 @@ internal fun MembersAndSettingsSheet(
                         },
                     )
 
-                    HorizontalDivider(color = LobbyColors.Border)
+                    if (!snapshot.capabilities.push) {
+                        Text(
+                            text = "Background push notifications are not enabled on this Lobby.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LobbyColors.MutedForeground,
+                        )
+                    }
 
-                    // Voice DSP settings (live mid-call via shared DspControl) + Voice stats
-                    SettingsEyebrow("VOICE")
+                    if (snapshot.capabilities.voice) {
+                        HorizontalDivider(color = LobbyColors.Border)
+
+                        // Voice DSP settings (live mid-call via shared DspControl) + Voice stats
+                        SettingsEyebrow("VOICE")
                     SettingsSwitchRow(
                         icon = LobbyIcons.Volume2,
                         label = "Cancel echo from speakers",
@@ -451,6 +462,7 @@ internal fun MembersAndSettingsSheet(
                             style = MaterialTheme.typography.labelSmall,
                             color = LobbyColors.MutedForeground,
                         )
+                    }
                     }
 
                     // Owner Lobby banner controls
@@ -809,6 +821,7 @@ internal fun MemberCardSheet(
     isMe: Boolean,
     meIsOwner: Boolean,
     ownerActing: Boolean,
+    voiceEnabled: Boolean = true,
     onSetVolume: (Int) -> Unit,
     onMakeOwner: () -> Unit,
     onRemoveMember: () -> Unit,
@@ -898,7 +911,7 @@ internal fun MemberCardSheet(
                 color = LobbyColors.MutedForeground,
             )
 
-            if (!isMe) {
+            if (!isMe && voiceEnabled) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

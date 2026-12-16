@@ -5,16 +5,16 @@ use std::{
 };
 
 use lobby_client::{
-    ClientStore, DraftId, DraftState, History, LobbyOrigin, MediaPath, Older, Phase, SignedOutWhy,
-    Snapshot, VoicePhase, day_label, local_stamp, today,
+    Capabilities, ClientStore, DraftId, DraftState, History, LobbyOrigin, MediaPath, Older, Phase,
+    SignedOutWhy, Snapshot, VoicePhase, day_label, local_stamp, today,
 };
 use lobby_protocol::{EVERYONE, Message, Presence, Username, content, parse_seventv_reaction};
 
 use super::{
-    MobileAccessRequest, MobileAttachment, MobileDraftAttachment, MobileDraftStatus, MobileEmote,
-    MobileHistoryStatus, MobileMember, MobileMessage, MobilePendingAttachment,
-    MobilePendingMessage, MobilePhase, MobilePresence, MobileReaction, MobileSearchState,
-    MobileSessionSnapshot, MobileVoicePhase, MobileVoiceState,
+    MobileAccessRequest, MobileAttachment, MobileCapabilities, MobileDraftAttachment,
+    MobileDraftStatus, MobileEmote, MobileHistoryStatus, MobileMember, MobileMessage,
+    MobilePendingAttachment, MobilePendingMessage, MobilePhase, MobilePresence, MobileReaction,
+    MobileSearchState, MobileSessionSnapshot, MobileVoicePhase, MobileVoiceState,
 };
 use crate::lock;
 
@@ -454,6 +454,13 @@ pub(super) fn project(
         .map(|l| l.upload_max_bytes)
         .or_else(|| saved_lobby.as_ref().map(|l| l.upload_max_bytes))
         .unwrap_or(0);
+    let capabilities: MobileCapabilities = if state.lobby.is_some() {
+        state.capabilities.into()
+    } else if let Some(saved) = saved_lobby.as_ref() {
+        Capabilities::from_advertised(&saved.capabilities).into()
+    } else {
+        MobileCapabilities::default()
+    };
 
     let emotes = state
         .emotes
@@ -486,6 +493,7 @@ pub(super) fn project(
         lobby_name,
         lobby_icon_blob_id,
         upload_max_bytes,
+        capabilities,
         me_id,
         me_username,
         me_email,

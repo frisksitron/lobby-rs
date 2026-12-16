@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -274,6 +274,8 @@ pub(crate) struct Signals {
     pub(crate) identified_presence: ReportedPresence,
     /// The Session's current chat sync cursor, sent as `Last-Event-ID` on `GET /api/v1/events`.
     pub(crate) sync: std::sync::Mutex<Option<SyncCursor>>,
+    /// True from `ReadySync::Reset` until `ReadyReset` succeeds, blocking stale cursor restores.
+    pub(crate) reset_pending: AtomicBool,
 }
 
 /// The presence reported when opening the active SSE stream (`None` while disconnected).
@@ -441,6 +443,9 @@ impl Connection {
     }
 
     pub(crate) fn set_sync(&self, sync: Option<SyncCursor>) {
+        if self.signals.reset_pending.load(Ordering::SeqCst) {
+            return;
+        }
         *self.signals.sync.lock().expect("sync cursor") = sync;
     }
 
@@ -489,7 +494,10 @@ enum End {
 }
 
 enum SessionEnd {
-    Closed(CloseOutcome),
+    Closed {
+        outcome: CloseOutcome,
+        token: AccessToken,
+    },
     Dead,
     NeedsAuth,
 }
@@ -779,9 +787,17 @@ impl Actor {
         match ready_sync {
             ReadySync::Reset => {
                 // Rule 3: never send a stale pre-reset cursor as Last-Event-ID while resetting.
+                self.signals.reset_pending.store(true, Ordering::SeqCst);
                 *self.signals.sync.lock().expect("sync cursor") = None;
                 match self
-                    .finish_reset(&mut reader, snapshot, socket, stale_after)
+                    .finish_reset(
+                        &mut reader,
+                        &conn_id,
+                        snapshot,
+                        socket,
+                        heartbeat,
+                        stale_after,
+                    )
                     .await?
                 {
                     ResetOutcome::Done => {}
@@ -804,6 +820,7 @@ impl Actor {
                 }
             }
             ReadySync::Delta { through } => {
+                self.signals.reset_pending.store(false, Ordering::SeqCst);
                 self.socket.store(socket, Ordering::SeqCst);
                 self.emit(ConnEvent::Event(LiveEvent::ReadyDelta {
                     ready: Box::new(snapshot),
@@ -817,11 +834,18 @@ impl Actor {
         info!(conn_id = %conn_id, "sse connected");
         let identified = Instant::now();
         let ended = self
-            .session(&mut reader, conn_id.clone(), socket, heartbeat, stale_after)
+            .session(
+                &mut reader,
+                conn_id.clone(),
+                token,
+                socket,
+                heartbeat,
+                stale_after,
+            )
             .await;
         let up_for = identified.elapsed();
         match ended {
-            Ok(SessionEnd::Closed(outcome)) => Ok(End::Closed {
+            Ok(SessionEnd::Closed { outcome, token }) => Ok(End::Closed {
                 outcome,
                 token,
                 up_for: Some(up_for),
@@ -865,8 +889,10 @@ impl Actor {
     async fn finish_reset(
         &mut self,
         reader: &mut SseReader,
+        conn_id: &ConnId,
         ready: ReadySnapshot,
         socket: u64,
+        heartbeat_interval: Duration,
         stale_after: Duration,
     ) -> Result<ResetOutcome, Gone> {
         let api = self.api.clone();
@@ -874,7 +900,10 @@ impl Actor {
             Box::pin(async move { api.messages(Page::Latest, limits::HISTORY_DEFAULT).await });
         let mut buffered: Vec<LiveEvent> = Vec::new();
         let mut chat_buffered: usize = 0;
+        let max_total_buffered = limits::SYNC_DELTA_MAX * 4;
         let deadline = Instant::now() + stale_after.max(Duration::from_secs(30));
+        let mut next_hb = Instant::now() + heartbeat_interval;
+        let mut hb_flight: Option<BoxFuture<'static, Result<AccessToken, ApiError>>> = None;
 
         let page = loop {
             tokio::select! {
@@ -890,6 +919,24 @@ impl Actor {
                         return Ok(ResetOutcome::Failed);
                     }
                 },
+                () = sleep_until(next_hb), if hb_flight.is_none() => {
+                    let api = self.api.clone();
+                    let cid = conn_id.clone();
+                    hb_flight = Some(Box::pin(async move { api.heartbeat(&cid, REFRESH_LEAD).await }));
+                }
+                hb_res = async { hb_flight.as_mut().expect("guarded").await }, if hb_flight.is_some() => {
+                    hb_flight = None;
+                    match hb_res {
+                        Ok(_) => next_hb = Instant::now() + heartbeat_interval,
+                        Err(e) if e.kind == ApiKind::SessionExpired => {
+                            return Ok(ResetOutcome::NeedsAuth);
+                        }
+                        Err(e) if e.kind == ApiKind::Server(ErrorCode::ConnectionClosed) => {
+                            return Ok(ResetOutcome::Closed(CloseOutcome::UnexpectedEof));
+                        }
+                        Err(_) => next_hb = Instant::now() + heartbeat_interval.min(REFRESH_RETRY),
+                    }
+                }
                 next = reader.next() => match next {
                     Ok(Some(SseItem::Event(ev))) => match sse::classify(ev) {
                         ClassifiedSse::Live(live) => {
@@ -902,6 +949,10 @@ impl Actor {
                                     );
                                     return Ok(ResetOutcome::Dead);
                                 }
+                            }
+                            if buffered.len() >= max_total_buffered {
+                                warn!("reset sync total buffer exceeded cap; reconnecting");
+                                return Ok(ResetOutcome::Dead);
                             }
                             buffered.push(live);
                         }
@@ -925,6 +976,11 @@ impl Actor {
         };
 
         let page_cursor = page.cursor;
+        *self.signals.sync.lock().expect("sync cursor") = Some(SyncCursor {
+            instance_id: ready.lobby.instance_id.clone(),
+            cursor: page_cursor,
+        });
+        self.signals.reset_pending.store(false, Ordering::SeqCst);
         self.socket.store(socket, Ordering::SeqCst);
         self.emit(ConnEvent::Event(LiveEvent::ReadyReset {
             ready: Box::new(ready),
@@ -964,6 +1020,7 @@ impl Actor {
         &mut self,
         reader: &mut SseReader,
         conn_id: ConnId,
+        mut current_token: AccessToken,
         socket: u64,
         heartbeat_interval: Duration,
         stale_after: Duration,
@@ -974,7 +1031,7 @@ impl Actor {
         let mut probe_deadline: Option<Instant> = None;
         let mut probe_queued = false;
         let mut next_hb = self.next_heartbeat_at(heartbeat_interval).await;
-        let mut hb_flight: Option<BoxFuture<'static, Result<(), ApiError>>> = None;
+        let mut hb_flight: Option<BoxFuture<'static, Result<AccessToken, ApiError>>> = None;
 
         let mut pending_serial: VecDeque<QueuedSerial> = VecDeque::new();
         let mut serial_flight: Option<SerialFuture> = None;
@@ -1001,7 +1058,10 @@ impl Actor {
                 }
                 () = conn_closed.notified() => {
                     info!("a REST command received 410 ConnectionClosed; reconnecting");
-                    break SessionEnd::Closed(CloseOutcome::UnexpectedEof);
+                    break SessionEnd::Closed {
+                        outcome: CloseOutcome::UnexpectedEof,
+                        token: current_token,
+                    };
                 }
                 next = reader.next() => {
                     last_frame = Instant::now();
@@ -1019,21 +1079,35 @@ impl Actor {
                             ClassifiedSse::Pong => {}
                             ClassifiedSse::Closed(reason) => {
                                 info!(?reason, "server closed the SSE stream");
-                                break SessionEnd::Closed(CloseOutcome::Reason(reason));
+                                break SessionEnd::Closed {
+                                    outcome: CloseOutcome::Reason(reason),
+                                    token: current_token,
+                                };
                             }
                             ClassifiedSse::Ready(_) => {
                                 debug!("unexpected duplicate ready ignored");
                             }
                         },
                         Ok(Some(SseItem::Ignored)) => {}
-                        Ok(None) => break SessionEnd::Closed(CloseOutcome::UnexpectedEof),
+                        Ok(None) => {
+                            break SessionEnd::Closed {
+                                outcome: CloseOutcome::UnexpectedEof,
+                                token: current_token,
+                            };
+                        }
                         Err(SseReadError::Oversized) => {
                             warn!("SSE event exceeded size limit");
-                            break SessionEnd::Closed(CloseOutcome::UnexpectedEof);
+                            break SessionEnd::Closed {
+                                outcome: CloseOutcome::UnexpectedEof,
+                                token: current_token,
+                            };
                         }
                         Err(SseReadError::Transport(e)) => {
                             warn!(error = %e, "SSE stream lost");
-                            break SessionEnd::Closed(CloseOutcome::UnexpectedEof);
+                            break SessionEnd::Closed {
+                                outcome: CloseOutcome::UnexpectedEof,
+                                token: current_token,
+                            };
                         }
                     }
                 }
@@ -1081,7 +1155,10 @@ impl Actor {
                         if e.kind == ApiKind::Server(ErrorCode::ConnectionClosed) {
                             info!("serial REST command got 410 ConnectionClosed; reconnecting");
                             pending_serial.clear();
-                            break SessionEnd::Closed(CloseOutcome::UnexpectedEof);
+                            break SessionEnd::Closed {
+                                outcome: CloseOutcome::UnexpectedEof,
+                                token: current_token,
+                            };
                         }
                         if e.kind == ApiKind::Timeout
                             && !retried
@@ -1135,7 +1212,8 @@ impl Actor {
                 hb_res = async { hb_flight.as_mut().expect("guarded").await }, if hb_flight.is_some() => {
                     hb_flight = None;
                     match hb_res {
-                        Ok(()) => {
+                        Ok(used_token) => {
+                            current_token = used_token;
                             if probe_queued {
                                 probe_queued = false;
                                 let api = self.api.clone();
@@ -1147,7 +1225,10 @@ impl Actor {
                         }
                         Err(e) if e.kind == ApiKind::Server(ErrorCode::ConnectionClosed) => {
                             info!("heartbeat received 410 ConnectionClosed; reconnecting");
-                            break SessionEnd::Closed(CloseOutcome::UnexpectedEof);
+                            break SessionEnd::Closed {
+                                outcome: CloseOutcome::UnexpectedEof,
+                                token: current_token,
+                            };
                         }
                         Err(e) if e.kind == ApiKind::SessionExpired => {
                             info!("heartbeat refresh rejected: session expired");

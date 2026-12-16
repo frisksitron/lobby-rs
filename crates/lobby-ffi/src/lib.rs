@@ -18,9 +18,9 @@ use std::{
 };
 
 use lobby_client::{
-    Client, ClientStore, Compressor, CompressorAmount, DspConfig, DspControl, EmoteCache,
-    HttpPolicy, LobbyOrigin, MediaCache, NoiseEngine, NoiseSuppression, Paths, SevenTvEmote,
-    SevenTvLookup, TokenStore, TokenStoreError, Variant,
+    Capabilities, Client, ClientStore, Compressor, CompressorAmount, DspConfig, DspControl,
+    EmoteCache, HttpPolicy, LobbyOrigin, MediaCache, NoiseEngine, NoiseSuppression, Paths,
+    SevenTvEmote, SevenTvLookup, TokenStore, TokenStoreError, Variant,
     banner::{BannerFraming, BannerSource},
     copy, os_toast,
 };
@@ -35,11 +35,11 @@ pub use crate::{
         MobileResend, MobileSaid, MobileSaidKind, MobileStage,
     },
     session::{
-        MobileAccessRequest, MobileAttachment, MobileDraftAttachment, MobileDraftStatus,
-        MobileEmote, MobileHistoryStatus, MobileMember, MobileMessage, MobilePendingAttachment,
-        MobilePendingMessage, MobilePhase, MobilePresence, MobileReaction, MobileSearchState,
-        MobileSession, MobileSessionEvent, MobileSessionSnapshot, MobileVoicePhase,
-        MobileVoiceState, SessionListener,
+        MobileAccessRequest, MobileAttachment, MobileCapabilities, MobileDraftAttachment,
+        MobileDraftStatus, MobileEmote, MobileHistoryStatus, MobileMember, MobileMessage,
+        MobilePendingAttachment, MobilePendingMessage, MobilePhase, MobilePresence, MobileReaction,
+        MobileSearchState, MobileSession, MobileSessionEvent, MobileSessionSnapshot,
+        MobileVoicePhase, MobileVoiceState, SessionListener,
     },
 };
 
@@ -141,6 +141,7 @@ pub struct MobileLobby {
     pub name: String,
     pub icon_blob_id: Option<String>,
     pub upload_max_bytes: u64,
+    pub capabilities: MobileCapabilities,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -222,6 +223,7 @@ pub struct MobileLobbyProbe {
     pub set_up: bool,
     pub join_requests_enabled: bool,
     pub protocol_version: u32,
+    pub capabilities: MobileCapabilities,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -301,6 +303,7 @@ impl LobbyCore {
                 name: lobby.name,
                 icon_blob_id: lobby.icon.map(|id| id.as_str().to_owned()),
                 upload_max_bytes: lobby.upload_max_bytes,
+                capabilities: Capabilities::from_advertised(&lobby.capabilities).into(),
             })
             .collect()
     }
@@ -607,7 +610,7 @@ impl LobbyCore {
         }))
     }
 
-    /// Sends a quick reply over REST without opening a WebSocket (used by Android inline reply).
+    /// Sends a quick reply over REST without opening an SSE stream (used by Android inline reply).
     pub fn send_quick_reply(
         &self,
         origin: String,
@@ -690,6 +693,7 @@ impl LobbyCore {
             set_up: info.set_up,
             join_requests_enabled: info.join_requests_enabled,
             protocol_version: info.protocol_version,
+            capabilities: Capabilities::from_advertised(&info.capabilities).into(),
         })
     }
 

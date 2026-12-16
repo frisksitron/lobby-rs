@@ -10,7 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 
-/** Handles inline reply actions directly from an Android notification without opening a WS. */
+/** Handles inline reply actions directly from an Android notification without opening an SSE stream. */
 class NotificationReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val replyText = RemoteInput.getResultsFromIntent(intent)

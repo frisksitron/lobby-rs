@@ -473,6 +473,12 @@ impl ApiClient {
             .await
     }
 
+    async fn post_no_body(&self, path: &str) -> Result<(), ApiError> {
+        let url = self.origin.http_url(path);
+        self.authed(|token| empty(self.http.post(&url).bearer_auth(token.expose())))
+            .await
+    }
+
     async fn post_empty<B: Serialize>(&self, path: &str, body: &B) -> Result<(), ApiError> {
         let url = self.origin.http_url(path);
         self.authed(|token| empty(self.http.post(&url).bearer_auth(token.expose()).json(body)))
@@ -558,12 +564,21 @@ impl ApiClient {
     }
 
     /// Unified heartbeat + live re-auth (`POST /api/v1/connections/{connId}/heartbeat`).
-    pub async fn heartbeat(&self, conn_id: &ConnId, lead: Duration) -> Result<(), ApiError> {
+    pub async fn heartbeat(
+        &self,
+        conn_id: &ConnId,
+        lead: Duration,
+    ) -> Result<AccessToken, ApiError> {
         let url = self
             .origin
             .http_url(&gen_paths::connection_heartbeat(conn_id));
         self.authed_with_lead(lead, |token| {
-            empty(self.http.post(&url).bearer_auth(token.expose()))
+            let used = token.clone();
+            let req = self.http.post(&url).bearer_auth(token.expose());
+            async move {
+                empty(req).await?;
+                Ok(used)
+            }
         })
         .await
     }
@@ -739,21 +754,17 @@ impl ApiClient {
     }
 
     pub async fn vouch(&self, id: &AccessRequestId) -> Result<(), ApiError> {
-        self.post_empty(&gen_paths::vouch_access_request(id), &serde_json::json!({}))
+        self.post_no_body(&gen_paths::vouch_access_request(id))
             .await
     }
 
     pub async fn decline(&self, id: &AccessRequestId) -> Result<(), ApiError> {
-        self.post_empty(
-            &gen_paths::decline_access_request(id),
-            &serde_json::json!({}),
-        )
-        .await
+        self.post_no_body(&gen_paths::decline_access_request(id))
+            .await
     }
 
     pub async fn remove_member(&self, user: &UserId) -> Result<(), ApiError> {
-        self.post_empty(&gen_paths::remove_member(user), &serde_json::json!({}))
-            .await
+        self.post_no_body(&gen_paths::remove_member(user)).await
     }
 
     pub async fn transfer_ownership(&self, user: &UserId) -> Result<(), ApiError> {

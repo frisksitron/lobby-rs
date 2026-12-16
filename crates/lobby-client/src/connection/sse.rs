@@ -68,17 +68,9 @@ impl SseReader {
                 continue;
             }
             if self.eof {
-                if !self.buf.is_empty() {
-                    let mut line_bytes = std::mem::take(&mut self.buf);
-                    if line_bytes.last() == Some(&b'\r') {
-                        line_bytes.pop();
-                    }
-                    let line = String::from_utf8_lossy(&line_bytes);
-                    let _ = self.feed_line(&line)?;
-                }
-                if let Some(item) = self.dispatch_buffered() {
-                    return Ok(Some(item));
-                }
+                // Per WHATWG SSE, an incomplete frame without a terminating blank line at EOF
+                // is discarded rather than dispatched.
+                self.buf.clear();
                 return Ok(None);
             }
             match self.res.chunk().await? {

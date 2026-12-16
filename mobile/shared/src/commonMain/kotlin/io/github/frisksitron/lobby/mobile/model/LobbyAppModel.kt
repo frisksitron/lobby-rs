@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import uniffi.lobby_ffi.EntryListener
 import uniffi.lobby_ffi.LobbyCore
 import uniffi.lobby_ffi.MobileAttachment
+import uniffi.lobby_ffi.MobileCapabilities
 import uniffi.lobby_ffi.MobileEntry
 import uniffi.lobby_ffi.MobileEntryStep
 import uniffi.lobby_ffi.MobileEntryView
@@ -124,6 +125,9 @@ class LobbyAppModel : ViewModel() {
 
     @Volatile
     private var sessionGen: Long = 0L
+
+    @Volatile
+    private var pushSyncedSessionGen: Long = -1L
     private val stopNetworkMonitor: () -> Unit
     private val stopPushTokenMonitor: () -> Unit
     private val stopNavigationMonitor: () -> Unit
@@ -313,6 +317,10 @@ class LobbyAppModel : ViewModel() {
     }
 
     fun removeSavedLobby(origin: String) {
+        val pushEnabled = _state.value.savedLobbies
+            .firstOrNull { it.origin == origin }
+            ?.capabilities
+            ?.push == true
         val deviceId = pushDeviceId()
         lastSnapshots.remove(origin)
         _state.update {
@@ -322,7 +330,9 @@ class LobbyAppModel : ViewModel() {
             )
         }
         viewModelScope.launch(Dispatchers.Default) {
-            runCatching { core.unregisterPushSubscription(origin, deviceId) }
+            if (pushEnabled) {
+                runCatching { core.unregisterPushSubscription(origin, deviceId) }
+            }
             runCatching { core.removeSavedLobby(origin) }
             _state.update { it.copy(savedLobbies = core.savedLobbies().toImmutableList()) }
         }
@@ -476,7 +486,9 @@ class LobbyAppModel : ViewModel() {
         _state.update { it.copy(notificationLevels = it.notificationLevels + (origin to level)) }
         viewModelScope.launch(Dispatchers.Default) {
             runCatching { core.setNotificationLevel(origin, level) }
-            syncPushForLobby(origin)
+            if (lobbySupportsPush(origin)) {
+                syncPushForLobby(origin)
+            }
         }
     }
 
@@ -561,6 +573,8 @@ class LobbyAppModel : ViewModel() {
     }
 
     fun searchSevenTv(query: String) {
+        val snap = (_state.value.screen as? AppScreen.Chat)?.snapshot
+        if (snap == null || !snap.capabilities.emotes7tv) return
         val trimmed = query.trim()
         _state.update {
             it.copy(
@@ -628,6 +642,8 @@ class LobbyAppModel : ViewModel() {
     }
 
     fun addSevenTvEmote(emote: MobileSevenTvEmote, customName: String? = null) {
+        val snap = (_state.value.screen as? AppScreen.Chat)?.snapshot
+        if (snap == null || !snap.capabilities.emotes7tv) return
         val name = (customName?.trim()?.takeIf { it.isNotEmpty() } ?: emote.sanitizedName ?: emote.name).trim()
         viewModelScope.launch(Dispatchers.Default) {
             runCatching {
@@ -645,6 +661,8 @@ class LobbyAppModel : ViewModel() {
     }
 
     fun removeEmote(name: String) {
+        val snap = (_state.value.screen as? AppScreen.Chat)?.snapshot
+        if (snap == null || !snap.capabilities.emotes7tv) return
         viewModelScope.launch(Dispatchers.Default) {
             runCatching { activeSession?.removeEmote(name) }
                 .onSuccess { emitToast("Removed :$name:") }
@@ -663,6 +681,17 @@ class LobbyAppModel : ViewModel() {
         ingestPendingShareIfAny()
     }
 
+    private fun lobbySupportsPush(origin: String): Boolean {
+        val active = (_state.value.screen as? AppScreen.Chat)?.snapshot
+        if (active != null && active.origin == origin) {
+            return active.capabilities.push
+        }
+        return _state.value.savedLobbies
+            .firstOrNull { it.origin == origin }
+            ?.capabilities
+            ?.push == true
+    }
+
     private fun syncPushForLobby(origin: String) {
         val (endpoint, token) = pushRegistration() ?: return
         val deviceId = pushDeviceId()
@@ -677,6 +706,7 @@ class LobbyAppModel : ViewModel() {
         viewModelScope.launch(Dispatchers.Default) {
             val lobbies = runCatching { core.savedLobbies() }.getOrDefault(emptyList())
             lobbies.forEach { lobby ->
+                if (!lobby.capabilities.push) return@forEach
                 val hasTokens = runCatching { core.hasSession(lobby.origin) }.getOrDefault(false)
                 if (hasTokens) {
                     runCatching { core.syncPushSubscription(lobby.origin, deviceId, endpoint, token) }
@@ -742,7 +772,9 @@ class LobbyAppModel : ViewModel() {
 
     fun joinVoice() {
         val session = activeSession ?: return
-        val lobbyName = (_state.value.screen as? AppScreen.Chat)?.snapshot?.lobbyName ?: "Lobby"
+        val snap = (_state.value.screen as? AppScreen.Chat)?.snapshot ?: return
+        if (!snap.capabilities.voice) return
+        val lobbyName = snap.lobbyName ?: "Lobby"
         _state.update { it.copy(voiceNotice = null) }
         voicePlatform.ensureMicPermission(
             onGranted = {
@@ -881,6 +913,7 @@ class LobbyAppModel : ViewModel() {
         setActiveLobbyOrigin(null)
         val session = activeSession ?: return
         val origin = session.origin()
+        val pushEnabled = lobbySupportsPush(origin)
         val deviceId = pushDeviceId()
         lastSnapshots.remove(origin)
         activeSession = null
@@ -892,7 +925,9 @@ class LobbyAppModel : ViewModel() {
             )
         }
         viewModelScope.launch(Dispatchers.Default) {
-            runCatching { core.unregisterPushSubscription(origin, deviceId) }
+            if (pushEnabled) {
+                runCatching { core.unregisterPushSubscription(origin, deviceId) }
+            }
             runCatching { session.signOut() }
             _state.update { it.copy(savedLobbies = core.savedLobbies().toImmutableList()) }
         }
@@ -926,7 +961,6 @@ class LobbyAppModel : ViewModel() {
                 seenBeforeByOrigin = it.seenBeforeByOrigin + (origin to seenBefore),
             )
         }
-        syncPushForLobby(origin)
         runCatching {
             core.connectLobby(
                 origin = origin,
@@ -935,6 +969,13 @@ class LobbyAppModel : ViewModel() {
                         if (mySessionGen != sessionGen) return
                         cacheSnapshot(snapshot)
                         syncVoiceFromSnapshot(snapshot)
+                        if (snapshot.phase == MobilePhase.CONNECTED &&
+                            snapshot.capabilities.push &&
+                            pushSyncedSessionGen != mySessionGen
+                        ) {
+                            pushSyncedSessionGen = mySessionGen
+                            syncPushForLobby(origin)
+                        }
                         _state.update {
                             it.copy(
                                 screen = AppScreen.Chat(snapshot),
@@ -1146,6 +1187,7 @@ class LobbyAppModel : ViewModel() {
             lobbyName = saved?.name,
             lobbyIconBlobId = saved?.iconBlobId,
             uploadMaxBytes = saved?.uploadMaxBytes ?: 0uL,
+            capabilities = saved?.capabilities ?: defaultCapabilities(),
             meId = null,
             meUsername = null,
             meEmail = null,
@@ -1177,6 +1219,14 @@ class LobbyAppModel : ViewModel() {
             current.copy(screen = AppScreen.Chat(transform(chat.snapshot)))
         }
     }
+
+    private fun defaultCapabilities() = MobileCapabilities(
+        emotes7tv = false,
+        push = false,
+        voice = false,
+        screenShare = false,
+        ink = false,
+    )
 
     private fun idleVoiceState() = MobileVoiceState(
         phase = MobileVoicePhase.IDLE,

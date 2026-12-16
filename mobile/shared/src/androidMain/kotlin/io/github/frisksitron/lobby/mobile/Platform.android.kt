@@ -721,7 +721,7 @@ actual fun showLobbyNotification(
             .addMessage(body, System.currentTimeMillis(), sender)
         builder.setStyle(style)
 
-        // Inline Reply directly from the notification shade over REST (never kicks desktop WS).
+        // Inline Reply directly from the notification shade over REST (never kicks desktop session).
         val remoteInput = RemoteInput.Builder(NotificationReplyReceiver.KEY_TEXT_REPLY)
             .setLabel("Reply")
             .build()

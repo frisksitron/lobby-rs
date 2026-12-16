@@ -6,9 +6,9 @@ use std::{
 };
 
 use lobby_client::{
-    AttachError, Client, ClientStore, DeviceChoice, DraftId, DraftSource, DspControl, Intent,
-    LobbyOrigin, MediaConfig, MicLevel, OwnerAction, SessionHandle, StoredSession, SystemDevices,
-    UiEffect, Volume,
+    AttachError, Capabilities, Client, ClientStore, DeviceChoice, DraftId, DraftSource, DspControl,
+    Intent, LobbyOrigin, MediaConfig, MicLevel, OwnerAction, SessionHandle, StoredSession,
+    SystemDevices, UiEffect, Volume,
     banner::{BannerFraming, BannerSource},
     os_toast,
 };
@@ -231,6 +231,27 @@ pub struct MobileVoiceState {
     pub media_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Record)]
+pub struct MobileCapabilities {
+    pub emotes_7tv: bool,
+    pub push: bool,
+    pub voice: bool,
+    pub screen_share: bool,
+    pub ink: bool,
+}
+
+impl From<Capabilities> for MobileCapabilities {
+    fn from(caps: Capabilities) -> Self {
+        Self {
+            emotes_7tv: caps.emotes_7tv,
+            push: caps.push,
+            voice: caps.voice,
+            screen_share: caps.screen_share,
+            ink: caps.ink,
+        }
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct MobileSessionSnapshot {
     pub origin: String,
@@ -239,6 +260,7 @@ pub struct MobileSessionSnapshot {
     pub lobby_name: Option<String>,
     pub lobby_icon_blob_id: Option<String>,
     pub upload_max_bytes: u64,
+    pub capabilities: MobileCapabilities,
     pub me_id: Option<String>,
     pub me_username: Option<String>,
     pub me_email: Option<String>,

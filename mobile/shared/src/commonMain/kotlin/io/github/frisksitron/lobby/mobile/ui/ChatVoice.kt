@@ -347,6 +347,7 @@ internal fun VoiceSection(
                                 inVoiceGroup = true,
                                 localInVoice = active,
                                 connecting = member.id == snapshot.meId && voice.phase == MobileVoicePhase.JOINING,
+                                screenShareEnabled = snapshot.capabilities.screenShare,
                                 onClick = { onMemberClick(member) },
                             )
                         }
@@ -402,6 +403,7 @@ internal fun MemberBannerRow(
     inVoiceGroup: Boolean,
     localInVoice: Boolean = false,
     connecting: Boolean = false,
+    screenShareEnabled: Boolean = true,
     onClick: (() -> Unit)? = null,
 ) {
     val banner = rememberBannerBitmap(origin, member.avatarBlobId)
@@ -468,7 +470,7 @@ internal fun MemberBannerRow(
                 modifier = Modifier.weight(1f),
             )
 
-            if (member.sharingScreen) {
+            if (screenShareEnabled && member.sharingScreen) {
                 Surface(
                     color = LobbyColors.LiveRed.copy(alpha = 0.25f),
                     shape = RoundedCornerShape(6.dp),

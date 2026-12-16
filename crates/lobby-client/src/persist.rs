@@ -74,6 +74,8 @@ pub struct Lobby {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<BlobId>,
     pub upload_max_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +101,7 @@ impl Persisted {
             name: info.name.clone(),
             icon: info.icon.clone(),
             upload_max_bytes: info.upload_max_bytes,
+            capabilities: info.capabilities.clone(),
         };
         match self.lobbies.iter_mut().find(|l| &l.origin == origin) {
             Some(known) if *known == entry => Upserted::Same,

@@ -72,10 +72,13 @@ impl LobbyView {
                 self.toggle_fullscreen(window, cx);
             }
             Drawing => {
+                let state = self.session.read(cx).state().ok_or(Refused::Lobby)?;
+                if !state.capabilities.ink {
+                    return Err(Refused::State("This Lobby doesn't support drawing."));
+                }
                 if self.drawing_blocked().is_some() {
                     return Err(Refused::State("Your screen is not ready for drawing."));
                 }
-                let state = self.session.read(cx).state().ok_or(Refused::Lobby)?;
                 let share =
                     state
                         .me

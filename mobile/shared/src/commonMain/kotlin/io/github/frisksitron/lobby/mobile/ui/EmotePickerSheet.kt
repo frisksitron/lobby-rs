@@ -74,6 +74,7 @@ private enum class PickerTab(val label: String) {
 internal fun UnifiedEmotePickerSheet(
     title: String,
     emotes: List<MobileEmote>,
+    emotes7tvEnabled: Boolean = true,
     activeEmojis: Set<String> = emptySet(),
     sevenTvResults: List<MobileSevenTvEmote>,
     sevenTvLoading: Boolean,
@@ -93,21 +94,34 @@ internal fun UnifiedEmotePickerSheet(
     var manageMode by remember { mutableStateOf(false) }
     var sevenTvQuery by remember { mutableStateOf("") }
 
-    LaunchedEffect(addMode, sevenTvQuery) {
-        if (!addMode) return@LaunchedEffect
+    LaunchedEffect(addMode, sevenTvQuery, emotes7tvEnabled) {
+        if (!emotes7tvEnabled || !addMode) return@LaunchedEffect
         if (sevenTvQuery.isNotBlank()) {
             delay(250L)
         }
         onSearchSevenTv(sevenTvQuery)
     }
 
+    val effectiveAddMode = emotes7tvEnabled && addMode
+    val effectiveManageMode = emotes7tvEnabled && manageMode
+    val effectiveTab = if (!emotes7tvEnabled && activeTab == PickerTab.SEVENTV) PickerTab.ALL else activeTab
+    val availableTabs = remember(emotes7tvEnabled) {
+        if (emotes7tvEnabled) PickerTab.entries else PickerTab.entries.filter { it != PickerTab.SEVENTV }
+    }
+
     val existingIds = remember(emotes) { emotes.map { it.sevenTvId }.toSet() }
     val q = filter.trim().lowercase()
-    val filtered7tv = remember(emotes, q) {
-        if (q.isEmpty()) emotes else emotes.filter { it.name.lowercase().contains(q) }
+    val filtered7tv = remember(emotes, q, emotes7tvEnabled) {
+        if (!emotes7tvEnabled) {
+            emptyList()
+        } else if (q.isEmpty()) {
+            emotes
+        } else {
+            emotes.filter { it.name.lowercase().contains(q) }
+        }
     }
-    val visibleCategories = remember(activeTab, q) {
-        val cats = when (activeTab) {
+    val visibleCategories = remember(effectiveTab, q) {
+        val cats = when (effectiveTab) {
             PickerTab.ALL -> EmojiCategory.entries
             PickerTab.SEVENTV -> emptyList()
             PickerTab.SMILEYS -> listOf(EmojiCategory.SMILEYS)
@@ -142,38 +156,40 @@ internal fun UnifiedEmotePickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (addMode) "Add from 7TV" else title,
+                    text = if (effectiveAddMode) "Add from 7TV" else title,
                     style = MaterialTheme.typography.titleMedium,
                     color = LobbyColors.Foreground,
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (!addMode && emotes.isNotEmpty() && (activeTab == PickerTab.ALL || activeTab == PickerTab.SEVENTV)) {
-                        TextButton(onClick = { manageMode = !manageMode }) {
+                if (emotes7tvEnabled) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!effectiveAddMode && emotes.isNotEmpty() && (effectiveTab == PickerTab.ALL || effectiveTab == PickerTab.SEVENTV)) {
+                            TextButton(onClick = { manageMode = !manageMode }) {
+                                Text(
+                                    text = if (effectiveManageMode) "Done" else "Manage",
+                                    color = LobbyColors.ChromeSecondary,
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                haptics(HapticKind.TICK)
+                                addMode = !addMode
+                                manageMode = false
+                            },
+                        ) {
                             Text(
-                                text = if (manageMode) "Done" else "Manage",
-                                color = LobbyColors.ChromeSecondary,
+                                text = if (effectiveAddMode) "Back" else "+ Add 7TV",
+                                color = LobbyColors.Accent,
                             )
                         }
-                    }
-                    TextButton(
-                        onClick = {
-                            haptics(HapticKind.TICK)
-                            addMode = !addMode
-                            manageMode = false
-                        },
-                    ) {
-                        Text(
-                            text = if (addMode) "Back" else "+ Add 7TV",
-                            color = LobbyColors.Accent,
-                        )
                     }
                 }
             }
 
-            if (addMode) {
+            if (effectiveAddMode) {
                 LobbyTextField(
                     value = sevenTvQuery,
                     onValueChange = { sevenTvQuery = it },
@@ -283,7 +299,7 @@ internal fun UnifiedEmotePickerSheet(
                 LobbyTextField(
                     value = filter,
                     onValueChange = { filter = it },
-                    placeholder = "Search emoji & 7TV emotes…",
+                    placeholder = if (emotes7tvEnabled) "Search emoji & 7TV emotes…" else "Search emoji…",
                     leading = {
                         Icon(
                             imageVector = LobbyIcons.Search,
@@ -314,8 +330,8 @@ internal fun UnifiedEmotePickerSheet(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    PickerTab.entries.forEach { tab ->
-                        val selected = activeTab == tab
+                    availableTabs.forEach { tab ->
+                        val selected = effectiveTab == tab
                         val shape = RoundedCornerShape(LobbyRadius.Control)
                         Surface(
                             color = if (selected) LobbyColors.Primary else LobbyColors.Muted,
@@ -342,7 +358,7 @@ internal fun UnifiedEmotePickerSheet(
                     }
                 }
 
-                val show7tv = activeTab == PickerTab.ALL || activeTab == PickerTab.SEVENTV
+                val show7tv = emotes7tvEnabled && (effectiveTab == PickerTab.ALL || effectiveTab == PickerTab.SEVENTV)
                 val nothingFound = (!show7tv || filtered7tv.isEmpty()) && visibleCategories.isEmpty()
 
                 if (nothingFound) {
@@ -352,15 +368,17 @@ internal fun UnifiedEmotePickerSheet(
                         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
                     ) {
                         Text(
-                            text = if (activeTab == PickerTab.SEVENTV && emotes.isEmpty()) {
+                            text = if (effectiveTab == PickerTab.SEVENTV && emotes.isEmpty()) {
                                 "No 7TV emotes in this Lobby yet"
-                            } else {
+                            } else if (emotes7tvEnabled) {
                                 "No matching emoji or emotes"
+                            } else {
+                                "No matching emoji"
                             },
                             style = MaterialTheme.typography.titleSmall,
                             color = LobbyColors.Foreground,
                         )
-                        if (activeTab == PickerTab.SEVENTV && emotes.isEmpty()) {
+                        if (emotes7tvEnabled && effectiveTab == PickerTab.SEVENTV && emotes.isEmpty()) {
                             Text(
                                 text = "Tap + Add 7TV above to search or paste a 7TV link.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -400,7 +418,7 @@ internal fun UnifiedEmotePickerSheet(
                                         )
                                         .clickable {
                                             haptics(HapticKind.TICK)
-                                            if (manageMode) {
+                                            if (effectiveManageMode) {
                                                 onRemoveEmote(emote.name)
                                             } else {
                                                 onPickEmote(emote)
@@ -416,9 +434,9 @@ internal fun UnifiedEmotePickerSheet(
                                     ) {
                                         EmoteImage(emote = emote, height = 30.dp)
                                         Text(
-                                            text = if (manageMode) "Remove" else emote.name,
+                                            text = if (effectiveManageMode) "Remove" else emote.name,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (manageMode) LobbyColors.DangerText else LobbyColors.MutedForeground,
+                                            color = if (effectiveManageMode) LobbyColors.DangerText else LobbyColors.MutedForeground,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )

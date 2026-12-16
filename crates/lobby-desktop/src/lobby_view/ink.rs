@@ -181,12 +181,18 @@ impl LobbyView {
             );
         }
         let share_audio = state.is_some_and(|s| s.share.sharing_audio);
-        let state = ToolbarState::Mine {
-            others_draw: drawing,
-            blocked: self.drawing_blocked().map(|blocked| match blocked {
+        let ink_cap = state.is_some_and(|s| s.capabilities.ink);
+        let blocked = if !ink_cap {
+            Some("This Lobby doesn't support drawing.")
+        } else {
+            self.drawing_blocked().map(|blocked| match blocked {
                 Blocked::Opening => PEN_OPENING,
                 Blocked::Unavailable => PEN_UNAVAILABLE,
-            }),
+            })
+        };
+        let state = ToolbarState::Mine {
+            others_draw: drawing,
+            blocked,
             audio: share_audio,
             on_audio: forward(cx, |v: &mut Self, on: bool, _, cx| {
                 v.set_share_audio(on, cx)

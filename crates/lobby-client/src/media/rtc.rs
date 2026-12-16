@@ -31,8 +31,8 @@ use std::{
 };
 
 use lobby_protocol::{
-    INK_BUFFERED_AMOUNT_MAX, INK_CHANNEL_LABEL, INK_MAX_MESSAGE_BYTES, InkBatch, InkRelay,
-    RtcTrack, Sdp, UserId, VoiceSessionId, encoder::bps_for,
+    INK_BUFFERED_AMOUNT_MAX, INK_CHANNEL_LABEL, INK_MAX_BATCH_BYTES, INK_MAX_MESSAGE_BYTES,
+    InkBatch, InkRelay, RtcTrack, Sdp, UserId, VoiceSessionId, encoder::bps_for,
 };
 use str0m::{
     Event, IceConnectionState, Input, Output, Rtc,
@@ -455,7 +455,7 @@ impl RtcTask {
         let Ok(bytes) = serde_json::to_vec(&batch) else {
             return;
         };
-        if bytes.len() > INK_MAX_MESSAGE_BYTES {
+        if bytes.len() > INK_MAX_BATCH_BYTES {
             return;
         }
         if let Some(mut ch) = t.rtc.channel(cid)

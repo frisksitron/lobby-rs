@@ -523,19 +523,21 @@ fun ChatScreen(
             }
 
             // Desktop-style Voice card inset inside the `#1A1C2C` chrome
-            VoiceSection(
-                snapshot = snapshot,
-                speakerphoneOn = speakerphoneOn,
-                audioRouteLabel = audioRouteLabel,
-                availableAudioRoutes = availableAudioRoutes,
-                onJoinVoice = onJoinVoice,
-                onLeaveVoice = onLeaveVoice,
-                onToggleMute = onToggleMute,
-                onToggleDeafen = onToggleDeafen,
-                onToggleSpeakerphone = onToggleSpeakerphone,
-                onOpenAudioRoutes = { showAudioRouteSheet = true },
-                onMemberClick = { member -> selectedMemberId = member.id },
-            )
+            if (snapshot.capabilities.voice || snapshot.inVoice) {
+                VoiceSection(
+                    snapshot = snapshot,
+                    speakerphoneOn = speakerphoneOn,
+                    audioRouteLabel = audioRouteLabel,
+                    availableAudioRoutes = availableAudioRoutes,
+                    onJoinVoice = onJoinVoice,
+                    onLeaveVoice = onLeaveVoice,
+                    onToggleMute = onToggleMute,
+                    onToggleDeafen = onToggleDeafen,
+                    onToggleSpeakerphone = onToggleSpeakerphone,
+                    onOpenAudioRoutes = { showAudioRouteSheet = true },
+                    onMemberClick = { member -> selectedMemberId = member.id },
+                )
+            }
 
             // All-4-corners rounded `#0B0E17` Page Surface matching desktop `Surface::Page`
             Surface(
@@ -690,7 +692,11 @@ fun ChatScreen(
                                             )
                                             if (snapshot.phase == MobilePhase.CONNECTED) {
                                                 Text(
-                                                    text = "Quiet in here. Send a message, drop a photo, or hop into Voice.",
+                                                    text = if (snapshot.capabilities.voice) {
+                                                        "Quiet in here. Send a message, drop a photo, or hop into Voice."
+                                                    } else {
+                                                        "Quiet in here. Send a message or drop a photo."
+                                                    },
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = LobbyColors.MutedForeground,
                                                     textAlign = TextAlign.Center,
@@ -960,6 +966,7 @@ fun ChatScreen(
                 members = snapshot.members,
                 emotes = snapshot.emotes,
                 emoteMap = emoteMap,
+                emotes7tvEnabled = snapshot.capabilities.emotes7tv,
                 placeholder = when {
                     composerMode is ComposerMode.Editing -> "Edit Message…"
                     snapshot.phase == MobilePhase.OFFLINE || snapshot.phase == MobilePhase.RECONNECTING ->
@@ -1115,6 +1122,7 @@ fun ChatScreen(
         UnifiedEmotePickerSheet(
             title = "React",
             emotes = snapshot.emotes,
+            emotes7tvEnabled = snapshot.capabilities.emotes7tv,
             activeEmojis = activeEmojis,
             sevenTvResults = sevenTvResults,
             sevenTvLoading = sevenTvLoading,
@@ -1138,8 +1146,9 @@ fun ChatScreen(
 
     if (showEmotePicker) {
         UnifiedEmotePickerSheet(
-            title = "Emoji & emotes",
+            title = if (snapshot.capabilities.emotes7tv) "Emoji & emotes" else "Emoji",
             emotes = snapshot.emotes,
+            emotes7tvEnabled = snapshot.capabilities.emotes7tv,
             sevenTvResults = sevenTvResults,
             sevenTvLoading = sevenTvLoading,
             sevenTvError = sevenTvError,
@@ -1205,6 +1214,7 @@ fun ChatScreen(
                 isMe = member.id == snapshot.meId,
                 meIsOwner = snapshot.meIsOwner,
                 ownerActing = snapshot.ownerActing,
+                voiceEnabled = snapshot.capabilities.voice,
                 onSetVolume = { vol -> onSetMemberVolume(member.id, vol) },
                 onMakeOwner = { onMakeOwner(member.id) },
                 onRemoveMember = {
@@ -2004,6 +2014,7 @@ private fun ComposerDock(
     members: List<MobileMember>,
     emotes: List<MobileEmote>,
     emoteMap: ImmutableMap<String, MobileEmote>,
+    emotes7tvEnabled: Boolean,
     placeholder: String,
     onDraftChange: (String) -> Unit,
     onCancelMode: () -> Unit,
@@ -2042,8 +2053,8 @@ private fun ComposerDock(
                 .take(6)
         }
     }
-    val emoteSuggestions = remember(trailingToken, emotes) {
-        if (!trailingToken.startsWith(":") || trailingToken.length < 2 || trailingToken.endsWith(":")) {
+    val emoteSuggestions = remember(trailingToken, emotes, emotes7tvEnabled) {
+        if (!emotes7tvEnabled || !trailingToken.startsWith(":") || trailingToken.length < 2 || trailingToken.endsWith(":")) {
             emptyList()
         } else {
             val q = trailingToken.substring(1).lowercase()
