@@ -11,7 +11,7 @@ pub mod worker;
 
 use std::{
     collections::HashMap,
-    ffi::{c_char, c_int, c_ulong, c_void},
+    ffi::{c_char, c_int, c_void},
     panic::catch_unwind,
     path::PathBuf,
     ptr,
@@ -19,6 +19,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use crate::{
@@ -33,8 +34,9 @@ use crate::{
         PURPLE_MESSAGE_SYSTEM, PURPLE_MINOR_VERSION, PURPLE_PLUGIN_MAGIC, PURPLE_PLUGIN_PROTOCOL,
         PURPLE_STATUS_AVAILABLE, PURPLE_STATUS_AWAY, PURPLE_STATUS_OFFLINE,
         PURPLE_STATUS_UNAVAILABLE, ProtoChatEntry, PurpleBuddyIconSpec, PurplePlugin,
-        PurplePluginInfo, PurplePluginProtocolInfo, PurpleRequestInputCb, api, from_cstr, gboolean,
-        gpointer, run_on_main_thread, time_t_from_secs, to_cstring,
+        PurplePluginInfo, PurplePluginProtocolInfo, PurpleRequestInputCb, api,
+        cancel_all_idle_sources, cancel_idle_sources_for, from_cstr, gboolean, gpointer,
+        run_on_main_thread, time_t_from_secs, to_cstring,
     },
     tokens::TokenStore,
     worker::{AccountConfig, DisconnectKind, UiEvent, WorkerCmd, WorkerHandle},
@@ -47,8 +49,10 @@ struct ConnContext {
     alive: Arc<AtomicBool>,
     worker: Option<WorkerHandle>,
     lobby_name: String,
+    me_id: String,
     me_username: String,
-    members_by_id: HashMap<String, String>,
+    manual_presence: String,
+    members_by_id: HashMap<String, Member>,
 }
 
 static mut PRPL_INFO: PurplePluginProtocolInfo = PurplePluginProtocolInfo {
@@ -125,7 +129,7 @@ static mut PRPL_INFO: PurplePluginProtocolInfo = PurplePluginProtocolInfo {
     unregister_user: ptr::null(),
     send_attention: ptr::null(),
     get_attention_types: ptr::null(),
-    struct_size: std::mem::size_of::<PurplePluginProtocolInfo>() as c_ulong,
+    struct_size: std::mem::size_of::<PurplePluginProtocolInfo>(),
     get_account_text_table: ptr::null(),
     initiate_media: ptr::null(),
     get_media_caps: ptr::null(),
@@ -205,6 +209,9 @@ unsafe extern "C" fn cb_plugin_load(_plugin: *mut PurplePlugin) -> gboolean {
 }
 
 unsafe extern "C" fn cb_plugin_unload(_plugin: *mut PurplePlugin) -> gboolean {
+    let _ = catch_unwind(|| {
+        cancel_all_idle_sources();
+    });
     1
 }
 
@@ -368,7 +375,9 @@ unsafe extern "C" fn cb_login(account: *mut c_void) {
             let initial_presence = if active_status.is_null() {
                 "online".to_owned()
             } else {
-                map_status_id(&from_cstr((api.purple_status_get_id)(active_status))).to_owned()
+                map_status_id(&from_cstr((api.purple_status_get_id)(active_status)))
+                    .unwrap_or("online")
+                    .to_owned()
             };
 
             let alive = Arc::new(AtomicBool::new(true));
@@ -377,7 +386,7 @@ unsafe extern "C" fn cb_login(account: *mut c_void) {
 
             let sink = Arc::new(move |ev: UiEvent| {
                 let alive_inner = alive_for_sink.clone();
-                run_on_main_thread(move || {
+                run_on_main_thread(gc_addr, move || {
                     if !alive_inner.load(Ordering::SeqCst) {
                         return;
                     }
@@ -389,7 +398,7 @@ unsafe extern "C" fn cb_login(account: *mut c_void) {
                 AccountConfig {
                     origin,
                     email,
-                    initial_presence,
+                    initial_presence: initial_presence.clone(),
                     token_store: TokenStore::new(token_path),
                 },
                 sink,
@@ -399,7 +408,9 @@ unsafe extern "C" fn cb_login(account: *mut c_void) {
                 alive,
                 worker: Some(worker),
                 lobby_name: "Lobby".to_owned(),
+                me_id: String::new(),
                 me_username: String::new(),
+                manual_presence: initial_presence,
                 members_by_id: HashMap::new(),
             });
             (api.purple_connection_set_protocol_data)(gc, Box::into_raw(ctx).cast::<c_void>());
@@ -426,11 +437,12 @@ unsafe extern "C" fn cb_close(gc: *mut c_void) {
             if let Some(c) = ctx.as_ref() {
                 c.alive.store(false, Ordering::SeqCst);
             }
+            cancel_idle_sources_for(gc as usize);
             (api.purple_request_close_with_handle)(gc);
             if let Some(mut c) = ctx.take()
                 && let Some(mut worker) = c.worker.take()
             {
-                worker.shutdown();
+                worker.shutdown_bounded(Duration::from_millis(1500));
             }
         }
     });
@@ -450,10 +462,18 @@ unsafe extern "C" fn cb_set_status(account: *mut c_void, status: *mut c_void) {
                 return;
             }
             let status_id = from_cstr((api.purple_status_get_id)(status));
-            let presence = map_status_id(&status_id);
-            with_worker(api, gc, |w| {
-                w.send(WorkerCmd::SetPresence(presence.to_owned()))
-            });
+            let Some(presence) = map_status_id(&status_id) else {
+                // Ignore "offline": libpurple calls cb_close separately when disconnecting.
+                return;
+            };
+            let raw = (api.purple_connection_get_protocol_data)(gc);
+            if !raw.is_null() {
+                let ctx = &mut *raw.cast::<ConnContext>();
+                ctx.manual_presence = presence.to_owned();
+                if let Some(worker) = ctx.worker.as_ref() {
+                    worker.send(WorkerCmd::SetPresence(presence.to_owned()));
+                }
+            }
         }
     });
 }
@@ -466,11 +486,20 @@ unsafe extern "C" fn cb_set_idle(gc: *mut c_void, idletime: c_int) {
         let Some(api) = api() else {
             return;
         };
-        let presence = if idletime > 0 { "idle" } else { "online" };
         unsafe {
-            with_worker(api, gc, |w| {
-                w.send(WorkerCmd::SetPresence(presence.to_owned()))
-            });
+            let raw = (api.purple_connection_get_protocol_data)(gc);
+            if raw.is_null() {
+                return;
+            }
+            let ctx = &*raw.cast::<ConnContext>();
+            // Never let Pidgin's idle timer clobber manual Do Not Disturb or manual Away.
+            if ctx.manual_presence != "online" {
+                return;
+            }
+            let presence = if idletime > 0 { "idle" } else { "online" };
+            if let Some(worker) = ctx.worker.as_ref() {
+                worker.send(WorkerCmd::SetPresence(presence.to_owned()));
+            }
         }
     });
 }
@@ -614,12 +643,13 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
     let Some(api) = api() else {
         return;
     };
-    let raw = unsafe { (api.purple_connection_get_protocol_data)(gc) };
-    if raw.is_null() {
-        return;
-    }
-    let ctx = unsafe { &mut *raw.cast::<ConnContext>() };
-    if !ctx.alive.load(Ordering::SeqCst) {
+    // Never hold `&mut ConnContext` across libpurple FFI calls, which can synchronously re-enter
+    // plugin callbacks (`cb_close`, `cb_set_status`, `cb_chat_leave`, etc.).
+    let is_alive = unsafe {
+        let raw = (api.purple_connection_get_protocol_data)(gc);
+        !raw.is_null() && (*raw.cast::<ConnContext>()).alive.load(Ordering::SeqCst)
+    };
+    if !is_alive {
         return;
     }
 
@@ -630,12 +660,17 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
                 (api.purple_connection_update_progress)(gc, msg.as_ptr(), 1, 2);
             }
         }
-        UiEvent::PromptMagicCode { label } => {
+        UiEvent::PromptMagicCode { label, error } => {
             let account = unsafe { (api.purple_connection_get_account)(gc) };
             let title = to_cstring("Lobby Sign In");
             let primary = to_cstring(&format!("Enter Magic Code ({label})"));
-            let secondary =
-                to_cstring("Check your email for the Magic Code matching the label above.");
+            let secondary_text = match error {
+                Some(err) => format!(
+                    "{err}\n\nCheck your email for the Magic Code matching the label above."
+                ),
+                None => "Check your email for the Magic Code matching the label above.".to_owned(),
+            };
+            let secondary = to_cstring(&secondary_text);
             let ok_cb: PurpleRequestInputCb = magic_code_ok_cb;
             let cancel_cb: PurpleRequestInputCb = magic_code_cancel_cb;
             unsafe {
@@ -659,7 +694,7 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
                 );
             }
         }
-        UiEvent::PromptUsername { is_create } => {
+        UiEvent::PromptUsername { is_create, error } => {
             let account = unsafe { (api.purple_connection_get_account)(gc) };
             let title = to_cstring(if is_create {
                 "Create Lobby"
@@ -667,11 +702,16 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
                 "Ask to Join Lobby"
             });
             let primary = to_cstring("Choose your Lobby username");
-            let secondary = to_cstring(if is_create {
+            let base = if is_create {
                 "You will be the first Member and owner of this Lobby."
             } else {
                 "A current Member will need to Vouch for you before you can enter."
-            });
+            };
+            let secondary_text = match error {
+                Some(err) => format!("{err}\n\n{base}"),
+                None => base.to_owned(),
+            };
+            let secondary = to_cstring(&secondary_text);
             let ok_cb: PurpleRequestInputCb = username_ok_cb;
             let cancel_cb: PurpleRequestInputCb = username_cancel_cb;
             unsafe {
@@ -697,35 +737,33 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
         }
         UiEvent::Connected {
             lobby_name,
+            me_id,
             me_username,
             members,
-        } => {
-            ctx.lobby_name = lobby_name;
-            ctx.me_username = me_username;
-            unsafe {
-                (api.purple_connection_set_state)(gc, PURPLE_CONNECTED);
-                let conv = ensure_chat(api, gc, &ctx.lobby_name, &ctx.me_username);
-                if !conv.is_null() {
-                    let chat = (api.purple_conversation_get_chat_data)(conv);
-                    if !chat.is_null() {
-                        (api.purple_conv_chat_clear_users)(chat);
-                        ctx.members_by_id.clear();
-                        for m in members {
-                            let nick = to_cstring(&m.username);
-                            let flags = member_flags(&m.presence);
-                            (api.purple_conv_chat_add_user)(
-                                chat,
-                                nick.as_ptr(),
-                                ptr::null(),
-                                flags,
-                                0,
-                            );
-                            ctx.members_by_id.insert(m.id, m.username);
-                        }
-                    }
+        } => unsafe {
+            let raw = (api.purple_connection_get_protocol_data)(gc);
+            if raw.is_null() {
+                return;
+            }
+            {
+                let ctx = &mut *raw.cast::<ConnContext>();
+                ctx.lobby_name = lobby_name.clone();
+                ctx.me_id = me_id;
+                ctx.me_username = me_username.clone();
+                ctx.members_by_id.clear();
+                for m in &members {
+                    ctx.members_by_id.insert(m.id.clone(), m.clone());
                 }
             }
-        }
+            (api.purple_connection_set_state)(gc, PURPLE_CONNECTED);
+            let conv = ensure_chat(api, gc, &lobby_name, &me_username, &members);
+            if !conv.is_null() {
+                let chat = (api.purple_conversation_get_chat_data)(conv);
+                if !chat.is_null() {
+                    populate_chat_users(api, chat, &members);
+                }
+            }
+        },
         UiEvent::ChatMessage {
             who,
             html,
@@ -733,7 +771,19 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
             is_self,
             delayed,
         } => unsafe {
-            let _ = ensure_chat(api, gc, &ctx.lobby_name, &ctx.me_username);
+            let (lobby_name, me_username, members) = {
+                let raw = (api.purple_connection_get_protocol_data)(gc);
+                if raw.is_null() {
+                    return;
+                }
+                let ctx = &*raw.cast::<ConnContext>();
+                (
+                    ctx.lobby_name.clone(),
+                    ctx.me_username.clone(),
+                    ctx.members_by_id.values().cloned().collect::<Vec<_>>(),
+                )
+            };
+            let _ = ensure_chat(api, gc, &lobby_name, &me_username, &members);
             let who_c = to_cstring(&who);
             let html_c = to_cstring(&html);
             let mut flags = if is_self {
@@ -754,7 +804,9 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
             );
         },
         UiEvent::SystemNotice { html } => unsafe {
-            let conv = ensure_chat(api, gc, &ctx.lobby_name, &ctx.me_username);
+            // Only write system notices into an already-open chat tab so edits/reactions do not
+            // force-reopen a window the user closed.
+            let conv = (api.purple_find_chat)(gc, LOBBY_CHAT_ID);
             if !conv.is_null() {
                 let html_c = to_cstring(&html);
                 (api.purple_conversation_write)(
@@ -767,44 +819,62 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
             }
         },
         UiEvent::MemberUpsert(member) => {
-            upsert_member_in_chat(api, gc, ctx, member);
+            upsert_member_in_chat(api, gc, member);
         }
         UiEvent::MemberRemoved { user_id } => {
-            if let Some(old_name) = ctx.members_by_id.remove(&user_id) {
+            let old_name = unsafe {
+                let raw = (api.purple_connection_get_protocol_data)(gc);
+                if raw.is_null() {
+                    None
+                } else {
+                    (*raw.cast::<ConnContext>())
+                        .members_by_id
+                        .remove(&user_id)
+                        .map(|m| m.username)
+                }
+            };
+            if let Some(old_name) = old_name {
                 unsafe {
                     let conv = (api.purple_find_chat)(gc, LOBBY_CHAT_ID);
                     if !conv.is_null() {
                         let chat = (api.purple_conversation_get_chat_data)(conv);
                         if !chat.is_null() {
                             let name_c = to_cstring(&old_name);
-                            (api.purple_conv_chat_remove_user)(chat, name_c.as_ptr(), ptr::null());
+                            if (api.purple_conv_chat_find_user)(chat, name_c.as_ptr()) != 0 {
+                                (api.purple_conv_chat_remove_user)(
+                                    chat,
+                                    name_c.as_ptr(),
+                                    ptr::null(),
+                                );
+                            }
                         }
                     }
                 }
             }
         }
-        UiEvent::LobbyRenamed(name) => {
-            ctx.lobby_name = name.clone();
-            unsafe {
-                let conv = (api.purple_find_chat)(gc, LOBBY_CHAT_ID);
-                if !conv.is_null() {
-                    let chat = (api.purple_conversation_get_chat_data)(conv);
-                    if !chat.is_null() {
-                        let topic_c = to_cstring(&name);
-                        (api.purple_conv_chat_set_topic)(chat, ptr::null(), topic_c.as_ptr());
-                    }
-                    let notice =
-                        to_cstring(&format!("Lobby renamed to <b>{}</b>.", escape_html(&name)));
-                    (api.purple_conversation_write)(
-                        conv,
-                        c"".as_ptr(),
-                        notice.as_ptr(),
-                        PURPLE_MESSAGE_SYSTEM,
-                        time_t_from_secs(now_unix_ms() / 1000),
-                    );
-                }
+        UiEvent::LobbyRenamed(name) => unsafe {
+            let raw = (api.purple_connection_get_protocol_data)(gc);
+            if !raw.is_null() {
+                (*raw.cast::<ConnContext>()).lobby_name = name.clone();
             }
-        }
+            let conv = (api.purple_find_chat)(gc, LOBBY_CHAT_ID);
+            if !conv.is_null() {
+                let chat = (api.purple_conversation_get_chat_data)(conv);
+                if !chat.is_null() {
+                    let topic_c = to_cstring(&name);
+                    (api.purple_conv_chat_set_topic)(chat, ptr::null(), topic_c.as_ptr());
+                }
+                let notice =
+                    to_cstring(&format!("Lobby renamed to <b>{}</b>.", escape_html(&name)));
+                (api.purple_conversation_write)(
+                    conv,
+                    c"".as_ptr(),
+                    notice.as_ptr(),
+                    PURPLE_MESSAGE_SYSTEM,
+                    time_t_from_secs(now_unix_ms() / 1000),
+                );
+            }
+        },
         UiEvent::Disconnect { kind, message } => {
             let reason = match kind {
                 DisconnectKind::AuthFailed => PURPLE_CONNECTION_ERROR_AUTHENTICATION_FAILED,
@@ -820,11 +890,26 @@ fn handle_ui_event(gc: *mut c_void, event: UiEvent) {
     }
 }
 
+unsafe fn populate_chat_users(api: &Api, chat: *mut c_void, members: &[Member]) {
+    unsafe {
+        (api.purple_conv_chat_clear_users)(chat);
+        for m in members {
+            if m.presence == "offline" {
+                continue;
+            }
+            let nick = to_cstring(&m.username);
+            let flags = member_flags(&m.presence);
+            (api.purple_conv_chat_add_user)(chat, nick.as_ptr(), ptr::null(), flags, 0);
+        }
+    }
+}
+
 unsafe fn ensure_chat(
     api: &Api,
     gc: *mut c_void,
     lobby_name: &str,
     me_username: &str,
+    members: &[Member],
 ) -> *mut c_void {
     unsafe {
         let existing = (api.purple_find_chat)(gc, LOBBY_CHAT_ID);
@@ -841,15 +926,30 @@ unsafe fn ensure_chat(
                     (api.purple_conv_chat_set_nick)(chat, nick.as_ptr());
                 }
                 (api.purple_conv_chat_set_topic)(chat, ptr::null(), room.as_ptr());
+                populate_chat_users(api, chat, members);
             }
         }
         conv
     }
 }
 
-fn upsert_member_in_chat(api: &Api, gc: *mut c_void, ctx: &mut ConnContext, member: Member) {
-    let flags = member_flags(&member.presence);
-    let old_name = ctx.members_by_id.insert(member.id, member.username.clone());
+fn upsert_member_in_chat(api: &Api, gc: *mut c_void, member: Member) {
+    let (old_name, is_me) = unsafe {
+        let raw = (api.purple_connection_get_protocol_data)(gc);
+        if raw.is_null() {
+            return;
+        }
+        let ctx = &mut *raw.cast::<ConnContext>();
+        let is_me = ctx.me_id == member.id;
+        if is_me {
+            ctx.me_username = member.username.clone();
+        }
+        let old = ctx
+            .members_by_id
+            .insert(member.id.clone(), member.clone())
+            .map(|m| m.username);
+        (old, is_me)
+    };
     unsafe {
         let conv = (api.purple_find_chat)(gc, LOBBY_CHAT_ID);
         if conv.is_null() {
@@ -860,11 +960,32 @@ fn upsert_member_in_chat(api: &Api, gc: *mut c_void, ctx: &mut ConnContext, memb
             return;
         }
         let new_c = to_cstring(&member.username);
+        if is_me {
+            (api.purple_conv_chat_set_nick)(chat, new_c.as_ptr());
+        }
+        if member.presence == "offline" {
+            let target = old_name.as_deref().unwrap_or(&member.username);
+            let target_c = to_cstring(target);
+            if (api.purple_conv_chat_find_user)(chat, target_c.as_ptr()) != 0 {
+                (api.purple_conv_chat_remove_user)(chat, target_c.as_ptr(), ptr::null());
+            }
+            if target != member.username
+                && (api.purple_conv_chat_find_user)(chat, new_c.as_ptr()) != 0
+            {
+                (api.purple_conv_chat_remove_user)(chat, new_c.as_ptr(), ptr::null());
+            }
+            return;
+        }
+        let flags = member_flags(&member.presence);
         if let Some(prev) = old_name
             && prev != member.username
         {
             let prev_c = to_cstring(&prev);
-            (api.purple_conv_chat_rename_user)(chat, prev_c.as_ptr(), new_c.as_ptr());
+            if (api.purple_conv_chat_find_user)(chat, prev_c.as_ptr()) != 0 {
+                (api.purple_conv_chat_rename_user)(chat, prev_c.as_ptr(), new_c.as_ptr());
+            } else if (api.purple_conv_chat_find_user)(chat, new_c.as_ptr()) == 0 {
+                (api.purple_conv_chat_add_user)(chat, new_c.as_ptr(), ptr::null(), flags, 1);
+            }
         } else if (api.purple_conv_chat_find_user)(chat, new_c.as_ptr()) == 0 {
             (api.purple_conv_chat_add_user)(chat, new_c.as_ptr(), ptr::null(), flags, 1);
         }
@@ -879,10 +1000,11 @@ fn member_flags(presence: &str) -> c_int {
     }
 }
 
-fn map_status_id(status_id: &str) -> &'static str {
+fn map_status_id(status_id: &str) -> Option<&'static str> {
     match status_id {
-        "idle" | "away" => "idle",
-        "dnd" | "unavailable" => "dnd",
-        _ => "online",
+        "offline" => None,
+        "idle" | "away" => Some("idle"),
+        "dnd" | "unavailable" => Some("dnd"),
+        _ => Some("online"),
     }
 }

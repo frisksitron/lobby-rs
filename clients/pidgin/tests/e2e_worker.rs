@@ -241,7 +241,7 @@ fn handle_conn(mut stream: TcpStream, state: Arc<Mutex<ServerState>>, stop: Arc<
             let ready = format!(
                 r#"{{"protocolVersion":1,"connId":"c1","cursor":1,"me":"u1","lobby":{{"protocolVersion":1,"instanceId":"inst-1","name":"Test Lobby","owner":"u1","capabilities":["core"]}},"members":[{{"id":"u1","username":"alice","presence":"online"}}],"sync":{sync_json},"heartbeatMs":600}}"#
             );
-            let _ = write!(stream, "id: inst-1:1\nevent: ready\ndata: {ready}\n\n");
+            let _ = write!(stream, "event: ready\ndata: {ready}\n\n");
             let _ = stream.flush();
 
             if conn_num == 2 {
@@ -365,8 +365,8 @@ fn full_magic_code_chat_heartbeat_and_delta_resume_flow() {
     let prompt = recv_matching(&ev_rx, Duration::from_secs(5), |e| {
         matches!(e, UiEvent::PromptMagicCode { .. })
     });
-    assert!(matches!(prompt, UiEvent::PromptMagicCode { label } if label == "ABC"));
-    worker.send(WorkerCmd::SubmitMagicCode(Some("123456".into())));
+    assert!(matches!(prompt, UiEvent::PromptMagicCode { label, .. } if label == "ABC"));
+    worker.send(WorkerCmd::SubmitMagicCode(Some("1234-5678".into())));
 
     // 2. Create Lobby username prompt + submit.
     let u_prompt = recv_matching(&ev_rx, Duration::from_secs(5), |e| {
@@ -374,7 +374,10 @@ fn full_magic_code_chat_heartbeat_and_delta_resume_flow() {
     });
     assert!(matches!(
         u_prompt,
-        UiEvent::PromptUsername { is_create: true }
+        UiEvent::PromptUsername {
+            is_create: true,
+            ..
+        }
     ));
     worker.send(WorkerCmd::SubmitUsername(Some("alice".into())));
 
@@ -574,11 +577,17 @@ log_codes = true
     });
     let real_code = code_rx
         .recv_timeout(Duration::from_secs(10))
-        .expect("expected lobby-server to log 6-digit Magic Code");
+        .expect("expected lobby-server to log 8-digit Magic Code");
     worker.send(WorkerCmd::SubmitMagicCode(Some(real_code)));
 
     let _ = recv_matching(&ev_rx, Duration::from_secs(10), |e| {
-        matches!(e, UiEvent::PromptUsername { is_create: true })
+        matches!(
+            e,
+            UiEvent::PromptUsername {
+                is_create: true,
+                ..
+            }
+        )
     });
     worker.send(WorkerCmd::SubmitUsername(Some("alice".into())));
 

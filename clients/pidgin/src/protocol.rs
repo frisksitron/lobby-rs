@@ -402,7 +402,7 @@ impl<'de> Deserialize<'de> for ChatEventKind {
                     message_id: f.message_id,
                 })
             }
-            "reactionSet" => {
+            "reaction_set" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
                 struct F {
@@ -459,14 +459,14 @@ impl SseEvent {
     }
 }
 
-/// Incremental SSE block reader. Handles `WouldBlock`/`TimedOut` cleanly by retaining partial
-/// lines across calls so callers can poll cancellation between reads.
+/// Incremental SSE block reader. Buffers raw bytes per line so multi-byte UTF-8 sequences split
+/// across a `WouldBlock`/`TimedOut` boundary decode cleanly once `\n` arrives.
 #[derive(Default)]
 pub struct SseParser {
     event: String,
     id: Option<String>,
     data_lines: Vec<String>,
-    pending_line: String,
+    pending_line: Vec<u8>,
 }
 
 pub enum ReadStep {
@@ -478,10 +478,26 @@ pub enum ReadStep {
 impl SseParser {
     pub fn read_next<R: BufRead>(&mut self, reader: &mut R) -> io::Result<ReadStep> {
         loop {
-            match reader.read_line(&mut self.pending_line) {
-                Ok(0) => return Ok(ReadStep::Eof),
+            match reader.read_until(b'\n', &mut self.pending_line) {
+                Ok(0) => {
+                    // Discard any incomplete trailing frame at EOF (no terminating blank line).
+                    self.pending_line.clear();
+                    self.event.clear();
+                    self.id = None;
+                    self.data_lines.clear();
+                    return Ok(ReadStep::Eof);
+                }
                 Ok(_) => {
-                    let line = std::mem::take(&mut self.pending_line);
+                    if !self.pending_line.ends_with(b"\n") {
+                        // Partial line without newline at EOF.
+                        self.pending_line.clear();
+                        self.event.clear();
+                        self.id = None;
+                        self.data_lines.clear();
+                        return Ok(ReadStep::Eof);
+                    }
+                    let raw = std::mem::take(&mut self.pending_line);
+                    let line = String::from_utf8_lossy(&raw);
                     let trimmed = line.trim_end_matches(['\r', '\n']);
                     if trimmed.is_empty() {
                         if let Some(frame) = self.flush_block() {
@@ -651,5 +667,61 @@ mod tests {
             parser.read_next(&mut cursor).unwrap(),
             ReadStep::Eof
         ));
+    }
+
+    #[test]
+    fn sse_parser_handles_split_utf8_across_timeouts_and_reaction_set() {
+        struct SplitReader<'a> {
+            chunks: &'a [&'a [u8]],
+            idx: usize,
+            timeout_next: bool,
+        }
+        impl io::Read for SplitReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.timeout_next {
+                    self.timeout_next = false;
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "timeout"));
+                }
+                if self.idx >= self.chunks.len() {
+                    return Ok(0);
+                }
+                let chunk = self.chunks[self.idx];
+                self.idx += 1;
+                self.timeout_next = true;
+                let n = chunk.len().min(buf.len());
+                buf[..n].copy_from_slice(&chunk[..n]);
+                Ok(n)
+            }
+        }
+
+        // Split a 4-byte emoji (😀 = F0 9F 98 80) across two chunks with a timeout between them.
+        let frame = "event: chat\nid: inst:7\ndata: {\"cursor\":7,\"event\":{\"kind\":\"reaction_set\",\"messageId\":1,\"userId\":\"u1\",\"emoji\":\"😀\",\"active\":true}}\n\n";
+        let raw = frame.as_bytes();
+        let split_at = raw.iter().position(|&b| b == 0xF0).unwrap() + 2;
+        let chunks = [&raw[..split_at], &raw[split_at..]];
+        let mut reader = io::BufReader::new(SplitReader {
+            chunks: &chunks,
+            idx: 0,
+            timeout_next: false,
+        });
+        let mut parser = SseParser::default();
+        let frame = loop {
+            match parser.read_next(&mut reader).unwrap() {
+                ReadStep::TimedOut => continue,
+                ReadStep::Frame(f) => break f,
+                ReadStep::Eof => panic!("unexpected EOF"),
+            }
+        };
+        match SseEvent::decode(&frame).unwrap() {
+            SseEvent::Chat(seq) => match seq.event {
+                ChatEventKind::ReactionSet {
+                    emoji,
+                    active: true,
+                    ..
+                } => assert_eq!(emoji, "😀"),
+                other => panic!("unexpected chat kind: {other:?}"),
+            },
+            other => panic!("unexpected sse event: {other:?}"),
+        }
     }
 }

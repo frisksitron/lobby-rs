@@ -56,14 +56,26 @@ impl TokenStore {
 
     pub fn save(&self, key: &str, tokens: &SessionTokens) -> io::Result<()> {
         let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut data = self.read_unlocked()?;
+        let mut data = match self.read_unlocked() {
+            Ok(d) => d,
+            // Recover from a corrupt token file rather than blocking sign-in forever.
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => StoreData::default(),
+            Err(e) => return Err(e),
+        };
         data.accounts.insert(key.to_owned(), tokens.clone());
         self.write_atomic_unlocked(&data)
     }
 
     pub fn clear(&self, key: &str) -> io::Result<()> {
         let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut data = self.read_unlocked()?;
+        let mut data = match self.read_unlocked() {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let _ = fs::remove_file(&self.path);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         if data.accounts.remove(key).is_some() {
             self.write_atomic_unlocked(&data)?;
         }
@@ -72,7 +84,8 @@ impl TokenStore {
 
     fn read_unlocked(&self) -> io::Result<StoreData> {
         match fs::read_to_string(&self.path) {
-            Ok(raw) => serde_json::from_str(&raw).map_err(|e| io::Error::other(e.to_string())),
+            Ok(raw) => serde_json::from_str(&raw)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(StoreData::default()),
             Err(e) => Err(e),
         }
@@ -86,14 +99,16 @@ impl TokenStore {
         let tmp = self.path.with_extension("json.tmp");
         {
             use std::io::Write as _;
-            let mut f = fs::File::create(&tmp)?;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
             f.write_all(&bytes)?;
             f.sync_all()?;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
         }
         // On Windows, `fs::rename` over an existing file can fail with AlreadyExists on older
         // targets; remove destination only if rename fails with AlreadyExists/PermissionDenied.

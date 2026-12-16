@@ -7,9 +7,10 @@
 #![allow(non_camel_case_types, dead_code)]
 
 use std::{
+    collections::HashMap,
     ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void},
     ptr,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 pub const PURPLE_PLUGIN_MAGIC: c_uint = 5;
@@ -53,7 +54,10 @@ pub type PurpleTimeT = i64;
 pub type gboolean = c_int;
 pub type gpointer = *mut c_void;
 pub type GSourceFunc = unsafe extern "C" fn(gpointer) -> gboolean;
+pub type GDestroyNotify = unsafe extern "C" fn(gpointer);
 pub type PurpleRequestInputCb = unsafe extern "C" fn(gpointer, *const c_char);
+
+pub const G_PRIORITY_DEFAULT_IDLE: c_int = 200;
 
 #[repr(C)]
 pub struct PurpleBuddyIconSpec {
@@ -144,7 +148,7 @@ pub struct PurplePluginProtocolInfo {
     pub unregister_user: *const c_void,
     pub send_attention: *const c_void,
     pub get_attention_types: *const c_void,
-    pub struct_size: c_ulong,
+    pub struct_size: usize,
     pub get_account_text_table: *const c_void,
     pub initiate_media: *const c_void,
     pub get_media_caps: *const c_void,
@@ -277,7 +281,9 @@ pub struct Api {
     pub purple_conv_chat_set_topic: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char),
     pub purple_user_dir: unsafe extern "C" fn() -> *const c_char,
     pub g_list_append: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void,
-    pub g_idle_add: unsafe extern "C" fn(GSourceFunc, gpointer) -> c_uint,
+    pub g_idle_add_full:
+        unsafe extern "C" fn(c_int, GSourceFunc, gpointer, Option<GDestroyNotify>) -> c_uint,
+    pub g_source_remove: unsafe extern "C" fn(c_uint) -> gboolean,
     pub g_malloc0: unsafe extern "C" fn(usize) -> *mut c_void,
     pub g_strdup: unsafe extern "C" fn(*const c_char) -> *mut c_char,
     pub g_free: unsafe extern "C" fn(*mut c_void),
@@ -419,7 +425,8 @@ unsafe fn load_api() -> Option<Api> {
         purple_conv_chat_set_topic: p_sym!("purple_conv_chat_set_topic"),
         purple_user_dir: p_sym!("purple_user_dir"),
         g_list_append: g_sym!("g_list_append"),
-        g_idle_add: g_sym!("g_idle_add"),
+        g_idle_add_full: g_sym!("g_idle_add_full"),
+        g_source_remove: g_sym!("g_source_remove"),
         g_malloc0: g_sym!("g_malloc0"),
         g_strdup: g_sym!("g_strdup"),
         g_free: g_sym!("g_free"),
@@ -452,28 +459,126 @@ pub unsafe fn from_cstr(p: *const c_char) -> String {
     }
 }
 
-/// Schedules a closure to run once on GLib's main loop thread (safe to call from any thread).
-pub fn run_on_main_thread(f: impl FnOnce() + Send + 'static) {
+struct IdleTask {
+    source_id: c_uint,
+    task: Option<Box<dyn FnOnce() + Send + 'static>>,
+}
+
+static PENDING_IDLES: OnceLock<Mutex<HashMap<c_uint, usize>>> = OnceLock::new();
+
+fn pending_idles() -> &'static Mutex<HashMap<c_uint, usize>> {
+    PENDING_IDLES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Schedules a closure to run once on GLib's main loop thread (safe to call from any thread),
+/// associated with `owner` so pending sources can be removed on connection close or plugin unload.
+pub fn run_on_main_thread(owner: usize, f: impl FnOnce() + Send + 'static) {
     let Some(api) = api() else {
         return;
     };
-    let boxed: Box<Box<dyn FnOnce() + Send + 'static>> = Box::new(Box::new(f));
-    let raw = Box::into_raw(boxed).cast::<c_void>();
-    unsafe {
-        (api.g_idle_add)(idle_trampoline, raw);
+    let mut guard = pending_idles().lock().unwrap_or_else(|e| e.into_inner());
+    let boxed = Box::new(IdleTask {
+        source_id: 0,
+        task: Some(Box::new(f)),
+    });
+    let raw = Box::into_raw(boxed);
+    // Hold the map lock across `g_idle_add_full` so `source_id` is written before the main loop
+    // can invoke `idle_trampoline` / `idle_destroy`.
+    let id = unsafe {
+        let id = (api.g_idle_add_full)(
+            G_PRIORITY_DEFAULT_IDLE,
+            idle_trampoline,
+            raw.cast::<c_void>(),
+            Some(idle_destroy),
+        );
+        if id != 0 {
+            (*raw).source_id = id;
+        }
+        id
+    };
+    if id != 0 {
+        guard.insert(id, owner);
+    } else {
+        unsafe {
+            drop(Box::from_raw(raw));
+        }
+    }
+}
+
+/// Cancels every queued GLib idle callback belonging to `owner` (must be called on GLib main loop).
+pub fn cancel_idle_sources_for(owner: usize) {
+    let Some(api) = api() else {
+        return;
+    };
+    let ids: Vec<c_uint> = {
+        let mut guard = pending_idles().lock().unwrap_or_else(|e| e.into_inner());
+        let matching: Vec<c_uint> = guard
+            .iter()
+            .filter_map(|(&id, &o)| (o == owner).then_some(id))
+            .collect();
+        for id in &matching {
+            guard.remove(id);
+        }
+        matching
+    };
+    for id in ids {
+        unsafe {
+            (api.g_source_remove)(id);
+        }
+    }
+}
+
+/// Cancels all queued GLib idle callbacks across all connections (for plugin unload).
+pub fn cancel_all_idle_sources() {
+    let Some(api) = api() else {
+        return;
+    };
+    let ids: Vec<c_uint> = {
+        let mut guard = pending_idles().lock().unwrap_or_else(|e| e.into_inner());
+        guard.drain().map(|(id, _)| id).collect()
+    };
+    for id in ids {
+        unsafe {
+            (api.g_source_remove)(id);
+        }
     }
 }
 
 unsafe extern "C" fn idle_trampoline(data: gpointer) -> gboolean {
     let _ = std::panic::catch_unwind(|| {
         if !data.is_null() {
-            let task: Box<Box<dyn FnOnce() + Send + 'static>> =
-                unsafe { Box::from_raw(data.cast()) };
-            task();
+            let task = {
+                // Synchronize with `run_on_main_thread` before reading `source_id`.
+                let mut guard = pending_idles().lock().unwrap_or_else(|e| e.into_inner());
+                let slot = unsafe { &mut *data.cast::<IdleTask>() };
+                if slot.source_id != 0 {
+                    guard.remove(&slot.source_id);
+                }
+                slot.task.take()
+            };
+            if let Some(task) = task {
+                task();
+            }
         }
     });
-    // Return FALSE (0) so GLib removes the one-shot idle source.
+    // Return FALSE (0) so GLib removes the one-shot idle source and calls `idle_destroy`.
     0
+}
+
+unsafe extern "C" fn idle_destroy(data: gpointer) {
+    let _ = std::panic::catch_unwind(|| {
+        if !data.is_null() {
+            let slot = {
+                let mut guard = pending_idles().lock().unwrap_or_else(|e| e.into_inner());
+                let slot = unsafe { Box::from_raw(data.cast::<IdleTask>()) };
+                if slot.source_id != 0 {
+                    guard.remove(&slot.source_id);
+                }
+                slot
+            };
+            drop(slot);
+        }
+    });
 }
 
 pub fn time_t_from_secs(secs: i64) -> PurpleTimeT {
