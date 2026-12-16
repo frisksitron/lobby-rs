@@ -10,27 +10,10 @@ use std::{
     time::Duration,
 };
 
-use lobby_protocol::{Email, ErrorBody, ErrorCode, Rid, UserId, limits::MAGIC_CODE_SEND_WINDOW};
+use lobby_protocol::{Email, UserId, limits::MAGIC_CODE_SEND_WINDOW};
 use tokio::time::Instant;
 
 use crate::{client_ip::ClientIp, config::MagicCodeSends};
-
-pub fn retry_after_ms(retry_at: Instant, now: Instant) -> u64 {
-    u64::try_from(retry_at.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX)
-}
-
-pub fn retry_error(
-    code: ErrorCode,
-    message: &str,
-    rid: Option<Rid>,
-    retry_at: Instant,
-    now: Instant,
-) -> ErrorBody {
-    ErrorBody {
-        retry_after_ms: Some(retry_after_ms(retry_at, now)),
-        ..ErrorBody::new(code, message, rid)
-    }
-}
 
 /// A bucket of `burst` tokens that refills one per `every`. It is kept as the instant the bucket
 /// is full again, so it needs no timer.

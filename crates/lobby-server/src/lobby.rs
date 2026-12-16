@@ -1,15 +1,16 @@
 //! The Lobby's live state: one `std::sync::Mutex`, synchronous methods that take it once, and
 //! fan-out by `try_send` under it. Lock order is therefore the global broadcast order, and a state
-//! change and the events describing it happen in one critical section, which keeps READY consistent
-//! with what follows.
+//! change and the events describing it happen in one critical section, which keeps `ready`
+//! consistent with what follows.
 
 mod conns;
-mod ink;
 mod kick;
 
 pub use self::{
-    conns::{Conn, SseConn, SseEphemeralQueue, SseFrame, SseHeartbeat},
-    ink::{EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, InkQueue},
+    conns::{
+        EPHEMERAL_MAX_AGE, EPHEMERAL_QUEUE_FRAMES, SseConn, SseEphemeralQueue, SseFrame,
+        SseHeartbeat,
+    },
     kick::{CloseReason, Kick},
 };
 
@@ -19,12 +20,11 @@ use std::{
     time::Duration,
 };
 
-use axum::extract::ws::Utf8Bytes;
 use lobby_protocol::{
-    AccessRequest, AccessRequestId, AccessRequestOutcome, AccessRequestRemoved, BlobId, Emote,
-    EmoteName, LobbyInfo, LobbyInstanceId, Member, MemberRemoved, Presence, Ready, ReadySync, Rid,
-    SequencedEvent, ServerMsg, TypingStart, UnixMs, UserId, Username, VoiceEndReason,
-    VoiceSpeaking,
+    AccessRequest, AccessRequestId, AccessRequestOutcome, AccessRequestRemoved, BlobId, ChatCursor,
+    Emote, EmoteName, LobbyInfo, LobbyInstanceId, Member, MemberRemoved, Presence, SequencedEvent,
+    TypingStart, UnixMs, UserId, Username, VoiceEndReason, VoiceSpeaking,
+    generated::ReadySync as WireReadySync,
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -32,26 +32,28 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
-use self::conns::{ConnPool, ConnSink, LiveConn};
-pub use crate::db::messages::SyncRead;
+use self::conns::{ConnPool, LiveConn};
+pub use crate::db::messages::{SyncMode, SyncRead};
 use crate::{
     config::VoiceConfig,
     db::{sessions::SessionId, users::Profile},
     limits::{SlidingWindow, TokenBucket},
-    refusal,
     sfu::{SfuCmd, SfuEvent, SfuHandle, SfuOp},
     tiers::ConnId,
-    voice::{VoiceCommand, VoiceEffect, VoiceInput, VoiceMachine, VoiceOutcome, VoiceRefusal},
+    voice::{
+        VoiceCommand, VoiceEffect, VoiceInput, VoiceMachine, VoiceNotice, VoiceOutcome,
+        VoiceRefusal,
+    },
 };
 
-/// Recent chat events held in memory so `register` can top up any events committed during the
-/// brief window between reading the DB snapshot and registering the WebSocket connection.
+/// Recent chat events held in memory so `register_sse` can top up any events committed during the
+/// brief window between reading the DB snapshot and registering the SSE connection.
 const RECENT_EVENTS_MAX: usize = 512;
 
 /// A Member's sends up to five back to back ("ok⏎ lol⏎") at once, then one per `ws.send_every`.
 pub const SEND_BURST: u32 = 5;
 /// How long a revocation is remembered for registrations whose auth lookup started before it:
-/// far longer than an IDENTIFY's 5 s DB budget.
+/// far longer than an auth lookup's DB budget.
 pub const REVOCATION_MEMORY: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
@@ -131,7 +133,7 @@ struct LobbyState {
     voice: VoiceMachine,
     sfu: SfuHandle,
     /// Shutting down: every connection is about to close, so nobody is told that the others go
-    /// offline (each client keeps its last known roster and reconciles from READY after the
+    /// offline (each client keeps its last known roster and reconciles from `ready` after the
     /// restart, instead of moving everyone into Offline as the connections close one by one).
     draining: bool,
     send_every: Duration,
@@ -168,118 +170,60 @@ pub struct SseRegistered {
     pub replay_through: u64,
 }
 
-#[derive(Clone)]
-struct Outbound {
-    ws: Utf8Bytes,
-    sse: Option<SseFrame>,
+fn sse_json<T: serde::Serialize>(event: &'static str, payload: &T) -> SseFrame {
+    SseFrame {
+        event,
+        id: None,
+        data: serde_json::to_string(payload).expect("SSE payload serializes"),
+        chat_cursor: None,
+    }
 }
 
-fn sse_for_server_msg(instance_id: &LobbyInstanceId, msg: &ServerMsg) -> Option<SseFrame> {
-    match msg {
-        ServerMsg::ChatEvent(ev) => Some(SseFrame {
-            event: "chat",
-            id: Some(format!("{instance_id}:{}", ev.cursor)),
-            data: serde_json::to_string(ev).expect("SequencedEvent serializes"),
-            chat_cursor: Some(ev.cursor),
-        }),
-        ServerMsg::MemberUpsert { member } => {
-            #[derive(serde::Serialize)]
-            struct Payload<'a> {
-                member: &'a Member,
-            }
-            Some(SseFrame {
-                event: "member_upsert",
-                id: None,
-                data: serde_json::to_string(&Payload { member }).expect("MemberUpsert serializes"),
-                chat_cursor: None,
-            })
-        }
-        ServerMsg::MemberRemoved(removed) => Some(SseFrame {
-            event: "member_removed",
-            id: None,
-            data: serde_json::to_string(removed).expect("MemberRemoved serializes"),
-            chat_cursor: None,
-        }),
-        ServerMsg::AccessRequestUpsert { request } => {
-            #[derive(serde::Serialize)]
-            struct Payload<'a> {
-                request: &'a AccessRequest,
-            }
-            Some(SseFrame {
-                event: "access_request_upsert",
-                id: None,
-                data: serde_json::to_string(&Payload { request })
-                    .expect("AccessRequestUpsert serializes"),
-                chat_cursor: None,
-            })
-        }
-        ServerMsg::AccessRequestRemoved(removed) => Some(SseFrame {
-            event: "access_request_removed",
-            id: None,
-            data: serde_json::to_string(removed).expect("AccessRequestRemoved serializes"),
-            chat_cursor: None,
-        }),
-        ServerMsg::LobbyUpdate { lobby } => {
-            #[derive(serde::Serialize)]
-            struct Payload<'a> {
-                lobby: &'a LobbyInfo,
-            }
-            Some(SseFrame {
-                event: "lobby_update",
-                id: None,
-                data: serde_json::to_string(&Payload { lobby }).expect("LobbyUpdate serializes"),
-                chat_cursor: None,
-            })
-        }
-        ServerMsg::EmoteUpsert { emote } => {
-            #[derive(serde::Serialize)]
-            struct Payload<'a> {
-                emote: &'a Emote,
-            }
-            Some(SseFrame {
-                event: "emote_upsert",
-                id: None,
-                data: serde_json::to_string(&Payload { emote }).expect("EmoteUpsert serializes"),
-                chat_cursor: None,
-            })
-        }
-        ServerMsg::EmoteRemoved { name } => {
-            #[derive(serde::Serialize)]
-            struct Payload<'a> {
-                name: &'a EmoteName,
-            }
-            Some(SseFrame {
-                event: "emote_removed",
-                id: None,
-                data: serde_json::to_string(&Payload { name }).expect("EmoteRemoved serializes"),
-                chat_cursor: None,
-            })
-        }
-        ServerMsg::VoiceSpeaking(speaking) => Some(SseFrame {
-            event: "voice_speaking",
-            id: None,
-            data: serde_json::to_string(speaking).expect("VoiceSpeaking serializes"),
-            chat_cursor: None,
-        }),
-        ServerMsg::RtcOffer(offer) => Some(SseFrame {
-            event: "rtc_offer",
-            id: None,
-            data: serde_json::to_string(offer).expect("RtcOffer serializes"),
-            chat_cursor: None,
-        }),
-        ServerMsg::VoiceEnded(ended) => Some(SseFrame {
-            event: "voice_ended",
-            id: None,
-            data: serde_json::to_string(ended).expect("VoiceEnded serializes"),
-            chat_cursor: None,
-        }),
-        ServerMsg::WatchDropped(dropped) => Some(SseFrame {
-            event: "watch_dropped",
-            id: None,
-            data: serde_json::to_string(dropped).expect("WatchDropped serializes"),
-            chat_cursor: None,
-        }),
-        _ => None,
+fn sse_member_upsert(member: &Member) -> SseFrame {
+    #[derive(serde::Serialize)]
+    struct Payload<'a> {
+        member: &'a Member,
+    }
+    sse_json("member_upsert", &Payload { member })
+}
+
+fn sse_lobby_update(lobby: &LobbyInfo) -> SseFrame {
+    #[derive(serde::Serialize)]
+    struct Payload<'a> {
+        lobby: &'a LobbyInfo,
+    }
+    sse_json("lobby_update", &Payload { lobby })
+}
+
+fn sse_access_request_upsert(request: &AccessRequest) -> SseFrame {
+    #[derive(serde::Serialize)]
+    struct Payload<'a> {
+        request: &'a AccessRequest,
+    }
+    sse_json("access_request_upsert", &Payload { request })
+}
+
+fn sse_emote_upsert(emote: &Emote) -> SseFrame {
+    #[derive(serde::Serialize)]
+    struct Payload<'a> {
+        emote: &'a Emote,
+    }
+    sse_json("emote_upsert", &Payload { emote })
+}
+
+fn sse_emote_removed(name: &EmoteName) -> SseFrame {
+    #[derive(serde::Serialize)]
+    struct Payload<'a> {
+        name: &'a EmoteName,
+    }
+    sse_json("emote_removed", &Payload { name })
+}
+
+fn sse_voice_notice(notice: &VoiceNotice) -> SseFrame {
+    match notice {
+        VoiceNotice::RtcOffer(offer) => sse_json("rtc_offer", offer),
+        VoiceNotice::VoiceEnded(ended) => sse_json("voice_ended", ended),
+        VoiceNotice::WatchDropped(dropped) => sse_json("watch_dropped", dropped),
     }
 }
 
@@ -352,114 +296,19 @@ impl Lobby {
     }
 
     pub fn upsert_emote(&self, emote: Emote) {
+        let frame = sse_emote_upsert(&emote);
         let mut state = self.lock();
         state
             .emotes
-            .insert(emote.name.as_str().to_lowercase(), emote.clone());
-        state.fan_out(&ServerMsg::EmoteUpsert { emote });
+            .insert(emote.name.as_str().to_lowercase(), emote);
+        state.fan_out_frame(frame, None);
     }
 
     pub fn remove_emote(&self, name: &EmoteName) {
+        let frame = sse_emote_removed(name);
         let mut state = self.lock();
         state.emotes.remove(&name.as_str().to_lowercase());
-        state.fan_out(&ServerMsg::EmoteRemoved { name: name.clone() });
-    }
-
-    /// Registers `conn` as one of `user`'s active connections and enqueues its READY, in one
-    /// critical section. A newer connection for the same session replaces the older one; distinct
-    /// sessions stay connected together across devices. Any chat events committed between `sync`
-    /// and this lock are attached atomically (appended to `Delta` or queued immediately after
-    /// `READY` for `Snapshot`), so no event can fall between READY and the live stream.
-    pub fn register(
-        &self,
-        user: &UserId,
-        conn: Conn,
-        presence: Presence,
-        mut sync: SyncRead,
-    ) -> Result<(), RegisterError> {
-        let mut state = self.lock();
-        if !state.members.contains_key(user) {
-            return Err(RegisterError::NotAMember);
-        }
-        if state.revoked_since(conn.auth_epoch, conn.session, user) {
-            return Err(RegisterError::Revoked);
-        }
-        if state.cursor > sync.cursor && sync.cursor < state.recent_floor {
-            return Err(RegisterError::SyncStale);
-        }
-        if let Some((old_id, same_session)) = state.conns.eviction_target(user, conn.session) {
-            if same_session {
-                info!(
-                    %user,
-                    old = old_id.0,
-                    new = conn.id.0,
-                    session = conn.session.0,
-                    "connection replaced"
-                );
-            } else {
-                info!(
-                    %user,
-                    old = old_id.0,
-                    new = conn.id.0,
-                    "oldest connection evicted at per-member cap"
-                );
-            }
-            // The old connection's Voice ends first, so its VOICE_ENDED goes out before 4009.
-            state.conn_gone(user, old_id, VoiceEndReason::Replaced, Instant::now());
-            if let Some(old) = state.conns.remove(user, old_id) {
-                old.kick.kick(CloseReason::Replaced);
-            }
-        }
-        // Re-check after fan-out in case a slow/closed sibling conn of `user` was evicted during
-        // broadcast and recomputed `row.presence` without the incoming connection.
-        loop {
-            let next_presence = state.conns.effective_presence_with(user, presence);
-            if !state.set_presence(user, next_presence) {
-                break;
-            }
-        }
-        let mut trailing = Vec::new();
-        if state.cursor > sync.cursor {
-            for ev in &state.recent_events {
-                if ev.cursor > sync.cursor {
-                    trailing.push(ev.clone());
-                }
-            }
-        }
-        let ready_trailing = match &mut sync.sync {
-            ReadySync::Delta { events }
-                if !trailing.is_empty()
-                    && events.len() + trailing.len() <= lobby_protocol::limits::SYNC_DELTA_MAX =>
-            {
-                events.extend(trailing);
-                sync.cursor = state.cursor;
-                Vec::new()
-            }
-            _ => trailing,
-        };
-        let ready = ServerMsg::Ready(Box::new(state.ready(user, conn.id, sync)));
-        let mut delivered = conn.tx.try_send(Utf8Bytes::from(ready.encode())).is_ok();
-        if delivered {
-            for ev in ready_trailing {
-                if conn
-                    .tx
-                    .try_send(Utf8Bytes::from(ServerMsg::ChatEvent(ev).encode()))
-                    .is_err()
-                {
-                    delivered = false;
-                    break;
-                }
-            }
-        }
-        if !delivered {
-            conn.kick.kick(CloseReason::SlowConsumer);
-            let _ = state.recompute_presence(user);
-            return Ok(());
-        }
-        state
-            .conns
-            .insert(user.clone(), LiveConn::from_ws(conn, presence));
-        Ok(())
+        state.fan_out_frame(frame, None);
     }
 
     /// Registers an SSE connection atomically with its `ready` snapshot and optional delta replay.
@@ -521,20 +370,20 @@ impl Lobby {
         }
         let instance_id = state.info.instance_id.clone();
         let (ready_sync, replay_events, replay_through) = match sync.sync {
-            ReadySync::Delta { mut events }
+            SyncMode::Delta { mut events }
                 if events.len() + trailing.len() <= lobby_protocol::limits::SYNC_DELTA_MAX =>
             {
                 events.extend(trailing);
                 let through = state.cursor.max(sync.cursor);
                 (
-                    lobby_protocol::generated::ReadySync::Delta {
-                        through: lobby_protocol::ChatCursor::new(through),
+                    WireReadySync::Delta {
+                        through: ChatCursor::new(through),
                     },
                     events,
                     through,
                 )
             }
-            _ => (lobby_protocol::generated::ReadySync::Reset, Vec::new(), 0),
+            _ => (WireReadySync::Reset, Vec::new(), 0),
         };
         let ready_cursor = state.cursor.max(sync.cursor);
         let ready_data =
@@ -581,17 +430,14 @@ impl Lobby {
         if live.session != session {
             return Err(HeartbeatError::ConnectionClosed);
         }
-        let ConnSink::Sse { tx, heartbeat, .. } = &live.sink else {
-            return Err(HeartbeatError::ConnectionClosed);
-        };
-        heartbeat.beat(now, token_expires_at);
+        live.heartbeat.beat(now, token_expires_at);
         let pong = SseFrame {
             event: "pong",
             id: None,
             data: "{}".to_owned(),
             chat_cursor: None,
         };
-        if tx.try_send(pong).is_err() {
+        if live.tx.try_send(pong).is_err() {
             live.kick.kick(CloseReason::SlowConsumer);
             state.drop_conn(user, conn, VoiceEndReason::ConnectionLost);
             return Err(HeartbeatError::ConnectionClosed);
@@ -606,19 +452,6 @@ impl Lobby {
         if state.conns.get(user, conn).is_some() {
             state.drop_conn(user, conn, VoiceEndReason::ConnectionLost);
         }
-    }
-
-    /// `true` if the Member's effective presence changed, which is the only case that broadcasts.
-    pub fn set_presence(&self, user: &UserId, conn: ConnId, presence: Presence) -> bool {
-        let mut state = self.lock();
-        if !presence.is_settable() {
-            return false;
-        }
-        let Some(live) = state.conns.get_mut(user, conn) else {
-            return false;
-        };
-        live.presence = presence;
-        state.recompute_presence(user)
     }
 
     /// REST presence update bound to `(user, session, conn)`.
@@ -660,16 +493,12 @@ impl Lobby {
         now: Instant,
         limits_enabled: bool,
     ) -> Result<(), HeartbeatError> {
-        let payload = TypingStart {
-            user_id: user.clone(),
-        };
-        let ws_frame = Utf8Bytes::from(ServerMsg::TypingStart(payload.clone()).encode());
-        let sse_frame = SseFrame {
-            event: "typing_start",
-            id: None,
-            data: serde_json::to_string(&payload).expect("TypingStart serializes"),
-            chat_cursor: None,
-        };
+        let sse_frame = sse_json(
+            "typing_start",
+            &TypingStart {
+                user_id: user.clone(),
+            },
+        );
         let mut state = self.lock();
         let Some(live) = state.conns.get(user, conn) else {
             return Err(HeartbeatError::ConnectionClosed);
@@ -684,41 +513,18 @@ impl Lobby {
             return Ok(());
         }
         for (_, c) in state.conns.iter().filter(|(u, _)| *u != user) {
-            match &c.sink {
-                ConnSink::Ws { ephemeral, .. } => ephemeral.push(ws_frame.clone(), now),
-                ConnSink::Sse { ephemeral, .. } => ephemeral.push(sse_frame.clone(), now),
-            }
+            c.ephemeral.push(sse_frame.clone(), now);
         }
         Ok(())
     }
 
-    /// Read this before an auth lookup and hand it to [`Lobby::register`] or
-    /// [`Lobby::set_session`].
+    /// Read this before an auth lookup and hand it to [`Lobby::register_sse`].
     pub fn auth_epoch(&self) -> u64 {
         self.lock().epoch
     }
 
-    /// After a re-IDENTIFY. `false` if the session was revoked after `auth_epoch` (the caller
-    /// closes with 4005).
-    pub fn set_session(
-        &self,
-        user: &UserId,
-        conn: ConnId,
-        session: SessionId,
-        auth_epoch: u64,
-    ) -> bool {
-        let mut state = self.lock();
-        if state.revoked_since(auth_epoch, session, user) {
-            return false;
-        }
-        if let Some(c) = state.conns.get_mut(user, conn) {
-            c.session = session;
-        }
-        true
-    }
-
-    /// Every session of `user` was deleted: closes their connection and refuses registrations whose
-    /// session lookup came before now.
+    /// Every session of `user` was deleted: closes their connections and refuses registrations
+    /// whose session lookup came before now.
     pub fn kick_user(&self, user: &UserId) {
         self.lock().kick(Revoked::User(user.clone()));
     }
@@ -734,12 +540,12 @@ impl Lobby {
     /// The owner removed `user` from the Lobby, in one critical section after the commit:
     /// 1. the epoch is revoked, so a registration whose auth lookup ran before is refused;
     /// 2. their Voice ends while the row still exists, so everyone (watchers of their Screen Share
-    ///    too) gets the share-ended, left-Voice `MEMBER_UPSERT`, and they get
-    ///    `VOICE_ENDED{kicked}`;
+    ///    too) gets the share-ended, left-Voice `member_upsert`, and they get
+    ///    `voice_ended{kicked}`;
     /// 3. the row and the connection leave the roster, so the connection's later `unregister` is a
     ///    no-op and no Offline upsert can bring the Member back;
-    /// 4. `MEMBER_REMOVED` to everyone else;
-    /// 5. their connection closes with 4006 once the queued frames are flushed.
+    /// 4. `member_removed` to everyone else;
+    /// 5. their SSE stream closes with `event: closed { reason: "removed" }`.
     ///
     /// `true` if a live connection was closed. Running it again changes nothing.
     pub fn member_removed(&self, user: &UserId) -> bool {
@@ -748,9 +554,13 @@ impl Lobby {
         let conns = state.conns.remove_user(user);
         if state.members.remove(user).is_some() {
             info!(%user, "member removed");
-            state.fan_out(&ServerMsg::MemberRemoved(MemberRemoved {
-                user_id: user.clone(),
-            }));
+            let frame = sse_json(
+                "member_removed",
+                &MemberRemoved {
+                    user_id: user.clone(),
+                },
+            );
+            state.fan_out_frame(frame, None);
         }
         let had_conns = !conns.is_empty();
         for c in conns {
@@ -759,28 +569,27 @@ impl Lobby {
         had_conns
     }
 
-    /// `LOBBY_UPDATE` to everyone. Called while the committing writer is held, so commit order is
+    /// `lobby_update` to everyone. Called while the committing writer is held, so commit order is
     /// broadcast order.
     pub fn owner_changed(&self, owner: &UserId) {
         let mut state = self.lock();
         state.info.owner = Some(owner.clone());
-        let lobby = state.info.clone();
-        state.fan_out(&ServerMsg::LobbyUpdate { lobby });
+        let frame = sse_lobby_update(&state.info);
+        state.fan_out_frame(frame, None);
     }
 
-    /// `LOBBY_UPDATE` with the new icon (none after a removal), while the committing writer is
+    /// `lobby_update` with the new icon (none after a removal), while the committing writer is
     /// held. Answers the Lobby as everyone now sees it.
     pub fn icon_changed(&self, icon: Option<BlobId>) -> LobbyInfo {
         let mut state = self.lock();
         state.info.icon = icon;
         let lobby = state.info.clone();
-        state.fan_out(&ServerMsg::LobbyUpdate {
-            lobby: lobby.clone(),
-        });
+        let frame = sse_lobby_update(&lobby);
+        state.fan_out_frame(frame, None);
         lobby
     }
 
-    /// `MEMBER_UPSERT` with the new name, while the committing writer is held.
+    /// `member_upsert` with the new name, while the committing writer is held.
     pub fn renamed(&self, user: &UserId, username: &Username) {
         let mut state = self.lock();
         let Some(row) = state.members.get_mut(user) else {
@@ -790,7 +599,7 @@ impl Lobby {
         state.member_changed(user);
     }
 
-    /// `MEMBER_UPSERT` with the new avatar (none after a removal), while the committing writer is
+    /// `member_upsert` with the new avatar (none after a removal), while the committing writer is
     /// held.
     pub fn avatar_changed(&self, user: &UserId, avatar: Option<BlobId>) {
         let mut state = self.lock();
@@ -802,11 +611,10 @@ impl Lobby {
     }
 
     pub fn access_request_upserted(&self, request: AccessRequest) {
+        let frame = sse_access_request_upsert(&request);
         let mut state = self.lock();
-        state
-            .access_requests
-            .insert(request.id.clone(), request.clone());
-        state.fan_out(&ServerMsg::AccessRequestUpsert { request });
+        state.access_requests.insert(request.id.clone(), request);
+        state.fan_out_frame(frame, None);
     }
 
     pub fn access_request_declined(&self, id: &AccessRequestId, by: &UserId, at: UnixMs) {
@@ -814,8 +622,7 @@ impl Lobby {
             .access_request_removed(id, AccessRequestOutcome::Declined, by, at);
     }
 
-    /// Requests dropped for waiting too long. The wire has no outcome for that and 0.1.0 clients
-    /// exist, so each goes out as declined by the owner; clients only drop the request.
+    /// Requests dropped for waiting too long go out as declined by the owner.
     pub fn access_requests_expired(&self, ids: &[AccessRequestId], at: UnixMs) {
         let mut state = self.lock();
         let Some(owner) = state.info.owner.clone() else {
@@ -826,8 +633,8 @@ impl Lobby {
         }
     }
 
-    /// A Vouch: `ACCESS_REQUEST_REMOVED{vouched_in}`, then the new Member's `MEMBER_UPSERT`, in one
-    /// critical section.
+    /// A Vouch: `access_request_removed{vouched_in}`, then the new Member's `member_upsert`, in
+    /// one critical section.
     pub fn vouched_in(&self, id: &AccessRequestId, by: &UserId, at: UnixMs, profile: Profile) {
         let mut state = self.lock();
         state.access_request_removed(id, AccessRequestOutcome::VouchedIn, by, at);
@@ -836,40 +643,6 @@ impl Lobby {
 
     pub fn kick_session(&self, session: SessionId) {
         self.lock().kick(Revoked::Session(session));
-    }
-
-    /// Ignored unless `conn` is still the Member's connection: a replaced one is closing and its
-    /// Voice already ended.
-    pub fn voice(
-        &self,
-        user: &UserId,
-        conn: ConnId,
-        rid: Option<Rid>,
-        cmd: VoiceCommand,
-        now: Instant,
-    ) {
-        let moved_closer = {
-            let mut state = self.lock();
-            if state.conns.get(user, conn).is_none() {
-                debug!(%user, conn = conn.0, "voice command from a connection that is gone");
-                return;
-            }
-            let before = state.voice.next_deadline();
-            state.voice_step(
-                VoiceInput::Cmd {
-                    user: user.clone(),
-                    conn,
-                    rid,
-                    cmd,
-                },
-                now,
-            );
-            let after = state.voice.next_deadline();
-            after.is_some_and(|at| before.is_none_or(|was| at < was))
-        };
-        if moved_closer {
-            self.voice_wakeup.notify_one();
-        }
     }
 
     /// REST voice / screen-share command bound to `(user, session, conn)`. Runs the state
@@ -894,7 +667,7 @@ impl Lobby {
             let mut fx = Vec::new();
             let res = state
                 .voice
-                .exec_command(user.clone(), conn, None, cmd, now, &mut fx);
+                .exec_command(user.clone(), conn, cmd, now, &mut fx);
             if res.is_ok() {
                 state.apply_voice_effects(fx, now);
             }
@@ -925,7 +698,7 @@ impl Lobby {
         self.voice_wakeup.clone()
     }
 
-    /// Shutdown: every Voice session ends with `VOICE_ENDED{shutdown}` before the connections
+    /// Shutdown: every Voice session ends with `voice_ended{shutdown}` before the connections
     /// are closed, so the frame is queued ahead of each close. From here on the Lobby drains:
     /// a connection that closes no longer announces its Member as offline to the others.
     pub fn end_all_voice(&self) {
@@ -947,7 +720,6 @@ impl Lobby {
 
     /// Called while the DB writer is held, so commit order is broadcast order.
     pub fn broadcast_chat_event(&self, ev: SequencedEvent) {
-        let ws = Utf8Bytes::from(ServerMsg::ChatEvent(ev.clone()).encode());
         let sse_data = serde_json::to_string(&ev).expect("SequencedEvent serializes");
         let cursor = ev.cursor;
         let mut state = self.lock();
@@ -965,38 +737,7 @@ impl Lobby {
             state.recent_floor = state.recent_floor.max(evicted.cursor);
         }
         state.recent_events.push_back(ev);
-        state.fan_out_frame(Outbound { ws, sse: Some(sse) }, None);
-    }
-
-    pub fn typing(&self, user: &UserId, conn: ConnId) {
-        let payload = TypingStart {
-            user_id: user.clone(),
-        };
-        let ws_frame = Utf8Bytes::from(ServerMsg::TypingStart(payload.clone()).encode());
-        let sse_frame = SseFrame {
-            event: "typing_start",
-            id: None,
-            data: serde_json::to_string(&payload).expect("TypingStart serializes"),
-            chat_cursor: None,
-        };
-        let state = self.lock();
-        if state.conns.get(user, conn).is_none() {
-            return;
-        }
-        let now = Instant::now();
-        for (_, c) in state.conns.iter().filter(|(u, _)| *u != user) {
-            match &c.sink {
-                ConnSink::Ws { ephemeral, .. } => ephemeral.push(ws_frame.clone(), now),
-                ConnSink::Sse { ephemeral, .. } => ephemeral.push(sse_frame.clone(), now),
-            }
-        }
-    }
-
-    /// The idempotent answer to an already stored nonce goes to the sender only.
-    pub fn reply_to(&self, user: &UserId, conn: ConnId, msg: &ServerMsg) {
-        let mut state = self.lock();
-        let outbound = state.outbound_for(msg);
-        state.send_to(user, conn, outbound);
+        state.fan_out_frame(sse, None);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -1016,42 +757,13 @@ impl Lobby {
 }
 
 impl LobbyState {
-    fn ready(&self, user: &UserId, conn: ConnId, sync: SyncRead) -> Ready {
-        let mut members: Vec<Member> = self
-            .members
-            .values()
-            .map(|row| {
-                row.profile
-                    .member(row.presence, self.voice.view(&row.profile.id))
-            })
-            .collect();
-        members.sort_by_cached_key(|m| m.username.as_str().to_lowercase());
-        let mut access_requests: Vec<AccessRequest> =
-            self.access_requests.values().cloned().collect();
-        access_requests.sort_by(|a, b| {
-            AccessRequest::list_order(a.created_at, &a.id)
-                .cmp(&AccessRequest::list_order(b.created_at, &b.id))
-        });
-        Ready {
-            conn_id: conn.0.to_string(),
-            me: user.clone(),
-            email: self.members[user].profile.email.clone(),
-            lobby: self.info.clone(),
-            members,
-            access_requests,
-            emotes: self.emotes.values().cloned().collect(),
-            cursor: sync.cursor,
-            sync: sync.sync,
-        }
-    }
-
     fn sse_ready_json(
         &self,
         user: &UserId,
         conn: ConnId,
         heartbeat_ms: u32,
         cursor: u64,
-        sync: lobby_protocol::generated::ReadySync,
+        sync: WireReadySync,
     ) -> String {
         #[derive(serde::Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -1068,7 +780,7 @@ impl LobbyState {
             #[serde(skip_serializing_if = "Vec::is_empty")]
             emotes: Vec<Emote>,
             cursor: u64,
-            sync: lobby_protocol::generated::ReadySync,
+            sync: WireReadySync,
         }
         let mut members: Vec<Member> = self
             .members
@@ -1107,13 +819,6 @@ impl LobbyState {
         serde_json::to_string(&payload).expect("SseReady serializes")
     }
 
-    fn outbound_for(&self, msg: &ServerMsg) -> Outbound {
-        Outbound {
-            ws: Utf8Bytes::from(msg.encode()),
-            sse: sse_for_server_msg(&self.info.instance_id, msg),
-        }
-    }
-
     fn revoke(&mut self, what: Revoked, now: Instant) {
         while self
             .revocations
@@ -1139,7 +844,7 @@ impl LobbyState {
     }
 
     /// Revokes `what` and ends the Voice of every connection it covers, which are about to close:
-    /// `VOICE_ENDED{kicked}` is queued before the close, which flushes it.
+    /// `voice_ended{kicked}` is queued before the close, which flushes it.
     fn revoke_and_end_voice(&mut self, what: Revoked) -> Vec<(UserId, ConnId)> {
         let covered: Vec<(UserId, ConnId)> = self
             .conns
@@ -1189,15 +894,19 @@ impl LobbyState {
         at: UnixMs,
     ) {
         self.access_requests.remove(id);
-        self.fan_out(&ServerMsg::AccessRequestRemoved(AccessRequestRemoved {
-            id: id.clone(),
-            outcome,
-            handled_by: by.clone(),
-            handled_at: at,
-        }));
+        let frame = sse_json(
+            "access_request_removed",
+            &AccessRequestRemoved {
+                id: id.clone(),
+                outcome,
+                handled_by: by.clone(),
+                handled_at: at,
+            },
+        );
+        self.fan_out_frame(frame, None);
     }
 
-    /// Broadcasts `MEMBER_UPSERT` only on a change.
+    /// Broadcasts `member_upsert` only on a change.
     fn set_presence(&mut self, user: &UserId, presence: Presence) -> bool {
         let Some(row) = self.members.get_mut(user) else {
             return false;
@@ -1216,7 +925,8 @@ impl LobbyState {
             return;
         };
         let member = row.profile.member(row.presence, self.voice.view(user));
-        self.fan_out(&ServerMsg::MemberUpsert { member });
+        let frame = sse_member_upsert(&member);
+        self.fan_out_frame(frame, None);
     }
 
     fn conn_gone(&mut self, user: &UserId, conn: ConnId, reason: VoiceEndReason, now: Instant) {
@@ -1264,41 +974,27 @@ impl LobbyState {
                 }
                 VoiceEffect::MemberChanged(user) => self.member_changed(&user),
                 VoiceEffect::Speaking { user, speaking } => {
-                    self.fan_out(&ServerMsg::VoiceSpeaking(VoiceSpeaking {
-                        user_id: user,
-                        speaking,
-                    }));
+                    let frame = sse_json(
+                        "voice_speaking",
+                        &VoiceSpeaking {
+                            user_id: user,
+                            speaking,
+                        },
+                    );
+                    self.fan_out_frame(frame, None);
                 }
-                VoiceEffect::ToConn { user, conn, msg } => {
-                    let outbound = self.outbound_for(&msg);
-                    self.send_to(&user, conn, outbound);
-                }
-                VoiceEffect::Refused {
-                    user,
-                    conn,
-                    rid,
-                    refusal,
-                } => {
-                    let error = refusal::voice(&refusal, rid, now);
-                    let msg = ServerMsg::Error(error);
-                    let outbound = self.outbound_for(&msg);
-                    self.send_to(&user, conn, outbound);
+                VoiceEffect::ToConn { user, conn, notice } => {
+                    let frame = sse_voice_notice(&notice);
+                    self.send_to(&user, conn, frame);
                 }
             }
         }
     }
 
-    /// Serialized once, then `try_send` to every connection. A full queue means a consumer
-    /// that stopped reading: it is kicked with `SlowConsumer` and leaves like any other conn.
-    fn fan_out(&mut self, msg: &ServerMsg) {
-        let outbound = self.outbound_for(msg);
-        self.fan_out_frame(outbound, None);
-    }
-
     /// Non-recursive fan-out: evicts every slow or closed connection from `conns` first so an
     /// eviction wave cannot recurse back into doomed connections.
-    fn fan_out_frame(&mut self, frame: Outbound, except: Option<&UserId>) {
-        let mut pending: VecDeque<(Outbound, Option<UserId>)> = VecDeque::new();
+    fn fan_out_frame(&mut self, frame: SseFrame, except: Option<&UserId>) {
+        let mut pending: VecDeque<(SseFrame, Option<UserId>)> = VecDeque::new();
         pending.push_back((frame, except.cloned()));
         while let Some((frame, except)) = pending.pop_front() {
             let mut gone = Vec::new();
@@ -1307,27 +1003,14 @@ impl LobbyState {
                 .iter()
                 .filter(|(u, _)| except.as_ref() != Some(*u))
             {
-                let send_res = match &conn.sink {
-                    ConnSink::Ws { tx, .. } => tx.try_send(frame.ws.clone()).map_err(|e| match e {
-                        mpsc::error::TrySendError::Full(_) => true,
-                        mpsc::error::TrySendError::Closed(_) => false,
-                    }),
-                    ConnSink::Sse { tx, .. } => match &frame.sse {
-                        Some(sse) => tx.try_send(sse.clone()).map_err(|e| match e {
-                            mpsc::error::TrySendError::Full(_) => true,
-                            mpsc::error::TrySendError::Closed(_) => false,
-                        }),
-                        None => Ok(()),
-                    },
-                };
-                match send_res {
+                match conn.tx.try_send(frame.clone()) {
                     Ok(()) => {}
-                    Err(true) => {
+                    Err(mpsc::error::TrySendError::Full(_)) => {
                         warn!(%user, conn = conn.id.0, "slow consumer");
                         conn.kick.kick(CloseReason::SlowConsumer);
                         gone.push((user.clone(), conn.id));
                     }
-                    Err(false) => {
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
                         gone.push((user.clone(), conn.id));
                     }
                 }
@@ -1348,24 +1031,18 @@ impl LobbyState {
                     row.presence = next;
                     if !self.draining {
                         let member = row.profile.member(row.presence, self.voice.view(&user));
-                        let msg = ServerMsg::MemberUpsert { member };
-                        let f = self.outbound_for(&msg);
-                        pending.push_back((f, None));
+                        pending.push_back((sse_member_upsert(&member), None));
                     }
                 }
             }
         }
     }
 
-    fn send_to(&mut self, user: &UserId, conn: ConnId, frame: Outbound) {
+    fn send_to(&mut self, user: &UserId, conn: ConnId, frame: SseFrame) {
         let Some(c) = self.conns.get(user, conn) else {
             return;
         };
-        let failed = match &c.sink {
-            ConnSink::Ws { tx, .. } => tx.try_send(frame.ws).is_err(),
-            ConnSink::Sse { tx, .. } => frame.sse.is_some_and(|sse| tx.try_send(sse).is_err()),
-        };
-        if failed {
+        if c.tx.try_send(frame).is_err() {
             c.kick.kick(CloseReason::SlowConsumer);
             self.drop_conn(user, conn, VoiceEndReason::ConnectionLost);
         }
@@ -1373,7 +1050,7 @@ impl LobbyState {
 }
 
 /// Mirrors `db::messages` scrubbing inside `LobbyState::recent_events` so edited/deleted text
-/// cannot cross the wire via the `register` top-up window after being scrubbed on disk.
+/// cannot cross the wire via the `register_sse` top-up window after being scrubbed on disk.
 fn scrub_recent_events(
     recent: &mut VecDeque<SequencedEvent>,
     incoming: &lobby_protocol::ChatEvent,

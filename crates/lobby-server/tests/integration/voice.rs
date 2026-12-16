@@ -1,4 +1,4 @@
-//! Voice signalling over the real WebSocket: join ⇒ ACK and the server's offer, the In Voice
+//! Voice signalling over REST + SSE: join ⇒ VoiceJoined and the server's offer, the In Voice
 //! snapshot for everyone, terminal outcomes, and Voice ending with the connection. Media is
 //! covered by the SFU loopback tests and the client e2e.
 
@@ -9,13 +9,9 @@ use lobby_protocol::{UserId, VoiceSessionId};
 use lobby_server::testing::TestServer;
 use serde_json::{Value, json};
 
-fn voice_join(rid: &str) -> String {
-    json!({"t": "VOICE_JOIN", "rid": rid, "d": {"muted": false, "deafened": false}}).to_string()
-}
-
-async fn upsert_of(ws: &mut Ws, name: &str) -> Value {
+async fn upsert_of(sse: &mut SseClient, name: &str) -> Value {
     loop {
-        let d = next_of(ws, "MEMBER_UPSERT").await;
+        let d = next_of(sse, "member_upsert").await;
         if d["member"]["username"] == name {
             return d["member"].clone();
         }
@@ -23,29 +19,35 @@ async fn upsert_of(ws: &mut Ws, name: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn join_is_acked_with_a_session_then_offered_and_everyone_sees_joining() {
+async fn join_returns_a_session_then_offered_and_everyone_sees_joining() {
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
-    let (mut watcher, _) = identify(&env.ws_url(), &access(&sign_in(&env, "bob").await)).await;
-    let (mut a, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
+    let bob_tok = access(&sign_in(&env, "bob").await);
+    let alice_tok = access(&sign_in(&env, "alice").await);
+    let (mut watcher, _) = connect_sse(env.addr, &bob_tok).await;
+    let (mut a, _) = connect_sse(env.addr, &alice_tok).await;
     upsert_of(&mut watcher, "alice").await;
 
-    send_text(&mut a, &voice_join("j1")).await;
-    // The broadcast first, then the ACK, then the server's offer.
-    let up = next_json(&mut a).await;
-    assert_eq!(up["t"], "MEMBER_UPSERT", "{up}");
-    assert_eq!(
-        up["d"]["member"]["voice"],
-        json!({"joining": true, "muted": false, "deafened": false, "speaking": false})
-    );
-    let ack = next_json(&mut a).await;
-    assert_eq!(
-        (ack["t"].as_str(), ack["d"]["rid"].as_str()),
-        (Some("ACK"), Some("j1"))
-    );
-    let vsid = ack["d"]["voiceSessionId"]
+    let voice_path = format!("/api/v1/connections/{}/voice", a.conn_id);
+    let answer_path = format!("/api/v1/connections/{}/voice/answer", a.conn_id);
+    let res = req_auth_json(
+        env.addr,
+        "POST",
+        &voice_path,
+        &alice_tok,
+        &json!({"muted": false, "deafened": false}),
+    )
+    .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let vsid = res.json()["voiceSessionId"]
         .as_u64()
         .expect("a voice session id");
-    let offer = next_of(&mut a, "RTC_OFFER").await;
+
+    let up = next_of(&mut a, "member_upsert").await;
+    assert_eq!(
+        up["member"]["voice"],
+        json!({"joining": true, "muted": false, "deafened": false, "speaking": false})
+    );
+    let offer = next_of(&mut a, "rtc_offer").await;
     assert_eq!(offer["voiceSessionId"], vsid);
     assert_eq!(offer["rev"], 1);
     let sdp = offer["sdp"].as_str().unwrap();
@@ -57,39 +59,46 @@ async fn join_is_acked_with_a_session_then_offered_and_everyone_sees_joining() {
     let tracks = offer["tracks"].as_array().unwrap();
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0]["purpose"], "voice-audio");
-    assert_eq!(tracks[0]["userId"], up["d"]["member"]["id"]);
+    assert_eq!(tracks[0]["userId"], up["member"]["id"]);
     assert_eq!(
         upsert_of(&mut watcher, "alice").await["voice"]["joining"],
         true
     );
 
-    send_text(&mut a, &voice_join("j2")).await;
-    let err = next_of(&mut a, "ERROR").await;
-    assert_eq!(
-        (err["code"].as_str(), err["rid"].as_str()),
-        (Some("VOICE_STATE_INVALID_TRANSITION"), Some("j2"))
-    );
-    let stale = json!({"t": "RTC_ANSWER", "rid": "a1",
-        "d": {"voiceSessionId": vsid, "rev": 7, "sdp": "v=0"}});
-    send_text(&mut a, &stale.to_string()).await;
-    let err = next_of(&mut a, "ERROR").await;
-    assert_eq!(err["code"], "VOICE_NEGOTIATION_INVALID_STATE");
-    let mute =
-        json!({"t": "VOICE_STATE_SET", "rid": "m1", "d": {"muted": true, "deafened": false}});
-    send_text(&mut a, &mute.to_string()).await;
-    assert_eq!(
-        next_of(&mut a, "ERROR").await["code"],
-        "VOICE_STATE_INVALID_TRANSITION"
-    );
-    send_text(
-        &mut a,
-        &json!({"t": "VOICE_LEAVE", "rid": "l1"}).to_string(),
+    let dup = req_auth_json(
+        env.addr,
+        "POST",
+        &voice_path,
+        &alice_tok,
+        &json!({"muted": false, "deafened": false}),
     )
     .await;
-    let left = next_json(&mut a).await;
-    assert_eq!(left["t"], "MEMBER_UPSERT");
-    assert!(left["d"]["member"].get("voice").is_none(), "{left}");
-    assert_eq!(next_json(&mut a).await["d"]["rid"], "l1");
+    assert_envelope(&dup, 409, "VOICE_STATE_INVALID_TRANSITION");
+
+    let stale = req_auth_json(
+        env.addr,
+        "POST",
+        &answer_path,
+        &alice_tok,
+        &json!({"voiceSessionId": vsid, "rev": 7, "sdp": "v=0"}),
+    )
+    .await;
+    assert_envelope(&stale, 409, "VOICE_NEGOTIATION_INVALID_STATE");
+
+    let mute = req_auth_json(
+        env.addr,
+        "PATCH",
+        &voice_path,
+        &alice_tok,
+        &json!({"muted": true, "deafened": false}),
+    )
+    .await;
+    assert_envelope(&mute, 409, "VOICE_STATE_INVALID_TRANSITION");
+
+    let left = req_auth_empty(env.addr, "DELETE", &voice_path, &alice_tok).await;
+    assert_eq!(left.status, 204, "{}", left.body);
+    let left_ev = next_of(&mut a, "member_upsert").await;
+    assert!(left_ev["member"].get("voice").is_none(), "{left_ev}");
     assert!(
         upsert_of(&mut watcher, "alice")
             .await
@@ -104,45 +113,59 @@ async fn join_is_acked_with_a_session_then_offered_and_everyone_sees_joining() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sixth_join_within_15_s_gets_the_cooldown_and_no_session() {
     let env = TestServer::start_with_members(&["alice"], |_| {}).await;
-    let (mut a, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
-    let leave = json!({"t": "VOICE_LEAVE", "rid": "l"}).to_string();
-    for i in 0..5 {
-        send_text(&mut a, &voice_join(&format!("j{i}"))).await;
-        next_of(&mut a, "RTC_OFFER").await;
-        send_text(&mut a, &leave).await;
-        loop {
-            let frame = next_json(&mut a).await;
-            if frame["t"] == "ACK" && frame["d"]["rid"] == "l" {
-                break;
-            }
-        }
+    let alice_tok = access(&sign_in(&env, "alice").await);
+    let (mut a, _) = connect_sse(env.addr, &alice_tok).await;
+    let voice_path = format!("/api/v1/connections/{}/voice", a.conn_id);
+    for _ in 0..5 {
+        let res = req_auth_json(
+            env.addr,
+            "POST",
+            &voice_path,
+            &alice_tok,
+            &json!({"muted": false, "deafened": false}),
+        )
+        .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        next_of(&mut a, "rtc_offer").await;
+        let leave = req_auth_empty(env.addr, "DELETE", &voice_path, &alice_tok).await;
+        assert_eq!(leave.status, 204, "{}", leave.body);
     }
-    send_text(&mut a, &voice_join("j6")).await;
-    let err = next_of(&mut a, "ERROR").await;
-    assert_eq!(
-        (err["code"].as_str(), err["rid"].as_str()),
-        (Some("VOICE_JOIN_COOLDOWN"), Some("j6"))
-    );
-    let wait = err["retryAfterMs"].as_u64().expect("a retry delay");
-    assert!((14_000..=15_000).contains(&wait), "{err}");
+    let sixth = req_auth_json(
+        env.addr,
+        "POST",
+        &voice_path,
+        &alice_tok,
+        &json!({"muted": false, "deafened": false}),
+    )
+    .await;
+    assert_envelope(&sixth, 429, "VOICE_JOIN_COOLDOWN");
+    let wait = sixth.json()["error"]["retryAfterMs"]
+        .as_u64()
+        .expect("a retry delay");
+    assert!((14_000..=15_000).contains(&wait), "{}", sixth.body);
     assert_eq!(env.server.counts().in_voice, 0);
     assert!(env.shutdown().await.is_clean());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn voice_commands_need_a_rid_and_voice_ends_when_the_socket_closes() {
+async fn voice_ends_when_the_sse_stream_closes() {
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
-    let (mut watcher, _) = identify(&env.ws_url(), &access(&sign_in(&env, "bob").await)).await;
-    let (mut a, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
+    let bob_tok = access(&sign_in(&env, "bob").await);
+    let alice_tok = access(&sign_in(&env, "alice").await);
+    let (mut watcher, _) = connect_sse(env.addr, &bob_tok).await;
+    let (mut a, _) = connect_sse(env.addr, &alice_tok).await;
     upsert_of(&mut watcher, "alice").await;
-    send_text(
-        &mut a,
-        &json!({"t": "VOICE_JOIN", "d": {"muted": false, "deafened": false}}).to_string(),
+    let voice_path = format!("/api/v1/connections/{}/voice", a.conn_id);
+    let res = req_auth_json(
+        env.addr,
+        "POST",
+        &voice_path,
+        &alice_tok,
+        &json!({"muted": false, "deafened": false}),
     )
     .await;
-    assert_eq!(next_of(&mut a, "ERROR").await["code"], "INVALID_REQUEST");
-    send_text(&mut a, &voice_join("j1")).await;
-    next_of(&mut a, "RTC_OFFER").await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    next_of(&mut a, "rtc_offer").await;
     assert_eq!(
         upsert_of(&mut watcher, "alice").await["voice"]["joining"],
         true
@@ -159,9 +182,10 @@ async fn voice_commands_need_a_rid_and_voice_ends_when_the_socket_closes() {
     assert!(env.shutdown().await.is_clean());
 }
 
-/// A Member In Voice. Raw WebSockets carry no media, so the server is told the session connected.
+/// A Member In Voice. Raw REST+SSE tests carry no media, so the server is told media connected.
 struct Voiced {
-    ws: Ws,
+    sse: SseClient,
+    token: String,
     id: UserId,
     vsid: VoiceSessionId,
 }
@@ -174,29 +198,24 @@ async fn voiced(env: &TestServer, name: &str) -> Voiced {
 
 /// A Member who joined Voice, whose media has not connected.
 async fn joining(env: &TestServer, name: &str) -> Voiced {
-    let (mut ws, ready) = identify(&env.ws_url(), &access(&sign_in(env, name).await)).await;
+    let token = access(&sign_in(env, name).await);
+    let (sse, ready) = connect_sse(env.addr, &token).await;
     let id: UserId = ready["me"].as_str().unwrap().parse().unwrap();
-    send_text(&mut ws, &voice_join("j")).await;
-    let vsid = loop {
-        let frame = next_json(&mut ws).await;
-        if frame["t"] == "ACK" && frame["d"]["rid"] == "j" {
-            break frame["d"]["voiceSessionId"].as_u64().unwrap();
-        }
-    };
-    let vsid = VoiceSessionId::new(vsid).unwrap();
-    Voiced { ws, id, vsid }
-}
-
-async fn acked(ws: &mut Ws, rid: &str) {
-    loop {
-        let frame = next_json(ws).await;
-        assert!(
-            !(frame["t"] == "ERROR" && frame["d"]["rid"] == rid),
-            "{rid} refused: {frame}"
-        );
-        if frame["t"] == "ACK" && frame["d"]["rid"] == rid {
-            return;
-        }
+    let res = req_auth_json(
+        env.addr,
+        "POST",
+        &format!("/api/v1/connections/{}/voice", sse.conn_id),
+        &token,
+        &json!({"muted": false, "deafened": false}),
+    )
+    .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let vsid = VoiceSessionId::new(res.json()["voiceSessionId"].as_u64().unwrap()).unwrap();
+    Voiced {
+        sse,
+        token,
+        id,
+        vsid,
     }
 }
 
@@ -205,31 +224,51 @@ async fn acked(ws: &mut Ws, rid: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_watch_needs_voice() {
     let env = TestServer::start_with_members(&["alice", "bob", "carol"], |_| {}).await;
-    let mut alice = voiced(&env, "alice").await;
-    let start = json!({"t": "SCREEN_SHARE_START", "rid": "s",
-        "d": {"audio": false, "quality": "2160"}});
-    send_text(&mut alice.ws, &start.to_string()).await;
-    acked(&mut alice.ws, "s").await;
+    let alice = voiced(&env, "alice").await;
+    let start = req_auth_json(
+        env.addr,
+        "POST",
+        &format!("/api/v1/connections/{}/screen-share", alice.sse.conn_id),
+        &alice.token,
+        &json!({"audio": false, "quality": "2160"}),
+    )
+    .await;
+    assert_eq!(start.status, 204, "{}", start.body);
     env.server.fake_share_video_started(&alice.id, alice.vsid);
-    let watch = |rid: &str| {
-        json!({"t": "SCREEN_SHARE_WATCH", "rid": rid, "d": {"sharerId": alice.id}}).to_string()
-    };
-    let refused = async |ws: &mut Ws, rid: &str| {
-        send_text(ws, &watch(rid)).await;
-        let err = next_of(ws, "ERROR").await;
-        assert_eq!(
-            (err["code"].as_str(), err["rid"].as_str()),
-            (Some("NOT_IN_VOICE"), Some(rid)),
-            "{err}"
-        );
-    };
 
-    let (mut bob, _) = identify(&env.ws_url(), &access(&sign_in(&env, "bob").await)).await;
-    refused(&mut bob, "out").await;
-    let mut carol = joining(&env, "carol").await;
-    refused(&mut carol.ws, "joining").await;
+    let bob_tok = access(&sign_in(&env, "bob").await);
+    let (bob_sse, _) = connect_sse(env.addr, &bob_tok).await;
+    let res = req_auth_json(
+        env.addr,
+        "PUT",
+        &format!("/api/v1/connections/{}/watch", bob_sse.conn_id),
+        &bob_tok,
+        &json!({"sharerId": alice.id}),
+    )
+    .await;
+    assert_envelope(&res, 400, "NOT_IN_VOICE");
+
+    let carol = joining(&env, "carol").await;
+    let carol_watch = format!("/api/v1/connections/{}/watch", carol.sse.conn_id);
+    let res = req_auth_json(
+        env.addr,
+        "PUT",
+        &carol_watch,
+        &carol.token,
+        &json!({"sharerId": alice.id}),
+    )
+    .await;
+    assert_envelope(&res, 400, "NOT_IN_VOICE");
+
     env.server.fake_media_connected(&carol.id, carol.vsid);
-    send_text(&mut carol.ws, &watch("on")).await;
-    acked(&mut carol.ws, "on").await;
+    let res = req_auth_json(
+        env.addr,
+        "PUT",
+        &carol_watch,
+        &carol.token,
+        &json!({"sharerId": alice.id}),
+    )
+    .await;
+    assert_eq!(res.status, 204, "{}", res.body);
     assert!(env.shutdown().await.is_clean());
 }

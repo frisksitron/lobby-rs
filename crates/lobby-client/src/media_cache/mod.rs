@@ -19,7 +19,7 @@ use futures_util::{
     future::{BoxFuture, Shared},
 };
 use image::ImageDecoder as _;
-use lobby_protocol::{Attachment, BlobId, routes};
+use lobby_protocol::{Attachment, BlobId, generated::paths as gen_paths};
 pub use lru::Lru;
 use reqwest::StatusCode;
 use tokio::{
@@ -183,8 +183,10 @@ impl Ctx {
 
     fn url(&self, blob: &BlobId, variant: Variant) -> String {
         match variant {
-            Variant::Full { .. } | Variant::Square => self.origin.http_url(&routes::media(blob)),
-            Variant::Preview => self.origin.http_url(&routes::media_preview(blob)),
+            Variant::Full { .. } | Variant::Square => {
+                self.origin.http_url(&gen_paths::get_media(blob))
+            }
+            Variant::Preview => self.origin.http_url(&gen_paths::get_media_preview(blob)),
         }
     }
 }

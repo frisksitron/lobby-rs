@@ -1,24 +1,22 @@
-//! The Lobby protocol: the REST and WebSocket contract shared by `lobby-server` and
-//! `lobby-client`: serde types, the routes and the Message Markdown dialect. It never does IO.
+//! The Lobby protocol: the REST and SSE contract shared by `lobby-server` and `lobby-client`:
+//! serde types, OpenAPI-generated wire definitions and the Message Markdown dialect. Never does IO.
 
 pub mod auth;
-pub mod close;
 pub mod content;
 pub mod drawing;
 pub mod encoder;
 pub mod entities;
 pub mod error;
+pub mod events;
 pub mod generated;
 pub mod ids;
 pub mod limits;
 pub mod media_profile;
 pub mod push;
-pub mod routes;
 pub mod secret;
 pub mod time;
 pub mod values;
 pub mod voice;
-pub mod ws;
 
 pub use auth::{
     JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, MagicCodeRequest, MagicCodeRequested,
@@ -35,6 +33,10 @@ pub use entities::{
     UsernameChange, VoiceState,
 };
 pub use error::{ErrorBody, ErrorCode, ErrorDetail, ErrorEnvelope};
+pub use events::{
+    AccessRequestRemoved, ChatEvent, HistoryQuery, MemberRemoved, SearchQuery, SequencedEvent,
+    SyncCursor, TypingStart, UploadQuery,
+};
 pub use ids::{
     AccessRequestId, BlobId, ChatCursor, ConnId, IdError, LobbyInstanceId, MessageId, Nonce,
     OfferRev, Rid, ShareId, UserId, VoiceSessionId,
@@ -52,11 +54,6 @@ pub use voice::{
     RestartPolicy, RtcAnswer, RtcOffer, RtcRestart, RtcTrack, SPEAKING_HANGOVER, Sdp, ShareSource,
     ShareStart, ShareWatch, SourceSize, TrackPurpose, VoiceEndReason, VoiceEnded, VoiceFlags,
     VoiceSpeaking, WatchDropped,
-};
-pub use ws::{
-    AccessRequestRemoved, Ack, ChatEvent, ClientFrame, ClientMsg, DecodeError, Hello, Identify,
-    MemberRemoved, MessageDelete, MessageEdit, MessageSend, PresenceSet, RawClientFrame,
-    ReactionSet, Ready, ReadySync, SequencedEvent, ServerMsg, SyncCursor, TypingStart,
 };
 
 /// Reported by `GET /api/v1/lobby` and SSE `ready`. REST and SSE live under `/api/v1`.

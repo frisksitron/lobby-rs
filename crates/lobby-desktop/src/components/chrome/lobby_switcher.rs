@@ -298,16 +298,7 @@ impl RenderOnce for LobbySwitcher {
             .flatten()
             .and_then(|(origin, at)| {
                 let entry = self.entries.iter().find(|e| e.origin == origin)?;
-                Some(lobby_menu(
-                    entry,
-                    at,
-                    &state,
-                    reveal,
-                    &self.on_pick,
-                    self.emotes_enabled,
-                    window,
-                    cx,
-                ))
+                Some(self.render_lobby_menu(entry, at, &state, reveal, window, cx))
             });
         let (entries, on_pick, icons) = (self.entries, self.on_pick, self.icons);
         let rows_state = state.clone();
@@ -354,105 +345,108 @@ impl RenderOnce for LobbySwitcher {
     }
 }
 
-/// A Lobby's own menu, its corner at `at`. A Lobby that needs a new Sign In has both lines
-/// disabled.
-fn lobby_menu(
-    entry: &SwitcherEntry,
-    at: Point<Pixels>,
-    state: &Entity<LobbyMenu>,
-    reveal: Reveal,
-    on_pick: &Callback<SwitcherPick>,
-    emotes_enabled: bool,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
-    let off = !entry.signed_in;
-    let act = |action: LobbyAction| {
-        let (state, pick, origin) = (state.clone(), on_pick.clone(), entry.origin.clone());
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            state.update(cx, |m, cx| m.close(cx));
-            pick(SwitcherPick::Act(origin.clone(), action), window, cx);
-        }
-    };
-    let dim = |b: ui::Button| b.disabled(true).text_color(cx.theme().muted_foreground);
-    let icon = card_line("lobby-menu-icon", copy::CHANGE_ICON, false, cx)
-        .tooltip(if off {
-            copy::SIGN_IN_FIRST
-        } else {
-            copy::ICON_SEEN_BY_ALL
-        })
-        .map(|b| {
-            if off {
-                dim(b)
-            } else {
-                b.on_click(act(LobbyAction::ChangeIcon))
+impl LobbySwitcher {
+    /// A Lobby's own menu, its corner at `at`. A Lobby that needs a new Sign In has both lines
+    /// disabled.
+    fn render_lobby_menu(
+        &self,
+        entry: &SwitcherEntry,
+        at: Point<Pixels>,
+        state: &Entity<LobbyMenu>,
+        reveal: Reveal,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let on_pick = &self.on_pick;
+        let emotes_enabled = self.emotes_enabled;
+        let off = !entry.signed_in;
+        let act = |action: LobbyAction| {
+            let (state, pick, origin) = (state.clone(), on_pick.clone(), entry.origin.clone());
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                state.update(cx, |m, cx| m.close(cx));
+                pick(SwitcherPick::Act(origin.clone(), action), window, cx);
             }
+        };
+        let dim = |b: ui::Button| b.disabled(true).text_color(cx.theme().muted_foreground);
+        let icon = card_line("lobby-menu-icon", copy::CHANGE_ICON, false, cx)
+            .tooltip(if off {
+                copy::SIGN_IN_FIRST
+            } else {
+                copy::ICON_SEEN_BY_ALL
+            })
+            .map(|b| {
+                if off {
+                    dim(b)
+                } else {
+                    b.on_click(act(LobbyAction::ChangeIcon))
+                }
+            });
+        let remove = (entry.icon.is_some() && !off).then(|| {
+            ui::Button::new("lobby-menu-icon-remove")
+                .debug_selector(|| "lobby-menu-icon-remove".into())
+                .accessibility_label("Remove icon")
+                .size(ui::Size::Bar)
+                .variant(ui::Variant::Destructive)
+                .label(copy::REMOVE)
+                .on_click(act(LobbyAction::RemoveIcon))
         });
-    let remove = (entry.icon.is_some() && !off).then(|| {
-        ui::Button::new("lobby-menu-icon-remove")
-            .debug_selector(|| "lobby-menu-icon-remove".into())
-            .accessibility_label("Remove icon")
-            .size(ui::Size::Bar)
-            .variant(ui::Variant::Destructive)
-            .label(copy::REMOVE)
-            .on_click(act(LobbyAction::RemoveIcon))
-    });
-    let emotes = (entry.current && emotes_enabled).then(|| {
-        card_line("lobby-menu-emotes", "7TV Emotes…", false, cx).map(|b| {
+        let emotes = (entry.current && emotes_enabled).then(|| {
+            card_line("lobby-menu-emotes", "7TV Emotes…", false, cx).map(|b| {
+                if off {
+                    dim(b.tooltip(copy::SIGN_IN_FIRST))
+                } else {
+                    b.on_click(act(LobbyAction::Emotes))
+                }
+            })
+        });
+        let leave = card_line("lobby-menu-leave", copy::LEAVE_LOBBY_LINE, true, cx).map(|b| {
             if off {
                 dim(b.tooltip(copy::SIGN_IN_FIRST))
             } else {
-                b.on_click(act(LobbyAction::Emotes))
+                b.on_click(act(LobbyAction::Leave))
             }
-        })
-    });
-    let leave = card_line("lobby-menu-leave", copy::LEAVE_LOBBY_LINE, true, cx).map(|b| {
-        if off {
-            dim(b.tooltip(copy::SIGN_IN_FIRST))
-        } else {
-            b.on_click(act(LobbyAction::Leave))
-        }
-    });
-    // Siblings rather than an occluded overlay: occluding Remove would hide the press from the
-    // panel, letting the switcher's dismiss close the Lobby menu before MouseUp registers.
-    let icon_row = match remove {
-        Some(remove) => div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(icon.w_auto().flex_1().min_w_0().pr_1())
-            .child(remove)
-            .into_any_element(),
-        None => icon.into_any_element(),
-    };
-    let closed = state.clone();
-    let bounds_slot = state.read(cx).bounds.clone();
-    let panel = div()
-        .id("lobby-menu")
-        .debug_selector(|| "lobby-menu".into())
-        .w(u(LOBBY_MENU_WIDTH));
-    let panel = ui::popover_surface(panel, MEMBER_CARD_RADIUS, cx)
-        .p(u(MEMBER_CARD_PAD))
-        .on_prepaint(move |bounds, _, _| bounds_slot.set(bounds))
-        .when(!reveal.is_closing(), |panel| {
-            panel.on_mouse_down_out(move |_, _, cx| closed.update(cx, |m, cx| m.close(cx)))
-        })
-        .child(icon_row)
-        .children(emotes)
-        .child(separator(cx))
-        .child(leave)
-        .test_support();
-    let panel = reveal.apply(panel, Side::Left);
-    deferred(
-        Positioner::corner(Anchor::TopLeft, at)
-            .margin(device(WINDOW_MARGIN, window))
-            .occlude()
-            .child(panel),
-    )
-    .with_priority(POPUP_PRIORITY + 1)
-    .beyond_window()
-    .into_any_element()
+        });
+        // Siblings rather than an occluded overlay: occluding Remove would hide the press from the
+        // panel, letting the switcher's dismiss close the Lobby menu before MouseUp registers.
+        let icon_row = match remove {
+            Some(remove) => div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(icon.w_auto().flex_1().min_w_0().pr_1())
+                .child(remove)
+                .into_any_element(),
+            None => icon.into_any_element(),
+        };
+        let closed = state.clone();
+        let bounds_slot = state.read(cx).bounds.clone();
+        let panel = div()
+            .id("lobby-menu")
+            .debug_selector(|| "lobby-menu".into())
+            .w(u(LOBBY_MENU_WIDTH));
+        let panel = ui::popover_surface(panel, MEMBER_CARD_RADIUS, cx)
+            .p(u(MEMBER_CARD_PAD))
+            .on_prepaint(move |bounds, _, _| bounds_slot.set(bounds))
+            .when(!reveal.is_closing(), |panel| {
+                panel.on_mouse_down_out(move |_, _, cx| closed.update(cx, |m, cx| m.close(cx)))
+            })
+            .child(icon_row)
+            .children(emotes)
+            .child(separator(cx))
+            .child(leave)
+            .test_support();
+        let panel = reveal.apply(panel, Side::Left);
+        deferred(
+            Positioner::corner(Anchor::TopLeft, at)
+                .margin(device(WINDOW_MARGIN, window))
+                .occlude()
+                .child(panel),
+        )
+        .with_priority(POPUP_PRIORITY + 1)
+        .beyond_window()
+        .into_any_element()
+    }
 }
 
 /// Where a row's Lobby menu goes: beside the switcher menu, its first line level with the row.

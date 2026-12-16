@@ -1,6 +1,6 @@
 [package]
 name = "lobby-server"
-description = "The Lobby backend: HTTP, WebSocket, Lobby state, SFU, storage."
+description = "The Lobby backend: HTTP, SSE, Lobby state, SFU, storage."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,7 +22,6 @@ tokio-util.workspace = true
 axum.workspace = true
 tower-http.workspace = true
 tower-service.workspace = true
-tungstenite.workspace = true
 redb.workspace = true
 ciborium.workspace = true
 sha2.workspace = true
@@ -59,7 +58,6 @@ lobby-conformance.workspace = true
 lobby-server = { path = ".", features = ["test-support"] }
 figment = { workspace = true, features = ["test"] }
 tokio = { workspace = true, features = ["test-util"] }
-tokio-tungstenite.workspace = true
 proptest.workspace = true
 tokio-rustls.workspace = true
 rustls-pki-types = { workspace = true, features = ["std"] }

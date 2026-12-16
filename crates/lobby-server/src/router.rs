@@ -1,7 +1,8 @@
 //! The public routes and middleware, outermost first: trace → reject `Origin` → client IP → drain
 //! guard → JSON envelope for bare errors → catch panic → the route group's own body limit and
-//! timeout (JSON, uploads, media) → the route's per-IP limit → routes. [`table`] is the one place
-//! that decides a route's path, group and limit.
+//! timeout (JSON, events, uploads, media) → the route's per-IP limit → routes. [`table`] is the
+//! one place that decides a route's path, group and limit, driven exhaustively from
+//! [`Operation::ALL`].
 
 use std::{any::Any, sync::Arc, time::Duration};
 
@@ -14,7 +15,7 @@ use axum::{
     routing::{MethodRouter, delete, get, patch, post, put},
 };
 use ipnet::IpNet;
-use lobby_protocol::{LobbyInfo, UnixMs, generated::Operation, limits, routes};
+use lobby_protocol::{LobbyInfo, UnixMs, generated::Operation, limits};
 use serde::Serialize;
 use tower_http::{
     catch_panic::CatchPanicLayer, limit::RequestBodyLimitLayer, timeout::TimeoutLayer,
@@ -29,9 +30,10 @@ use crate::{
     error::ApiError,
     events, landing, media, members, push,
     server::App,
-    uploads, ws,
+    uploads,
 };
 
+const HEALTH_PATH: &str = "/health";
 const JSON_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Uploads and media stream big bodies.
 const BLOB_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -65,220 +67,116 @@ struct Route {
     methods: MethodRouter<App>,
 }
 
-/// Every route, with its group and limit. The routes are keyed by the matched path, so each has
-/// its own bucket per IP, whatever its methods.
-fn table() -> Vec<Route> {
+/// Exhaustive handler binding for every OpenAPI [`Operation`]. Adding an operation to the spec
+/// fails compilation here until its handler, group and per-IP rate limit are wired.
+fn bind_operation(op: Operation) -> (Group, Limit, MethodRouter<App>) {
     use Group::{Events, Json, Media, Uploads};
-    use Limit::{PerWindow, Unlimited};
+    use Limit::PerWindow;
+    use Operation as Op;
 
-    let route = |group, path, limit, methods| Route {
-        path,
-        group,
-        limit,
-        capability: None,
-        methods,
-    };
-    let cap_route = |group, path, limit, capability: &'static str, methods| Route {
-        path,
-        group,
-        limit,
-        capability: Some(capability),
-        methods,
-    };
-    vec![
-        route(Json, landing::PATH, BASELINE, get(landing::page)),
-        route(Json, routes::HEALTH, Unlimited, get(health)),
-        route(Json, routes::LOBBY, PerWindow(60), get(lobby_info)),
-        route(
-            Json,
-            routes::MAGIC_CODE,
-            PerWindow(5),
-            post(auth::magic::request_code),
-        ),
-        route(
-            Json,
-            routes::MAGIC_CODE_VERIFY,
-            PerWindow(5),
-            post(auth::magic::verify_code),
-        ),
-        route(Json, routes::JOIN, PerWindow(5), post(auth::join::join)),
+    match op {
+        Op::GetLobby => (Json, PerWindow(60), get(lobby_info)),
+        Op::RequestMagicCode => (Json, PerWindow(5), post(auth::magic::request_code)),
+        Op::VerifyMagicCode => (Json, PerWindow(5), post(auth::magic::verify_code)),
+        Op::JoinLobby => (Json, PerWindow(5), post(auth::join::join)),
         // Waiting for a Vouch checks every 5 s; a LAN party of five waiters shares one IP.
-        route(
-            Json,
-            routes::JOIN_STATUS,
-            PerWindow(60),
-            post(auth::join::status),
-        ),
-        route(Json, routes::REFRESH, PerWindow(30), post(auth::refresh)),
-        route(Json, routes::SIGN_OUT, BASELINE, post(auth::sign_out)),
-        route(
-            Json,
-            routes::USERS_ME,
-            PerWindow(10),
-            patch(members::rename).delete(members::leave),
-        ),
+        Op::CheckJoinStatus => (Json, PerWindow(60), post(auth::join::status)),
+        Op::RefreshSession => (Json, PerWindow(30), post(auth::refresh)),
+        Op::SignOut => (Json, BASELINE, post(auth::sign_out)),
+        Op::RenameMe => (Json, PerWindow(10), patch(members::rename)),
+        Op::LeaveLobby => (Json, PerWindow(10), delete(members::leave)),
         // Scrolling back pages quickly, and friends share one NAT.
-        route(
-            Json,
-            routes::MESSAGES,
-            PerWindow(300),
-            get(chat::history).post(chat::send_rest),
-        ),
-        route(
-            Json,
-            routes::MESSAGE,
-            PerWindow(300),
-            get(chat::get_one)
-                .patch(chat::edit_rest)
-                .delete(chat::delete_rest),
-        ),
-        route(
-            Json,
-            Operation::SetReaction.path(),
-            PerWindow(300),
-            put(chat::react_rest),
-        ),
-        route(
-            Json,
-            routes::MESSAGE_SEARCH,
-            PerWindow(60),
-            get(chat::search),
-        ),
-        cap_route(
-            Json,
-            routes::PUSH_SUBSCRIPTION,
-            PerWindow(60),
-            "push",
-            put(push::upsert),
-        ),
-        cap_route(
-            Json,
-            routes::PUSH_SUBSCRIPTION_DEVICE,
-            PerWindow(60),
-            "push",
-            delete(push::delete),
-        ),
-        route(Json, routes::VOUCH, PerWindow(5), post(members::vouch)),
-        route(Json, routes::DECLINE, PerWindow(5), post(members::decline)),
-        route(
-            Json,
-            routes::REMOVE_MEMBER,
-            PerWindow(5),
-            post(members::remove),
-        ),
-        route(
-            Json,
-            routes::LOBBY_OWNER,
-            PerWindow(5),
-            post(members::transfer),
-        ),
-        cap_route(
-            Json,
-            routes::EMOTES,
-            PerWindow(60),
-            "emotes_7tv",
-            post(emotes::add),
-        ),
-        cap_route(
-            Json,
-            routes::EMOTE,
-            PerWindow(60),
-            "emotes_7tv",
-            delete(emotes::remove),
-        ),
-        route(Json, routes::WS, PerWindow(10), get(ws::upgrade)),
+        Op::ListMessages => (Json, PerWindow(300), get(chat::history)),
+        Op::SendMessage => (Json, PerWindow(300), post(chat::send_rest)),
+        Op::GetMessage => (Json, PerWindow(300), get(chat::get_one)),
+        Op::EditMessage => (Json, PerWindow(300), patch(chat::edit_rest)),
+        Op::DeleteMessage => (Json, PerWindow(300), delete(chat::delete_rest)),
+        Op::SetReaction => (Json, PerWindow(300), put(chat::react_rest)),
+        Op::SearchMessages => (Json, PerWindow(60), get(chat::search)),
+        Op::UpsertPushSubscription => (Json, PerWindow(60), put(push::upsert)),
+        Op::DeletePushSubscription => (Json, PerWindow(60), delete(push::delete)),
+        Op::VouchAccessRequest => (Json, PerWindow(5), post(members::vouch)),
+        Op::DeclineAccessRequest => (Json, PerWindow(5), post(members::decline)),
+        Op::RemoveMember => (Json, PerWindow(5), post(members::remove)),
+        Op::TransferOwnership => (Json, PerWindow(5), post(members::transfer)),
+        Op::AddEmote => (Json, PerWindow(60), post(emotes::add)),
+        Op::RemoveEmote => (Json, PerWindow(60), delete(emotes::remove)),
         // Per-Member limit enforced inside `events::stream`; generous IP backstop for shared NATs.
-        route(
-            Events,
-            Operation::StreamEvents.path(),
-            PerWindow(120),
-            get(events::stream),
-        ),
+        Op::StreamEvents => (Events, PerWindow(120), get(events::stream)),
         // Per-Member limit enforced inside `events::heartbeat`; IP backstop for shared NATs.
-        route(
-            Json,
-            Operation::ConnectionHeartbeat.path(),
-            PerWindow(600),
-            post(events::heartbeat),
-        ),
-        route(
-            Json,
-            Operation::SetPresence.path(),
-            PerWindow(300),
-            put(events::set_presence),
-        ),
-        route(
-            Json,
-            Operation::SendTyping.path(),
-            PerWindow(600),
-            post(events::typing),
-        ),
-        cap_route(
-            Json,
-            Operation::JoinVoice.path(),
-            PerWindow(300),
-            "voice",
-            post(events::join_voice)
-                .patch(events::set_voice_flags)
-                .delete(events::leave_voice),
-        ),
-        cap_route(
-            Json,
-            Operation::SendVoiceAnswer.path(),
-            PerWindow(600),
-            "voice",
-            post(events::voice_answer),
-        ),
-        cap_route(
-            Json,
-            Operation::RestartVoice.path(),
-            PerWindow(300),
-            "voice",
-            post(events::voice_restart),
-        ),
-        cap_route(
-            Json,
-            Operation::StartScreenShare.path(),
-            PerWindow(300),
-            "screen_share",
-            post(events::start_screen_share)
-                .patch(events::update_screen_share)
-                .delete(events::stop_screen_share),
-        ),
-        cap_route(
-            Json,
-            Operation::WatchScreenShare.path(),
-            PerWindow(300),
-            "screen_share",
-            put(events::watch_screen_share).delete(events::unwatch_screen_share),
-        ),
-        route(
-            Uploads,
-            routes::UPLOADS,
-            PerWindow(10),
-            post(uploads::create),
-        ),
-        route(
-            Uploads,
-            routes::USERS_ME_AVATAR,
-            PerWindow(10),
-            put(uploads::set_avatar).delete(uploads::remove_avatar),
-        ),
-        route(
-            Uploads,
-            routes::LOBBY_ICON,
-            PerWindow(10),
-            put(uploads::set_icon).delete(uploads::remove_icon),
-        ),
+        Op::ConnectionHeartbeat => (Json, PerWindow(600), post(events::heartbeat)),
+        Op::SetPresence => (Json, PerWindow(300), put(events::set_presence)),
+        Op::SendTyping => (Json, PerWindow(600), post(events::typing)),
+        Op::JoinVoice => (Json, PerWindow(300), post(events::join_voice)),
+        Op::SetVoiceFlags => (Json, PerWindow(300), patch(events::set_voice_flags)),
+        Op::LeaveVoice => (Json, PerWindow(300), delete(events::leave_voice)),
+        Op::SendVoiceAnswer => (Json, PerWindow(600), post(events::voice_answer)),
+        Op::RestartVoice => (Json, PerWindow(300), post(events::voice_restart)),
+        Op::StartScreenShare => (Json, PerWindow(300), post(events::start_screen_share)),
+        Op::UpdateScreenShare => (Json, PerWindow(300), patch(events::update_screen_share)),
+        Op::StopScreenShare => (Json, PerWindow(300), delete(events::stop_screen_share)),
+        Op::WatchScreenShare => (Json, PerWindow(300), put(events::watch_screen_share)),
+        Op::UnwatchScreenShare => (Json, PerWindow(300), delete(events::unwatch_screen_share)),
+        Op::UploadAttachment => (Uploads, PerWindow(10), post(uploads::create)),
+        Op::SetAvatar => (Uploads, PerWindow(10), put(uploads::set_avatar)),
+        Op::RemoveAvatar => (Uploads, PerWindow(10), delete(uploads::remove_avatar)),
+        Op::SetLobbyIcon => (Uploads, PerWindow(10), put(uploads::set_icon)),
+        Op::RemoveLobbyIcon => (Uploads, PerWindow(10), delete(uploads::remove_icon)),
         // A history page asks for up to 100 previews, and friends share one NAT.
-        route(Media, routes::MEDIA, PerWindow(600), get(media::full)),
-        route(
-            Media,
-            routes::MEDIA_PREVIEW,
-            PerWindow(600),
-            get(media::preview),
-        ),
-    ]
+        Op::GetMedia => (Media, PerWindow(600), get(media::full)),
+        Op::GetMediaPreview => (Media, PerWindow(600), get(media::preview)),
+    }
+}
+
+/// Every route, with its group and limit. Operations sharing a path are merged onto one
+/// [`MethodRouter`] so each path has a single per-IP rate-limit bucket.
+fn table() -> Vec<Route> {
+    let mut routes = vec![
+        Route {
+            path: landing::PATH,
+            group: Group::Json,
+            limit: BASELINE,
+            capability: None,
+            methods: get(landing::page),
+        },
+        Route {
+            path: HEALTH_PATH,
+            group: Group::Json,
+            limit: Limit::Unlimited,
+            capability: None,
+            methods: get(health),
+        },
+    ];
+    for &op in Operation::ALL {
+        let path = op.path();
+        let capability = op.capability();
+        let (group, limit, methods) = bind_operation(op);
+        if let Some(existing) = routes.iter_mut().find(|r| r.path == path) {
+            assert_eq!(
+                existing.group, group,
+                "group mismatch on shared path {path}"
+            );
+            assert_eq!(
+                existing.limit, limit,
+                "limit mismatch on shared path {path}"
+            );
+            assert_eq!(
+                existing.capability, capability,
+                "capability mismatch on shared path {path}"
+            );
+            let prev = std::mem::replace(&mut existing.methods, MethodRouter::new());
+            existing.methods = prev.merge(methods);
+        } else {
+            routes.push(Route {
+                path,
+                group,
+                limit,
+                capability,
+                methods,
+            });
+        }
+    }
+    routes
 }
 
 /// What [`gate`] needs to count one request: the route, its limit and the shared counters.
@@ -503,7 +401,7 @@ async fn cors_origin(
 }
 
 async fn refuse_while_draining(State(app): State<App>, req: Request, next: Next) -> Response {
-    if app.conns.is_draining() && req.uri().path() != routes::HEALTH {
+    if app.conns.is_draining() && req.uri().path() != HEALTH_PATH {
         return ApiError::unavailable("Server is shutting down").into_response();
     }
     next.run(req).await
@@ -587,7 +485,7 @@ mod tests {
 
     use super::*;
 
-    const UNLIMITED: &[&str] = &[routes::HEALTH];
+    const UNLIMITED: &[&str] = &[HEALTH_PATH];
 
     #[test]
     fn every_route_is_routed_once_and_limited_unless_it_is_on_the_unlimited_list() {
@@ -617,6 +515,13 @@ mod tests {
         }
         for path in UNLIMITED {
             assert!(seen.contains(path), "{path} is unlimited but not routed");
+        }
+        for op in Operation::ALL {
+            assert!(
+                seen.contains(op.path()),
+                "Operation::{op:?} ({}) is missing from the router table",
+                op.path()
+            );
         }
     }
 }

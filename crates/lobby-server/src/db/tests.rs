@@ -1,6 +1,7 @@
 //! `Db::open`'s state table, session rotation, unified event cursor sync, pruning, and search.
 
-use lobby_protocol::{ChatEvent, Email, MessageId, ReadySync, SyncCursor, UnixMs, Username};
+use super::messages::SyncMode;
+use lobby_protocol::{ChatEvent, Email, MessageId, SyncCursor, UnixMs, Username};
 use redb::{Database, TableDefinition};
 
 use super::{
@@ -188,7 +189,7 @@ fn sync_cursor_scrubs_edited_and_deleted_events_and_falls_back_on_corrupt_or_pru
     )
     .unwrap();
     assert_eq!(from_zero.cursor, 6);
-    let ReadySync::Delta { events } = from_zero.sync else {
+    let SyncMode::Delta { events } = from_zero.sync else {
         panic!("expected Delta from cursor 0");
     };
     let wire = serde_json::to_string(&events).unwrap();
@@ -205,7 +206,7 @@ fn sync_cursor_scrubs_edited_and_deleted_events_and_falls_back_on_corrupt_or_pru
     )
     .unwrap();
     assert_eq!(delta.cursor, 6);
-    let ReadySync::Delta { events } = delta.sync else {
+    let SyncMode::Delta { events } = delta.sync else {
         panic!("expected Delta");
     };
     assert_eq!(events.len(), 3);
@@ -222,7 +223,7 @@ fn sync_cursor_scrubs_edited_and_deleted_events_and_falls_back_on_corrupt_or_pru
         ChatEvent::Deleted { message_id } if *message_id == seqs[0]
     ));
 
-    // Undecodable row in chat_events must fall back to Snapshot instead of failing READY.
+    // Undecodable row in chat_events must fall back to Reset instead of failing READY.
     {
         let tx = db.write().unwrap();
         let mut events_t = super::schema::CHAT_EVENTS.open_write(&tx).unwrap();
@@ -239,9 +240,12 @@ fn sync_cursor_scrubs_edited_and_deleted_events_and_falls_back_on_corrupt_or_pru
     )
     .unwrap();
     assert_eq!(fallback.cursor, 6);
-    let ReadySync::Snapshot { page } = fallback.sync else {
-        panic!("expected Snapshot fallback on corrupt chat_events row");
-    };
+    assert_eq!(
+        fallback.sync,
+        SyncMode::Reset,
+        "expected Reset fallback on corrupt chat_events row"
+    );
+    let page = messages::page(&db, messages::Page::Latest, 50).unwrap();
     assert_eq!(page.cursor, 6);
     let ids: Vec<MessageId> = page.messages.iter().map(|m| m.id).collect();
     assert_eq!(ids, vec![seqs[1], seqs[2]]);
@@ -402,8 +406,9 @@ fn ready_sync_falls_back_to_snapshot_when_delta_exceeds_byte_cap() {
         }),
     )
     .unwrap();
-    assert!(
-        matches!(sync.sync, ReadySync::Snapshot { .. }),
-        "oversized Delta must fall back to Snapshot"
+    assert_eq!(
+        sync.sync,
+        SyncMode::Reset,
+        "oversized Delta must fall back to Reset"
     );
 }

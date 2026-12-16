@@ -591,20 +591,16 @@ impl Harness {
                     return;
                 };
                 let answer = peer.answer(sdp, tracks).await;
-                let op = SfuOp::Answer {
-                    rev,
-                    sdp: answer,
-                    rid: None,
-                };
+                let op = SfuOp::Answer { rev, sdp: answer };
                 self.send(SfuCmd { user, vsid, op });
             }
             SfuEventKind::Connected => self.connected.push((user, vsid)),
             SfuEventKind::Lost => self.lost.push((user, vsid)),
             SfuEventKind::ShareVideoStarted => self.streaming.push((user, vsid)),
-            SfuEventKind::AnswerApplied { .. }
+            SfuEventKind::AnswerApplied
             | SfuEventKind::WatchDropped { .. }
             | SfuEventKind::Speaking(_) => {}
-            SfuEventKind::NegotiationFailed { fatal, .. } => {
+            SfuEventKind::NegotiationFailed { fatal } => {
                 assert!(!fatal, "negotiation failed for {user}");
             }
         }

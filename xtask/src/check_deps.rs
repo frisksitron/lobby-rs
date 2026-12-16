@@ -62,6 +62,9 @@ pub const RULES: &[Rule] = &[
 /// `cfg(target_family = "wasm")` reqwest edge onto `rustls/ring`.
 pub const AWS_LC: &[Pattern] = &["aws-lc-rs", "aws-lc-sys"];
 
+/// Lobby Protocol v1 is pure REST + SSE; WebSocket crates must not return to the workspace.
+pub const WEBSOCKET_CRATES: &[Pattern] = &["tungstenite", "tokio-tungstenite"];
+
 const SHIPPED_TARGETS: &[&str] = &[
     "x86_64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",
@@ -243,6 +246,7 @@ pub fn violations(metadata: &Value) -> Result<Vec<Violation>, String> {
             .collect();
         found.extend(graph.find(member, Edges::Normal, &forbidden));
         found.extend(graph.find(member, Edges::All, AWS_LC));
+        found.extend(graph.find(member, Edges::All, WEBSOCKET_CRATES));
     }
     found.extend(guarded_violations(metadata));
     Ok(found)

@@ -4,21 +4,14 @@
 //! After an intended wire change, run `INSTA_UPDATE=always cargo test -p lobby-protocol --test
 //! golden` (or `cargo insta review`) and review the diff: a changed snapshot is a protocol change.
 
-use std::num::NonZeroU32;
-
 use lobby_protocol::{
-    AccessRequest, AccessRequestOutcome, AccessRequestRemoved, AccessToken, Ack, Attachment,
-    AuthorRef, ChatEvent, ClientFrame, ClientMsg, DrawingEpoch, DrawingSet, Emote, ErrorBody,
-    ErrorCode, ErrorDetail, ErrorEnvelope, Hello, Identify, InkBatch, InkPoint, InkRelay,
-    JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, JoinTicket, LobbyInfo, MagicChallenge,
-    MagicCode, MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Member, MemberRemoved,
-    Message, MessageDelete, MessageEdit, MessageId, MessagePage, MessageSend, OwnerTransfer,
-    PROTOCOL_VERSION, Presence, PresenceSet, Preview, Quality, RawClientFrame, ReactionSet, Ready,
-    ReadySync, RefreshRequest, RefreshToken, RequestLabel, RtcAnswer, RtcOffer, RtcRestart,
-    RtcTrack, ScreenShare, Sdp, SequencedEvent, ServerMsg, SessionTokens, ShareId, ShareSource,
-    ShareStart, ShareWatch, SignOutRequest, SignedIn, SourceSize, StrokeId, SyncCursor,
-    TrackPurpose, TypingStart, UnixMs, User, UsernameChange, VerifyOutcome, VoiceEndReason,
-    VoiceEnded, VoiceFlags, VoiceSessionId, VoiceSpeaking, VoiceState, WaitToken, WatchDropped,
+    AccessToken, Attachment, AuthorRef, DrawingEpoch, ErrorBody, ErrorCode, ErrorDetail,
+    ErrorEnvelope, InkBatch, InkPoint, InkRelay, JoinOutcome, JoinRequest, JoinStatus,
+    JoinStatusRequest, JoinTicket, LobbyInfo, MagicChallenge, MagicCode, MagicCodeRequest,
+    MagicCodeRequested, MagicCodeVerify, Message, MessageId, MessagePage, OwnerTransfer,
+    PROTOCOL_VERSION, Preview, Quality, RefreshRequest, RefreshToken, RequestLabel, Sdp,
+    SessionTokens, ShareId, SignOutRequest, SignedIn, StrokeId, UnixMs, User, UsernameChange,
+    VerifyOutcome, WaitToken,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -41,10 +34,6 @@ const SECRETS: &[&str] = &[
     SECRET_CODE,
 ];
 
-fn canonical(text: &str) -> Value {
-    serde_json::from_str(text).expect("fixture is JSON")
-}
-
 fn alice() -> User {
     User {
         id: "usr_9f0e7a9c1b2d3e4f5a6b7c8d".parse().unwrap(),
@@ -63,35 +52,8 @@ fn bob() -> User {
     }
 }
 
-fn member(user: &User, presence: Presence) -> Member {
-    Member {
-        id: user.id.clone(),
-        username: user.username.clone(),
-        avatar: user.avatar.clone(),
-        created_at: user.created_at,
-        presence,
-        voice: None,
-    }
-}
-
-fn in_voice(mut member: Member, voice: VoiceState) -> Member {
-    member.voice = Some(voice);
-    member
-}
-
-fn vsid() -> VoiceSessionId {
-    VoiceSessionId::new(17).unwrap()
-}
-
 fn share_id() -> ShareId {
     ShareId::new(3).unwrap()
-}
-
-fn source_size() -> SourceSize {
-    SourceSize {
-        width: NonZeroU32::new(1920).unwrap(),
-        height: NonZeroU32::new(1080).unwrap(),
-    }
 }
 
 fn ink_batch() -> InkBatch {
@@ -163,274 +125,6 @@ fn tokens_sample() -> SessionTokens {
     }
 }
 
-fn access_request_sample() -> AccessRequest {
-    AccessRequest {
-        id: "acr_3c4d5e6f708192a3b4c5d6e7".parse().unwrap(),
-        username: "carol".parse().unwrap(),
-        requester_label: "carol@example.com".into(),
-        created_at: UnixMs(1_792_750_300_000),
-    }
-}
-
-fn server_sample(kind: &str) -> ServerMsg {
-    match kind {
-        "HELLO" => ServerMsg::Hello(Hello {
-            protocol_version: PROTOCOL_VERSION,
-            server_version: "0.1.0".into(),
-            heartbeat_ms: 10_000,
-            identify_timeout_ms: 10_000,
-        }),
-        "READY" => ServerMsg::Ready(Box::new(Ready {
-            conn_id: "17".into(),
-            me: alice().id,
-            email: "alice@example.com".parse().unwrap(),
-            lobby: lobby_info_sample(),
-            members: vec![
-                in_voice(
-                    member(&alice(), Presence::Online),
-                    VoiceState {
-                        joining: false,
-                        muted: false,
-                        deafened: false,
-                        speaking: true,
-                        screen_share: Some(ScreenShare {
-                            share_id: share_id(),
-                            audio: false,
-                            source: Some(source_size()),
-                            drawing: Some(DrawingEpoch(2)),
-                            quality: Quality::UpTo2160,
-                        }),
-                    },
-                ),
-                member(&bob(), Presence::Offline),
-            ],
-            access_requests: vec![access_request_sample()],
-            emotes: vec![],
-            cursor: 310,
-            sync: ReadySync::Delta {
-                events: vec![SequencedEvent {
-                    cursor: 310,
-                    event: ChatEvent::Created {
-                        message: Box::new(message_sample()),
-                    },
-                }],
-            },
-        })),
-        "ACK" => ServerMsg::Ack(Ack {
-            access_expires_at: Some(UnixMs(1_792_751_145_123)),
-            ..Ack::new("r7".parse().unwrap())
-        }),
-        "MEMBER_UPSERT" => ServerMsg::MemberUpsert {
-            member: in_voice(
-                member(&bob(), Presence::Online),
-                VoiceState {
-                    joining: true,
-                    muted: true,
-                    deafened: false,
-                    speaking: false,
-                    screen_share: None,
-                },
-            ),
-        },
-        "MEMBER_REMOVED" => ServerMsg::MemberRemoved(MemberRemoved {
-            user_id: alice().id,
-        }),
-        "VOICE_SPEAKING" => ServerMsg::VoiceSpeaking(VoiceSpeaking {
-            user_id: alice().id,
-            speaking: true,
-        }),
-        "RTC_OFFER" => ServerMsg::RtcOffer(RtcOffer {
-            voice_session_id: vsid(),
-            rev: 2,
-            sdp: sdp_sample(),
-            tracks: vec![
-                RtcTrack {
-                    mid: "0".into(),
-                    user_id: alice().id,
-                    purpose: TrackPurpose::VoiceAudio,
-                },
-                RtcTrack {
-                    mid: "1".into(),
-                    user_id: bob().id,
-                    purpose: TrackPurpose::VoiceAudio,
-                },
-                RtcTrack {
-                    mid: "2".into(),
-                    user_id: alice().id,
-                    purpose: TrackPurpose::ScreenVideo,
-                },
-                RtcTrack {
-                    mid: "3".into(),
-                    user_id: bob().id,
-                    purpose: TrackPurpose::WatchVideo,
-                },
-            ],
-        }),
-        "VOICE_ENDED" => ServerMsg::VoiceEnded(VoiceEnded {
-            voice_session_id: vsid(),
-            reason: VoiceEndReason::ConnectionLost,
-        }),
-        "WATCH_DROPPED" => ServerMsg::WatchDropped(WatchDropped {
-            frames: 58,
-            downlink_bps: Some(4_700_000),
-        }),
-        "CHAT_EVENT" => ServerMsg::ChatEvent(SequencedEvent {
-            cursor: 311,
-            event: ChatEvent::Edited {
-                message_id: MessageId::new(4182).unwrap(),
-                content: "**hi** see `y`".into(),
-                edited_at: UnixMs(1_792_750_301_456),
-            },
-        }),
-        "ERROR" => ServerMsg::Error(ErrorBody {
-            code: ErrorCode::VoiceJoinCooldown,
-            message: String::new(),
-            detail: None,
-            rid: Some("r13".parse().unwrap()),
-            retry_after_ms: Some(14_250),
-        }),
-        "ACCESS_REQUEST_UPSERT" => ServerMsg::AccessRequestUpsert {
-            request: access_request_sample(),
-        },
-        "ACCESS_REQUEST_REMOVED" => ServerMsg::AccessRequestRemoved(AccessRequestRemoved {
-            id: access_request_sample().id,
-            outcome: AccessRequestOutcome::VouchedIn,
-            handled_by: alice().id,
-            handled_at: UnixMs(1_792_750_360_000),
-        }),
-        "TYPING_START" => ServerMsg::TypingStart(TypingStart { user_id: bob().id }),
-        "LOBBY_UPDATE" => ServerMsg::LobbyUpdate {
-            lobby: LobbyInfo {
-                owner: Some(bob().id),
-                ..lobby_info_sample()
-            },
-        },
-        "EMOTE_UPSERT" => ServerMsg::EmoteUpsert {
-            emote: Emote {
-                name: "catJAM".parse().unwrap(),
-                seven_tv_id: "01F6MQ33FG000FFJ97ZB8MWV52".parse().unwrap(),
-                width: 64,
-                height: 64,
-                animated: true,
-                added_by: alice().id,
-                created_at: UnixMs(1_792_750_400_000),
-            },
-        },
-        "EMOTE_REMOVED" => ServerMsg::EmoteRemoved {
-            name: "catJAM".parse().unwrap(),
-        },
-        other => panic!("no ServerMsg sample for {other}: add one with its fixture"),
-    }
-}
-
-fn client_sample(kind: &str) -> ClientFrame {
-    match kind {
-        "IDENTIFY" => ClientFrame::with_rid(
-            "r7".parse().unwrap(),
-            ClientMsg::Identify(Identify {
-                token: AccessToken::new(SECRET_TOKEN),
-                presence: Presence::Dnd,
-                sync: Some(SyncCursor {
-                    instance_id: lobby_info_sample().instance_id,
-                    cursor: 309,
-                }),
-            }),
-        ),
-        "PRESENCE_SET" => ClientFrame::with_rid(
-            "p1".parse().unwrap(),
-            ClientMsg::PresenceSet(PresenceSet {
-                presence: Presence::Idle,
-            }),
-        ),
-        "MESSAGE_SEND" => ClientFrame::with_rid(
-            "9f2c4a1be07d4c55a1d0f3e2b6a7c8d9".parse().unwrap(),
-            ClientMsg::MessageSend(MessageSend {
-                content: "hi <b>".into(),
-                attachment_ids: vec![],
-                reply_to: None,
-            }),
-        ),
-        "MESSAGE_EDIT" => ClientFrame::with_rid(
-            "e1".parse().unwrap(),
-            ClientMsg::MessageEdit(MessageEdit {
-                message_id: MessageId::new(4182).unwrap(),
-                content: "hi, fixed".into(),
-            }),
-        ),
-        "MESSAGE_DELETE" => ClientFrame::with_rid(
-            "e2".parse().unwrap(),
-            ClientMsg::MessageDelete(MessageDelete {
-                message_id: MessageId::new(4182).unwrap(),
-            }),
-        ),
-        "REACTION_SET" => ClientFrame::with_rid(
-            "e3".parse().unwrap(),
-            ClientMsg::ReactionSet(ReactionSet {
-                message_id: MessageId::new(4182).unwrap(),
-                emoji: "👍".into(),
-                active: true,
-            }),
-        ),
-        "VOICE_JOIN" => ClientFrame::with_rid(
-            "v1".parse().unwrap(),
-            ClientMsg::VoiceJoin(VoiceFlags {
-                muted: false,
-                deafened: false,
-            }),
-        ),
-        "VOICE_LEAVE" => ClientFrame::with_rid("r12".parse().unwrap(), ClientMsg::VoiceLeave),
-        "VOICE_STATE_SET" => ClientFrame::with_rid(
-            "v2".parse().unwrap(),
-            ClientMsg::VoiceStateSet(VoiceFlags {
-                muted: true,
-                deafened: false,
-            }),
-        ),
-        "RTC_ANSWER" => ClientFrame::with_rid(
-            "v3".parse().unwrap(),
-            ClientMsg::RtcAnswer(RtcAnswer {
-                voice_session_id: vsid(),
-                rev: 2,
-                sdp: sdp_sample(),
-            }),
-        ),
-        "RTC_RESTART" => ClientFrame::with_rid(
-            "v4".parse().unwrap(),
-            ClientMsg::RtcRestart(RtcRestart {
-                voice_session_id: vsid(),
-            }),
-        ),
-        "SCREEN_SHARE_START" => ClientFrame::with_rid(
-            "s1".parse().unwrap(),
-            ClientMsg::ScreenShareStart(ShareStart {
-                audio: false,
-                quality: Quality::UpTo1440,
-            }),
-        ),
-        "SCREEN_SHARE_STOP" => {
-            ClientFrame::with_rid("s2".parse().unwrap(), ClientMsg::ScreenShareStop)
-        }
-        "SCREEN_SHARE_WATCH" => ClientFrame::with_rid(
-            "s3".parse().unwrap(),
-            ClientMsg::ScreenShareWatch(ShareWatch {
-                sharer_id: alice().id,
-            }),
-        ),
-        "SCREEN_SHARE_UNWATCH" => {
-            ClientFrame::with_rid("s4".parse().unwrap(), ClientMsg::ScreenShareUnwatch)
-        }
-        "SCREEN_SHARE_SOURCE" => ClientFrame::new(ClientMsg::ScreenShareSource(ShareSource {
-            size: source_size(),
-        })),
-        "DRAWING_SET" => ClientFrame::with_rid(
-            "d1".parse().unwrap(),
-            ClientMsg::DrawingSet(DrawingSet { enabled: true }),
-        ),
-        "TYPING" => ClientFrame::new(ClientMsg::Typing),
-        other => panic!("no ClientMsg sample for {other}: add one with its fixture"),
-    }
-}
-
 fn lobby_info_sample() -> LobbyInfo {
     LobbyInfo {
         instance_id: "lby_5f0e7a9c1b2d3e4f5a6b7c8d".parse().unwrap(),
@@ -459,7 +153,6 @@ fn error_envelope_sample() -> ErrorEnvelope {
             code: ErrorCode::RateLimited,
             message: "Too many requests".into(),
             detail: None,
-            rid: None,
             retry_after_ms: Some(14_250),
         },
     }
@@ -480,37 +173,6 @@ where
     snapshot(&format!("rest_{name}"), &encoded);
     let decoded: T = serde_json::from_value(encoded).unwrap();
     assert_eq!(decoded, sample, "{name}: decoding drifted");
-}
-
-#[test]
-fn every_server_kind_matches_its_snapshot() {
-    for &kind in ServerMsg::ALL_KINDS {
-        let sample = server_sample(kind);
-        assert_eq!(sample.kind(), kind);
-        let text = sample.encode();
-        let encoded: Value = canonical(&text);
-        assert_eq!(encoded["t"], kind, "serde name and wire_kinds! disagree");
-        snapshot(&format!("server_{kind}"), &encoded);
-        assert_eq!(
-            ServerMsg::decode(&text).unwrap(),
-            sample,
-            "{kind}: decoding drifted"
-        );
-    }
-}
-
-#[test]
-fn every_client_kind_matches_its_snapshot() {
-    for &kind in ClientMsg::ALL_KINDS {
-        let sample = client_sample(kind);
-        assert_eq!(sample.msg.kind(), kind);
-        let text = sample.encode();
-        let encoded: Value = canonical(&text);
-        assert_eq!(encoded["t"], kind, "serde name and wire_kinds! disagree");
-        snapshot(&format!("client_{kind}"), &encoded);
-        let decoded = RawClientFrame::parse(&text).unwrap().decode().unwrap();
-        assert_eq!(decoded, sample, "{kind}: two-stage decoding drifted");
-    }
 }
 
 fn ticket() -> JoinTicket {
@@ -579,7 +241,7 @@ fn rest_bodies_match_their_snapshots() {
     check_rest("OwnerTransfer", OwnerTransfer { user_id: bob().id });
     check_rest(
         "ScreenShare-minimal",
-        ScreenShare {
+        lobby_protocol::ScreenShare {
             share_id: share_id(),
             audio: true,
             source: None,
@@ -620,7 +282,6 @@ fn rest_bodies_match_their_snapshots() {
                 code: ErrorCode::Conflict,
                 message: "Username already taken".into(),
                 detail: Some(ErrorDetail::UsernameTaken),
-                rid: None,
                 retry_after_ms: None,
             },
         },
@@ -688,12 +349,7 @@ fn assert_no_secret(what: &str, debug: &str) {
 
 #[test]
 fn debug_output_of_samples_contains_no_secret() {
-    for &kind in ClientMsg::ALL_KINDS {
-        assert_no_secret(kind, &format!("{:?}", client_sample(kind)));
-    }
-    for &kind in ServerMsg::ALL_KINDS {
-        assert_no_secret(kind, &format!("{:?}", server_sample(kind)));
-    }
+    assert_no_secret("Sdp", &format!("{:?}", sdp_sample()));
     assert_no_secret("RefreshRequest", &format!("{:?}", refresh_sample()));
     assert_no_secret("SessionTokens", &format!("{:?}", tokens_sample()));
     assert_no_secret("SignedIn", &format!("{:?}", signed_in_sample()));

@@ -11,8 +11,8 @@
 use std::{collections::HashMap, time::Duration};
 
 use lobby_protocol::{
-    Ack, DrawingEpoch, Quality, Rid, RtcOffer, ScreenShare, Sdp, ServerMsg, ShareId, ShareStart,
-    SourceSize, UserId, VoiceEndReason, VoiceEnded, VoiceSessionId, VoiceState, WatchDropped,
+    DrawingEpoch, Quality, RtcOffer, ScreenShare, Sdp, ShareId, ShareStart, SourceSize, UserId,
+    VoiceEndReason, VoiceEnded, VoiceSessionId, VoiceState, WatchDropped,
 };
 use tokio::time::Instant;
 
@@ -23,17 +23,17 @@ use crate::{
     tiers::ConnId,
 };
 
-/// A session still Joining this long after `VOICE_JOIN` is ended.
+/// A session still Joining this long after joining Voice is ended.
 pub const JOIN_WATCHDOG: Duration = Duration::from_secs(12);
-/// A Screen Share still Pending this long after `SCREEN_SHARE_START`, with no video at the SFU,
-/// ends the session the way a Joining one does. It holds one of the few sharer slots unseen.
+/// A Screen Share still Pending this long after starting, with no video at the SFU, ends the
+/// session the way a Joining one does. It holds one of the few sharer slots unseen.
 pub const SHARE_WATCHDOG: Duration = Duration::from_secs(30);
 /// The 5th real unmute or undeafen within 5 s is refused and starts a 10 s cooldown. Muting is
 /// never limited.
 pub const UNMUTE_LIMIT: usize = 5;
 pub const UNMUTE_WINDOW: Duration = Duration::from_secs(5);
 pub const UNMUTE_COOLDOWN: Duration = Duration::from_secs(10);
-/// The 6th `VOICE_JOIN` within 15 s is refused and starts a 15 s cooldown. Every attempt counts,
+/// The 6th Voice join within 15 s is refused and starts a 15 s cooldown. Every attempt counts,
 /// a refused one included.
 pub const JOIN_LIMIT: usize = 6;
 pub const JOIN_WINDOW: Duration = Duration::from_secs(15);
@@ -42,7 +42,7 @@ pub const JOIN_COOLDOWN: Duration = Duration::from_secs(15);
 const CONNECTION_FAILED: &str = "The connection failed. Try joining again.";
 
 /// A refused command, or a session ending in an error. `Display` is the copy the client shows;
-/// `ws` maps it to the wire once.
+/// `refusal` maps it to the REST error envelope once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum VoiceRefusal {
     #[error("Joined too often. Try again shortly.")]
@@ -51,20 +51,12 @@ pub(crate) enum VoiceRefusal {
     AlreadyInVoice,
     #[error("No room left. Try again when someone leaves.")]
     VoiceFull,
-    #[error("Couldn't join. Try again.")]
-    JoinFailed,
-    #[error("The connection timed out. Try joining again.")]
-    Timeout,
-    #[error("Your Screen Share never started.")]
-    ShareTimeout,
     #[error("Not connected yet. Try again in a moment.")]
     NotConnected,
     #[error("Too many unmutes. Try again shortly.")]
     UnmuteCooldown(Instant),
     #[error("{}", CONNECTION_FAILED)]
     StaleAnswer,
-    #[error("{}", CONNECTION_FAILED)]
-    NegotiationFailed,
     #[error("ICE restart requires the active voice session")]
     RestartInvalid,
     #[error("Join Voice to share or watch a screen.")]
@@ -146,14 +138,11 @@ struct Session {
 }
 
 impl Session {
-    /// When the watchdog ends this session and what it tells the Member, if it is Joining or its
-    /// share is Pending.
-    fn watchdog(&self) -> Option<(Instant, VoiceRefusal)> {
+    /// When the watchdog ends this session, if it is Joining or its share is Pending.
+    fn watchdog(&self) -> Option<Instant> {
         match (self.phase, self.share.map(|share| share.stage)) {
-            (Phase::Joining { deadline }, _) => Some((deadline, VoiceRefusal::Timeout)),
-            (Phase::Active, Some(ShareStage::Pending { deadline })) => {
-                Some((deadline, VoiceRefusal::ShareTimeout))
-            }
+            (Phase::Joining { deadline }, _) => Some(deadline),
+            (Phase::Active, Some(ShareStage::Pending { deadline })) => Some(deadline),
             (Phase::Active, _) => None,
         }
     }
@@ -175,7 +164,7 @@ pub(crate) enum VoiceCommand {
         rev: u32,
         sdp: Sdp,
     },
-    /// `RTC_RESTART`: the client lost its media path while its WebSocket lives.
+    /// ICE restart: the client lost its media path while its SSE stream lives.
     Restart {
         vsid: VoiceSessionId,
     },
@@ -187,33 +176,15 @@ pub(crate) enum VoiceCommand {
         source: Option<SourceSize>,
         drawing: Option<bool>,
     },
-    /// `SCREEN_SHARE_SOURCE`: applies to the sender's current share.
-    ShareSource(SourceSize),
     ShareStop,
     Watch {
         sharer: UserId,
     },
     Unwatch,
-    /// `DRAWING_SET`: the Sharer's "Let viewers draw".
-    SetDrawing(bool),
-}
-
-impl VoiceCommand {
-    /// Every command but the Sharer's source size reports needs a rid, so its terminal outcome can
-    /// be matched.
-    pub(crate) fn needs_rid(&self) -> bool {
-        !matches!(self, VoiceCommand::ShareSource(_))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VoiceInput {
-    Cmd {
-        user: UserId,
-        conn: ConnId,
-        rid: Option<Rid>,
-        cmd: VoiceCommand,
-    },
     /// The connection is gone, replaced, kicked or the server is stopping. Ends the session only if
     /// it belongs to `conn`.
     ConnGone {
@@ -229,7 +200,7 @@ pub(crate) enum VoiceInput {
     Tick,
 }
 
-/// Typed synchronous outcome of a [`VoiceCommand`], shared by WS (`ACK`) and REST responses.
+/// Typed synchronous outcome of a [`VoiceCommand`] returned by REST handlers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VoiceOutcome {
     Empty,
@@ -244,6 +215,14 @@ pub(crate) enum VoiceOutcome {
     },
 }
 
+/// Server-to-connection SSE event emitted by [`VoiceMachine`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VoiceNotice {
+    RtcOffer(RtcOffer),
+    VoiceEnded(VoiceEnded),
+    WatchDropped(WatchDropped),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VoiceEffect {
     Sfu(SfuCmd),
@@ -255,15 +234,7 @@ pub(crate) enum VoiceEffect {
     ToConn {
         user: UserId,
         conn: ConnId,
-        msg: ServerMsg,
-    },
-    /// The command `rid` named was refused, or the session ended in an error: the connection is
-    /// told, in the wire's words, by `ws`.
-    Refused {
-        user: UserId,
-        conn: ConnId,
-        rid: Option<Rid>,
-        refusal: VoiceRefusal,
+        notice: VoiceNotice,
     },
 }
 
@@ -328,8 +299,7 @@ impl VoiceMachine {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        let deadlines = self.sessions.values().filter_map(Session::watchdog);
-        deadlines.map(|(deadline, _)| deadline).min()
+        self.sessions.values().filter_map(Session::watchdog).min()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -347,15 +317,6 @@ impl VoiceMachine {
     pub fn step(&mut self, input: VoiceInput, now: Instant) -> Vec<VoiceEffect> {
         let mut fx = Vec::new();
         match input {
-            VoiceInput::Cmd {
-                user,
-                conn,
-                rid,
-                cmd,
-            } => match self.exec_command(user.clone(), conn, rid.clone(), cmd, now, &mut fx) {
-                Ok(_) => {}
-                Err(refusal) => refuse(&mut fx, &user, conn, rid, refusal),
-            },
             VoiceInput::ConnGone { user, conn, reason } => {
                 if self.sessions.get(&user).is_some_and(|s| s.conn == conn) {
                     self.end(&user, Some(reason), &mut fx);
@@ -363,26 +324,18 @@ impl VoiceMachine {
             }
             VoiceInput::Sfu(ev) => self.sfu_event(ev, &mut fx),
             VoiceInput::SfuRefused { user, vsid } => {
-                let Some(s) = self.sessions.get(&user).filter(|s| s.id == vsid) else {
-                    return fx;
-                };
-                if matches!(s.phase, Phase::Joining { .. }) {
-                    let conn = s.conn;
-                    refuse(&mut fx, &user, conn, None, VoiceRefusal::JoinFailed);
+                if self.sessions.get(&user).is_some_and(|s| s.id == vsid) {
+                    self.end(&user, Some(VoiceEndReason::Failed), &mut fx);
                 }
-                self.end(&user, Some(VoiceEndReason::Failed), &mut fx);
             }
             VoiceInput::Tick => {
-                let expired: Vec<(UserId, ConnId, VoiceRefusal)> = self
+                let expired: Vec<UserId> = self
                     .sessions
                     .iter()
-                    .filter_map(|(user, s)| {
-                        let (deadline, refusal) = s.watchdog()?;
-                        (deadline <= now).then(|| (user.clone(), s.conn, refusal))
-                    })
+                    .filter(|(_, s)| s.watchdog().is_some_and(|d| d <= now))
+                    .map(|(user, _)| user.clone())
                     .collect();
-                for (user, conn, refusal) in expired {
-                    refuse(&mut fx, &user, conn, None, refusal);
+                for user in expired {
                     self.end(&user, Some(VoiceEndReason::Timeout), &mut fx);
                 }
             }
@@ -403,7 +356,6 @@ impl VoiceMachine {
         &mut self,
         user: UserId,
         conn: ConnId,
-        rid: Option<Rid>,
         cmd: VoiceCommand,
         now: Instant,
         fx: &mut Vec<VoiceEffect>,
@@ -446,13 +398,6 @@ impl VoiceMachine {
                     },
                 );
                 fx.push(VoiceEffect::MemberChanged(user.clone()));
-                if let Some(rid) = rid {
-                    let ack = Ack {
-                        voice_session_id: Some(id),
-                        ..Ack::new(rid)
-                    };
-                    to_conn(fx, &user, conn, ServerMsg::Ack(ack));
-                }
                 sfu(fx, &user, id, SfuOp::Join { muted });
                 return Ok(VoiceOutcome::Joined {
                     voice_session_id: id,
@@ -464,7 +409,6 @@ impl VoiceMachine {
                 if self.owned(&user, conn).is_some() {
                     self.end(&user, None, fx);
                 }
-                ack(fx, &user, conn, rid);
             }
             VoiceCommand::SetState { muted, deafened } => {
                 let (was_muted, was_deafened) = self
@@ -499,14 +443,6 @@ impl VoiceMachine {
                 if changed {
                     fx.push(VoiceEffect::MemberChanged(user.clone()));
                 }
-                if let Some(rid) = rid {
-                    let ack = Ack {
-                        muted: Some(muted),
-                        deafened: Some(deafened),
-                        ..Ack::new(rid)
-                    };
-                    to_conn(fx, &user, conn, ServerMsg::Ack(ack));
-                }
                 return Ok(VoiceOutcome::Flags { muted, deafened });
             }
             VoiceCommand::Answer { vsid, rev, sdp } => {
@@ -516,16 +452,15 @@ impl VoiceMachine {
                 if !valid {
                     return Err(VoiceRefusal::StaleAnswer);
                 }
-                sfu(fx, &user, vsid, SfuOp::Answer { rev, sdp, rid });
+                sfu(fx, &user, vsid, SfuOp::Answer { rev, sdp });
             }
             VoiceCommand::Restart { vsid } => {
                 if self.active(&user, conn).is_none_or(|s| s.id != vsid) {
                     return Err(VoiceRefusal::RestartInvalid);
                 }
                 sfu(fx, &user, vsid, SfuOp::Restart);
-                ack(fx, &user, conn, rid);
             }
-            VoiceCommand::ShareStart(start) => self.share_start(user, conn, rid, start, now, fx)?,
+            VoiceCommand::ShareStart(start) => self.share_start(user, conn, start, now, fx)?,
             VoiceCommand::ShareUpdate {
                 audio,
                 source,
@@ -575,26 +510,6 @@ impl VoiceMachine {
                 if member_changed {
                     fx.push(VoiceEffect::MemberChanged(user.clone()));
                 }
-                ack(fx, &user, conn, rid);
-            }
-            VoiceCommand::ShareSource(size) => {
-                if let Some(s) = self.owned(&user, conn)
-                    && let Some(share) = s.share.as_mut()
-                    && share.source != Some(size)
-                {
-                    share.source = Some(size);
-                    share.advance_epoch();
-                    let active = share.drawing_active();
-                    if share.streaming() {
-                        fx.push(VoiceEffect::MemberChanged(user.clone()));
-                    }
-                    let vsid = s.id;
-                    sfu(fx, &user, vsid, SfuOp::ShareSource { size });
-                    if active.is_some() {
-                        sfu(fx, &user, vsid, SfuOp::SetDrawing { active });
-                    }
-                }
-                ack(fx, &user, conn, rid);
             }
             VoiceCommand::ShareStop => {
                 if let Some(s) = self.owned(&user, conn)
@@ -607,9 +522,8 @@ impl VoiceMachine {
                     }
                     sfu(fx, &user, vsid, SfuOp::StopShare);
                 }
-                ack(fx, &user, conn, rid);
             }
-            VoiceCommand::Watch { sharer } => self.watch(user, conn, rid, sharer, fx)?,
+            VoiceCommand::Watch { sharer } => self.watch(user, conn, sharer, fx)?,
             VoiceCommand::Unwatch => {
                 if let Some(s) = self.owned(&user, conn)
                     && s.watching.take().is_some()
@@ -617,33 +531,16 @@ impl VoiceMachine {
                     let vsid = s.id;
                     sfu(fx, &user, vsid, SfuOp::Unwatch);
                 }
-                ack(fx, &user, conn, rid);
-            }
-            VoiceCommand::SetDrawing(enabled) => {
-                let s = self.active(&user, conn).ok_or(VoiceRefusal::NotInVoice)?;
-                let vsid = s.id;
-                let share = s.share.as_mut().ok_or(VoiceRefusal::ShareNotAvailable)?;
-                if share.drawing != enabled {
-                    share.drawing = enabled;
-                    share.advance_epoch();
-                    if share.streaming() {
-                        let active = share.drawing_active();
-                        fx.push(VoiceEffect::MemberChanged(user.clone()));
-                        sfu(fx, &user, vsid, SfuOp::SetDrawing { active });
-                    }
-                }
-                ack(fx, &user, conn, rid);
             }
         }
         Ok(VoiceOutcome::Empty)
     }
 
-    /// `SCREEN_SHARE_START`: Pending until the SFU sees video; starting again only updates `audio`.
+    /// Pending until the SFU sees video; starting again only updates `audio`.
     fn share_start(
         &mut self,
         user: UserId,
         conn: ConnId,
-        rid: Option<Rid>,
         ShareStart { audio, quality }: ShareStart,
         now: Instant,
         fx: &mut Vec<VoiceEffect>,
@@ -662,7 +559,6 @@ impl VoiceMachine {
                 }
                 sfu(fx, &user, vsid, SfuOp::SetShareAudio { audio });
             }
-            ack(fx, &user, conn, rid);
             return Ok(());
         }
         if sharers >= cap {
@@ -681,18 +577,15 @@ impl VoiceMachine {
         });
         let vsid = s.id;
         self.next_share_id = fresh.get();
-        ack(fx, &user, conn, rid);
         sfu(fx, &user, vsid, SfuOp::StartShare { quality, audio });
         Ok(())
     }
 
-    /// `SCREEN_SHARE_WATCH`: only a Streaming share of someone else; it replaces the one watched so
-    /// far.
+    /// Only a Streaming share of someone else; replaces the one watched so far.
     fn watch(
         &mut self,
         user: UserId,
         conn: ConnId,
-        rid: Option<Rid>,
         sharer: UserId,
         fx: &mut Vec<VoiceEffect>,
     ) -> Result<(), VoiceRefusal> {
@@ -710,7 +603,6 @@ impl VoiceMachine {
         s.watching = Some(sharer.clone());
         let vsid = s.id;
         sfu(fx, &user, vsid, SfuOp::Watch { sharer });
-        ack(fx, &user, conn, rid);
         Ok(())
     }
 
@@ -742,11 +634,10 @@ impl VoiceMachine {
                     sdp,
                     tracks,
                 };
-                to_conn(fx, &user, conn, ServerMsg::RtcOffer(offer));
+                to_conn(fx, &user, conn, VoiceNotice::RtcOffer(offer));
             }
-            SfuEventKind::AnswerApplied { rid } => ack(fx, &user, conn, rid),
-            SfuEventKind::NegotiationFailed { rid, fatal } => {
-                refuse(fx, &user, conn, rid, VoiceRefusal::NegotiationFailed);
+            SfuEventKind::AnswerApplied => {}
+            SfuEventKind::NegotiationFailed { fatal } => {
                 if fatal {
                     self.end(&user, Some(VoiceEndReason::Failed), fx);
                 }
@@ -765,7 +656,7 @@ impl VoiceMachine {
                     frames,
                     downlink_bps,
                 };
-                to_conn(fx, &user, conn, ServerMsg::WatchDropped(dropped));
+                to_conn(fx, &user, conn, VoiceNotice::WatchDropped(dropped));
             }
             SfuEventKind::Speaking(speaking) => {
                 if s.phase == Phase::Active && !s.muted && s.speaking != speaking {
@@ -790,7 +681,7 @@ impl VoiceMachine {
     }
 
     /// Ends `user`'s session: the SFU frees the peer, everyone sees the Member leave Voice, and
-    /// unless `reason == None` its connection gets `VOICE_ENDED`.
+    /// unless `reason == None` its connection gets `event: voice_ended`.
     fn end(&mut self, user: &UserId, reason: Option<VoiceEndReason>, fx: &mut Vec<VoiceEffect>) {
         let Some(s) = self.sessions.remove(user) else {
             return;
@@ -804,16 +695,16 @@ impl VoiceMachine {
                 voice_session_id: s.id,
                 reason,
             };
-            to_conn(fx, user, s.conn, ServerMsg::VoiceEnded(ended));
+            to_conn(fx, user, s.conn, VoiceNotice::VoiceEnded(ended));
         }
     }
 }
 
-fn to_conn(fx: &mut Vec<VoiceEffect>, user: &UserId, conn: ConnId, msg: ServerMsg) {
+fn to_conn(fx: &mut Vec<VoiceEffect>, user: &UserId, conn: ConnId, notice: VoiceNotice) {
     fx.push(VoiceEffect::ToConn {
         user: user.clone(),
         conn,
-        msg,
+        notice,
     });
 }
 
@@ -823,27 +714,6 @@ fn sfu(fx: &mut Vec<VoiceEffect>, user: &UserId, vsid: VoiceSessionId, op: SfuOp
         vsid,
         op,
     }));
-}
-
-fn ack(fx: &mut Vec<VoiceEffect>, user: &UserId, conn: ConnId, rid: Option<Rid>) {
-    if let Some(rid) = rid {
-        to_conn(fx, user, conn, ServerMsg::Ack(Ack::new(rid)));
-    }
-}
-
-fn refuse(
-    fx: &mut Vec<VoiceEffect>,
-    user: &UserId,
-    conn: ConnId,
-    rid: Option<Rid>,
-    refusal: VoiceRefusal,
-) {
-    fx.push(VoiceEffect::Refused {
-        user: user.clone(),
-        conn,
-        rid,
-        refusal,
-    });
 }
 
 #[cfg(test)]

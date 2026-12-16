@@ -337,7 +337,7 @@ impl Sfu {
     fn handle_cmd(&mut self, SfuCmd { user, vsid, op }: SfuCmd) {
         match op {
             SfuOp::Join { muted } => return self.join(user, vsid, muted),
-            SfuOp::Answer { rev, sdp, rid } => return self.answer(user, vsid, rev, sdp, rid),
+            SfuOp::Answer { rev, sdp } => return self.answer(user, vsid, rev, sdp),
             _ => {}
         }
         let Some(idx) = self.peer_index(&user, vsid) else {

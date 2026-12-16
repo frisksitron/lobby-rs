@@ -1,7 +1,0 @@
----
-source: crates/lobby-protocol/tests/golden.rs
-expression: encoded
----
-{
-  "t": "TYPING"
-}

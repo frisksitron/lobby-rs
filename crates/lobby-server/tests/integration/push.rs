@@ -215,8 +215,8 @@ async fn mentions_replies_levels_online_suppression_and_gone_cleanup() {
     let w = relay.next().await;
     assert_eq!(w.kind, PushWakeupKind::Message);
 
-    // When Bob connects Online on WebSocket, push is suppressed.
-    let (mut bob_ws, _) = common::identify(&env.ws_url(), &bob_tok).await;
+    // When Bob connects Online on SSE, push is suppressed.
+    let (mut bob_sse, _) = common::connect_sse(env.addr, &bob_tok).await;
     let m_sup = send_rest(
         &env,
         &alice_tok,
@@ -229,12 +229,16 @@ async fn mentions_replies_levels_online_suppression_and_gone_cleanup() {
     relay.assert_quiet().await;
 
     // When Bob goes Idle, push fires again!
-    common::send_text(
-        &mut bob_ws,
-        &json!({ "t": "PRESENCE_SET", "rid": "r1", "d": { "presence": "idle" } }).to_string(),
+    let res = common::req_auth_json(
+        env.addr,
+        "PUT",
+        &format!("/api/v1/connections/{}/presence", bob_sse.conn_id),
+        &bob_tok,
+        &json!({ "presence": "idle" }),
     )
     .await;
-    let _ = common::next_of(&mut bob_ws, "MEMBER_UPSERT").await;
+    assert_eq!(res.status, 204, "{}", res.body);
+    let _ = common::next_of(&mut bob_sse, "member_upsert").await;
     let m_idle = send_rest(
         &env,
         &alice_tok,
@@ -248,12 +252,16 @@ async fn mentions_replies_levels_online_suppression_and_gone_cleanup() {
     assert_eq!(w.kind, PushWakeupKind::Mention);
 
     // When Bob sets DND, push is suppressed.
-    common::send_text(
-        &mut bob_ws,
-        &json!({ "t": "PRESENCE_SET", "rid": "r2", "d": { "presence": "dnd" } }).to_string(),
+    let res = common::req_auth_json(
+        env.addr,
+        "PUT",
+        &format!("/api/v1/connections/{}/presence", bob_sse.conn_id),
+        &bob_tok,
+        &json!({ "presence": "dnd" }),
     )
     .await;
-    let _ = common::next_of(&mut bob_ws, "MEMBER_UPSERT").await;
+    assert_eq!(res.status, 204, "{}", res.body);
+    let _ = common::next_of(&mut bob_sse, "member_upsert").await;
     let m_dnd = send_rest(
         &env,
         &alice_tok,
@@ -266,7 +274,14 @@ async fn mentions_replies_levels_online_suppression_and_gone_cleanup() {
     relay.assert_quiet().await;
 
     // Disconnect Bob so he is Offline again, then test Muted -> silent.
-    futures_util::SinkExt::close(&mut bob_ws).await.unwrap();
+    drop(bob_sse);
+    tokio::time::timeout(common::WAIT, async {
+        while env.server.counts().online > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("bob should go offline after dropping SSE stream");
     let res = put_sub(
         &env,
         &bob_tok,

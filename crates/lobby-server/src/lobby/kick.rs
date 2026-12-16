@@ -1,65 +1,38 @@
-//! How the Lobby (or the connection itself) ends a connection: a [`CloseReason`] and the [`Kick`]
-//! that carries it to the connection's tasks.
+//! How the Lobby (or the connection itself) ends an SSE stream: a [`CloseReason`] and the
+//! [`Kick`] that carries it to the stream task.
 
 use std::sync::{Arc, OnceLock};
 
-use lobby_protocol::close;
+use lobby_protocol::generated::ClosedReason;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseReason {
     Shutdown,
-    InternalError,
-    ProtocolViolation,
-    IdentifyTimeout,
-    PongTimeout,
     HeartbeatTimeout,
-    AuthInvalid,
     AuthExpired,
     SessionRevoked,
     Removed,
     SlowConsumer,
     Replaced,
-    IdentifyRateLimited,
 }
 
 impl CloseReason {
-    pub fn code(self) -> u16 {
-        match self {
-            Self::Shutdown => close::GOING_AWAY,
-            Self::InternalError => close::INTERNAL_ERROR,
-            Self::ProtocolViolation => close::PROTOCOL_VIOLATION,
-            Self::IdentifyTimeout => close::IDENTIFY_TIMEOUT,
-            Self::PongTimeout | Self::HeartbeatTimeout => close::PONG_TIMEOUT,
-            Self::AuthInvalid | Self::AuthExpired => close::AUTH_INVALID,
-            Self::SessionRevoked => close::SESSION_REVOKED,
-            Self::Removed => close::REMOVED,
-            Self::SlowConsumer => close::SLOW_CONSUMER,
-            Self::Replaced => close::REPLACED,
-            Self::IdentifyRateLimited => close::IDENTIFY_RATE_LIMITED,
-        }
-    }
-
-    pub fn sse_reason(self) -> lobby_protocol::generated::ClosedReason {
-        use lobby_protocol::generated::ClosedReason;
+    pub fn sse_reason(self) -> ClosedReason {
         match self {
             Self::Shutdown => ClosedReason::GoingAway,
             Self::SessionRevoked => ClosedReason::SessionRevoked,
             Self::Removed => ClosedReason::Removed,
             Self::Replaced => ClosedReason::Replaced,
             Self::SlowConsumer => ClosedReason::SlowConsumer,
-            Self::AuthInvalid | Self::AuthExpired => ClosedReason::AuthExpired,
-            Self::PongTimeout | Self::HeartbeatTimeout => ClosedReason::HeartbeatTimeout,
-            Self::InternalError
-            | Self::ProtocolViolation
-            | Self::IdentifyTimeout
-            | Self::IdentifyRateLimited => ClosedReason::GoingAway,
+            Self::AuthExpired => ClosedReason::AuthExpired,
+            Self::HeartbeatTimeout => ClosedReason::HeartbeatTimeout,
         }
     }
 }
 
 /// The per-connection stop signal: a child of the conns-tier token (shutdown kicks every
-/// connection with 1001) plus the first reason given.
+/// connection with `going_away`) plus the first reason given.
 #[derive(Clone)]
 pub struct Kick {
     token: CancellationToken,
@@ -76,10 +49,6 @@ impl Kick {
 
     pub fn kick(&self, reason: CloseReason) {
         let _ = self.reason.set(reason);
-        self.token.cancel();
-    }
-
-    pub fn stop(&self) {
         self.token.cancel();
     }
 

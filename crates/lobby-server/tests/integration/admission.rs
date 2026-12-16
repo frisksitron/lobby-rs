@@ -37,7 +37,7 @@ async fn the_bootstrap_email_sets_the_lobby_up_and_its_next_code_signs_it_in() {
     let joined = res.json();
     assert_eq!(joined["next"], "session");
     assert_eq!(joined["session"]["user"]["username"], "Admin");
-    let (mut ws, ready) = identify(&env.ws_url(), &access(&joined["session"])).await;
+    let (mut sse, ready) = connect_sse(env.addr, &access(&joined["session"])).await;
     assert_eq!(ready["members"].as_array().unwrap().len(), 1);
     assert_eq!(ready["lobby"]["setUp"], true);
     assert_eq!(ready["lobby"]["owner"], joined["session"]["user"]["id"]);
@@ -57,7 +57,7 @@ async fn the_bootstrap_email_sets_the_lobby_up_and_its_next_code_signs_it_in() {
 
     let early = ticket(&env, "early@lobby.test", "ask_to_join").await;
     wait_token(&join(&env, &early, "early").await.json());
-    let upsert = next_of(&mut ws, "ACCESS_REQUEST_UPSERT").await;
+    let upsert = next_of(&mut sse, "access_request_upsert").await;
     assert_eq!(upsert["request"]["username"], "early");
     assert!(env.shutdown().await.is_clean());
 }
@@ -67,8 +67,8 @@ async fn the_bootstrap_email_sets_the_lobby_up_and_its_next_code_signs_it_in() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ask_to_join_vouch_and_decline_reach_every_member_in_order() {
     let env = TestServer::start_with_members(&["alice", "bob", "eve"], |_| {}).await;
-    let (mut a, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
-    let (mut b, _) = identify(&env.ws_url(), &access(&sign_in(&env, "bob").await)).await;
+    let (mut a, _) = connect_sse(env.addr, &access(&sign_in(&env, "alice").await)).await;
+    let (mut b, _) = connect_sse(env.addr, &access(&sign_in(&env, "bob").await)).await;
 
     let other_device = ticket(&env, &email_of("carol"), "ask_to_join").await;
     let (carol, _) = ask_to_join(&env, "carol", &mut a).await;
@@ -76,9 +76,9 @@ async fn ask_to_join_vouch_and_decline_reach_every_member_in_order() {
     wait_token(&join(&env, &other_device, "carol_two").await.json());
     wait_token(&verified(&env, &email_of("carol")).await);
     for _ in 0..2 {
-        next_of(&mut b, "ACCESS_REQUEST_UPSERT").await;
+        next_of(&mut b, "access_request_upsert").await;
     }
-    let (_late, ready) = identify(&env.ws_url(), &access(&sign_in(&env, "eve").await)).await;
+    let (_late, ready) = connect_sse(env.addr, &access(&sign_in(&env, "eve").await)).await;
     let listed: Vec<&str> = ready["accessRequests"]
         .as_array()
         .unwrap()
@@ -96,15 +96,15 @@ async fn ask_to_join_vouch_and_decline_reach_every_member_in_order() {
     )
     .await;
     assert_eq!(res.status, 204, "{}", res.body);
-    for ws in [&mut a, &mut b] {
-        let removed = next_of(ws, "ACCESS_REQUEST_REMOVED").await;
+    for sse in [&mut a, &mut b] {
+        let removed = next_of(sse, "access_request_removed").await;
         assert_eq!(removed["id"], carol.as_str());
         assert_eq!(removed["outcome"], "vouched_in");
         assert!(removed["handledBy"].as_str().unwrap().starts_with("usr_"));
-        let member = next_json(ws).await;
-        assert_eq!(member["t"], "MEMBER_UPSERT", "{member}");
-        assert_eq!(member["d"]["member"]["username"], "carol");
-        assert_eq!(member["d"]["member"]["presence"], "offline");
+        let member = next_sse(sse).await;
+        assert_eq!(member.event, "member_upsert", "{member:?}");
+        assert_eq!(member.data["member"]["username"], "carol");
+        assert_eq!(member.data["member"]["presence"], "offline");
     }
     let session = verified(&env, &email_of("carol")).await;
     assert_eq!(session["next"], "session", "{session}");
@@ -131,7 +131,7 @@ async fn ask_to_join_vouch_and_decline_reach_every_member_in_order() {
     )
     .await;
     assert_eq!(res.status, 204, "{}", res.body);
-    let removed = next_of(&mut a, "ACCESS_REQUEST_REMOVED").await;
+    let removed = next_of(&mut a, "access_request_removed").await;
     assert_eq!(removed["outcome"], "declined");
     assert_message(
         &post_auth(
@@ -174,7 +174,7 @@ async fn ask_to_join_vouch_and_decline_reach_every_member_in_order() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_so_many_requests_wait_for_a_vouch_at_once() {
     let env = TestServer::start_with_members(&["alice"], behind_proxy).await;
-    let (mut a, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
+    let (mut a, _) = connect_sse(env.addr, &access(&sign_in(&env, "alice").await)).await;
     let sites = (0..=20)
         .map(|n| format!("198.51.100.{n}"))
         .collect::<Vec<_>>();
@@ -213,7 +213,7 @@ async fn only_so_many_requests_wait_for_a_vouch_at_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_site_or_mailbox_cannot_fill_the_places_and_stale_requests_expire() {
     let env = TestServer::start_with_members(&["alice"], behind_proxy).await;
-    let (mut a, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
+    let (mut a, _) = connect_sse(env.addr, &access(&sign_in(&env, "alice").await)).await;
     let (site, other, third) = (
         Device { ip: "203.0.113.9" },
         Device { ip: "203.0.113.10" },
@@ -235,7 +235,7 @@ async fn one_site_or_mailbox_cannot_fill_the_places_and_stale_requests_expire() 
     );
     // Another site is not held back, and the refused ticket was not spent.
     assert_eq!(other.join(&env, &late, "late").await.status, 200);
-    next_of(&mut a, "ACCESS_REQUEST_UPSERT").await;
+    next_of(&mut a, "access_request_upsert").await;
 
     for (n, email) in ["box+one@lobby.test", "box+two@lobby.test"]
         .into_iter()
@@ -258,7 +258,7 @@ async fn one_site_or_mailbox_cannot_fill_the_places_and_stale_requests_expire() 
     let waiting = MAX_PENDING_PER_SITE as u64 + 3;
     assert_eq!(env.run_cleanup_at(stale).await.stale_requests, waiting);
     for _ in 0..waiting {
-        next_of(&mut a, "ACCESS_REQUEST_REMOVED").await;
+        next_of(&mut a, "access_request_removed").await;
     }
     assert_envelope(&join_status(&env, &waits[0]).await, 401, "AUTH_FAILED");
     ask_to_join_from(&env, &site, &email_of("again"), "again", &mut a).await;
@@ -309,7 +309,7 @@ async fn a_ticket_works_once_for_ten_minutes_and_survives_a_refused_name() {
 
     let erin = ticket(&env, &email_of("erin"), "ask_to_join").await;
     let alice = access(&sign_in(&env, "alice").await);
-    let (mut a, _) = identify(&env.ws_url(), &alice).await;
+    let (mut a, _) = connect_sse(env.addr, &alice).await;
     let (request, _) = ask_to_join(&env, "erin", &mut a).await;
     let vouch = format!("/api/v1/access-requests/{request}/vouch");
     assert_eq!(
@@ -584,14 +584,14 @@ async fn a_strangers_requests_and_guesses_do_not_lock_the_member_out() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn sign_out_closes_only_that_session_with_4005_and_everywhere_closes_all() {
+async fn sign_out_closes_only_that_session_and_everywhere_closes_all() {
     let env = TestServer::start_with_members(&["alice"], |_| {}).await;
     let here = sign_in(&env, "alice").await;
     let there = sign_in(&env, "alice").await;
-    let (mut ws, _) = identify(&env.ws_url(), &access(&here)).await;
+    let (mut sse, _) = connect_sse(env.addr, &access(&here)).await;
     let res = post_auth(&env, "/api/v1/auth/sign-out", &access(&here), &json!({})).await;
     assert_eq!(res.status, 204, "{}", res.body);
-    assert_eq!(expect_close(&mut ws).await, 4005);
+    assert_eq!(expect_closed(&mut sse).await, "session_revoked");
     assert_eq!(
         refresh(env.addr, &refresh_token(&here["tokens"]))
             .await
@@ -603,7 +603,7 @@ async fn sign_out_closes_only_that_session_with_4005_and_everywhere_closes_all()
     let fresh = fresh.json();
 
     let third = sign_in(&env, "alice").await;
-    let (mut ws, _) = identify(&env.ws_url(), fresh["accessToken"].as_str().unwrap()).await;
+    let (mut sse, _) = connect_sse(env.addr, fresh["accessToken"].as_str().unwrap()).await;
     let res = post_auth(
         &env,
         "/api/v1/auth/sign-out",
@@ -612,7 +612,7 @@ async fn sign_out_closes_only_that_session_with_4005_and_everywhere_closes_all()
     )
     .await;
     assert_eq!(res.status, 204, "{}", res.body);
-    assert_eq!(expect_close(&mut ws).await, 4005);
+    assert_eq!(expect_closed(&mut sse).await, "session_revoked");
     assert_eq!(refresh(env.addr, &refresh_token(&fresh)).await.status, 401);
     assert_envelope(
         &post_auth(&env, "/api/v1/auth/sign-out", &access(&third), &json!({})).await,
@@ -699,7 +699,7 @@ async fn auth_routes_are_limited_per_ip_and_a_spoofed_forwarded_for_does_not_hel
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn waiting_for_a_vouch_turns_into_a_session_without_a_new_code() {
     let env = TestServer::start_with_members(&["alice"], |_| {}).await;
-    let (mut a, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
+    let (mut a, _) = connect_sse(env.addr, &access(&sign_in(&env, "alice").await)).await;
     let (carol, wait) = ask_to_join(&env, "carol", &mut a).await;
     let codes_before = env.mail.count_to(&email_of("carol"));
     for _ in 0..3 {
@@ -719,7 +719,7 @@ async fn waiting_for_a_vouch_turns_into_a_session_without_a_new_code() {
     let signed_in = res.json();
     assert_eq!(signed_in["next"], "session", "{signed_in}");
     assert_eq!(signed_in["session"]["user"]["username"], "carol");
-    let (_ws, ready) = identify(&env.ws_url(), &access(&signed_in["session"])).await;
+    let (_sse, ready) = connect_sse(env.addr, &access(&signed_in["session"])).await;
     assert_eq!(ready["me"], signed_in["session"]["user"]["id"]);
     assert_eq!(ready["email"], email_of("carol"));
     assert_message(

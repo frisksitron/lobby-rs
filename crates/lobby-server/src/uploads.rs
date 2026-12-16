@@ -8,7 +8,7 @@ use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode, header},
 };
-use lobby_protocol::{Attachment, LobbyInfo, User, routes::UploadQuery};
+use lobby_protocol::{Attachment, LobbyInfo, UploadQuery, User};
 use tracing::debug;
 
 use crate::{

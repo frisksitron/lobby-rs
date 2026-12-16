@@ -29,20 +29,20 @@ fn user_id(signed_in: &Value) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_removed_member_is_closed_with_4006_gone_for_everyone_and_cannot_sign_in() {
+async fn a_removed_member_is_closed_removed_gone_for_everyone_and_cannot_sign_in() {
     let env = TestServer::start_with_members(&["alice", "bob", "carol"], |_| {}).await;
     let alice = access(&sign_in(&env, "alice").await);
     let bob_signed_in = sign_in(&env, "bob").await;
     let bob = user_id(&bob_signed_in);
-    let (mut bob_ws, _) = identify(&env.ws_url(), &access(&bob_signed_in)).await;
-    let (mut carol_ws, _) = identify(&env.ws_url(), &access(&sign_in(&env, "carol").await)).await;
+    let (mut bob_sse, _) = connect_sse(env.addr, &access(&bob_signed_in)).await;
+    let (mut carol_sse, _) = connect_sse(env.addr, &access(&sign_in(&env, "carol").await)).await;
 
     let res = remove(&env, &alice, &bob).await;
     assert_eq!(res.status, 204, "{}", res.body);
 
-    assert_eq!(expect_close(&mut bob_ws).await, 4006);
+    assert_eq!(expect_closed(&mut bob_sse).await, "removed");
     assert_eq!(
-        next_of(&mut carol_ws, "MEMBER_REMOVED").await["userId"],
+        next_of(&mut carol_sse, "member_removed").await["userId"],
         bob
     );
     // His code no longer signs him in: he is a newcomer who may ask again.
@@ -60,7 +60,7 @@ async fn a_removed_member_is_closed_with_4006_gone_for_everyone_and_cannot_sign_
         401,
         "AUTH_FAILED",
     );
-    let (_ws, ready) = identify(&env.ws_url(), &alice).await;
+    let (_sse, ready) = connect_sse(env.addr, &alice).await;
     let names: Vec<&str> = ready["members"]
         .as_array()
         .unwrap()
@@ -78,12 +78,13 @@ async fn a_removed_member_asks_again_and_comes_back_as_themself() {
     let alice = access(&sign_in(&env, "alice").await);
     let bob_signed_in = sign_in(&env, "bob").await;
     let bob = user_id(&bob_signed_in);
-    let (mut bob_ws, _) = identify(&env.ws_url(), &access(&bob_signed_in)).await;
-    let said = send_and_confirm(&mut bob_ws, "before").await;
+    let bob_token = access(&bob_signed_in);
+    let (mut bob_sse, _) = connect_sse(env.addr, &bob_token).await;
+    let said = send_and_confirm(env.addr, &bob_token, "before").await;
     let res = remove(&env, &alice, &bob).await;
     assert_eq!(res.status, 204, "{}", res.body);
-    assert_eq!(expect_close(&mut bob_ws).await, 4006);
-    let (mut alice_ws, _) = identify(&env.ws_url(), &alice).await;
+    assert_eq!(expect_closed(&mut bob_sse).await, "removed");
+    let (mut alice_sse, _) = connect_sse(env.addr, &alice).await;
 
     // Their username stays theirs: someone else cannot ask with it.
     let mallory = ticket(&env, &email_of("mallory"), "ask_to_join").await;
@@ -93,7 +94,7 @@ async fn a_removed_member_asks_again_and_comes_back_as_themself() {
         "CONFLICT",
         "USERNAME_TAKEN",
     );
-    let (request, wait) = ask_to_join(&env, "bob", &mut alice_ws).await;
+    let (request, wait) = ask_to_join(&env, "bob", &mut alice_sse).await;
     let res = post_auth(
         &env,
         &format!("/api/v1/access-requests/{request}/vouch"),
@@ -102,10 +103,10 @@ async fn a_removed_member_asks_again_and_comes_back_as_themself() {
     )
     .await;
     assert_eq!(res.status, 204, "{}", res.body);
-    next_of(&mut alice_ws, "ACCESS_REQUEST_REMOVED").await;
-    let back = next_json(&mut alice_ws).await;
-    assert_eq!(back["t"], "MEMBER_UPSERT", "{back}");
-    assert_eq!(back["d"]["member"]["id"], bob, "the same User");
+    next_of(&mut alice_sse, "access_request_removed").await;
+    let back = next_sse(&mut alice_sse).await;
+    assert_eq!(back.event, "member_upsert", "{back:?}");
+    assert_eq!(back.data["member"]["id"], bob, "the same User");
 
     let status = join_status(&env, &wait).await;
     assert_eq!(status.status, 200, "{}", status.body);
@@ -133,10 +134,10 @@ async fn ownership_moves_to_another_member_for_everyone() {
     let alice = access(&alice_signed_in);
     let bob_signed_in = sign_in(&env, "bob").await;
     let carol_signed_in = sign_in(&env, "carol").await;
-    let (mut sockets, mut readies) = (Vec::new(), Vec::new());
+    let (mut streams, mut readies) = (Vec::new(), Vec::new());
     for signed_in in [&alice_signed_in, &bob_signed_in, &carol_signed_in] {
-        let (ws, ready) = identify(&env.ws_url(), &access(signed_in)).await;
-        sockets.push(ws);
+        let (sse, ready) = connect_sse(env.addr, &access(signed_in)).await;
+        streams.push(sse);
         readies.push(ready);
     }
     assert!(
@@ -148,8 +149,8 @@ async fn ownership_moves_to_another_member_for_everyone() {
 
     let res = transfer(&env, &alice, &bob).await;
     assert_eq!(res.status, 204, "{}", res.body);
-    for ws in &mut sockets {
-        assert_eq!(next_of(ws, "LOBBY_UPDATE").await["lobby"]["owner"], bob);
+    for sse in &mut streams {
+        assert_eq!(next_of(sse, "lobby_update").await["lobby"]["owner"], bob);
     }
     assert_eq!(get(env.addr, "/api/v1/lobby").await.json()["owner"], bob);
 
@@ -173,7 +174,7 @@ async fn only_the_owner_removes_or_transfers_and_the_owner_cannot_be_removed() {
     let bob_signed_in = sign_in(&env, "bob").await;
     let bob = access(&bob_signed_in);
     let carol = user_id(&sign_in(&env, "carol").await);
-    let (mut ws, _) = identify(&env.ws_url(), &bob).await;
+    let (mut sse, _) = connect_sse(env.addr, &bob).await;
 
     for refused in [
         remove(&env, &bob, &carol).await,
@@ -193,21 +194,13 @@ async fn only_the_owner_removes_or_transfers_and_the_owner_cannot_be_removed() {
     assert_envelope(&transfer(&env, &alice, nobody).await, 404, "NOT_FOUND");
     assert_envelope(&remove(&env, &alice, "bob").await, 400, "INVALID_REQUEST");
     assert_eq!(transfer(&env, &alice, &owner).await.status, 204);
-    expect_quiet(&mut ws, std::time::Duration::from_millis(200)).await;
+    expect_quiet(&mut sse, std::time::Duration::from_millis(200)).await;
     assert_eq!(get(env.addr, "/api/v1/lobby").await.json()["owner"], owner);
     assert!(env.shutdown().await.is_clean());
 }
 
 async fn leave(env: &TestServer, token: &str) -> HttpResponse {
-    let bearer = format!("Bearer {token}");
-    http(
-        env.addr,
-        "DELETE",
-        "/api/v1/users/me",
-        &[("Authorization", bearer.as_str())],
-        "",
-    )
-    .await
+    req_auth_empty(env.addr, "DELETE", "/api/v1/users/me", token).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -219,17 +212,17 @@ async fn a_member_who_leaves_ends_every_session_is_gone_for_the_others_and_keeps
     let bob = access(&bob_signed_in);
     let bob_elsewhere = sign_in(&env, "bob").await;
     let bob_id = user_id(&bob_signed_in);
-    let (mut bob_ws, _) = identify(&env.ws_url(), &bob).await;
-    let (mut carol_ws, _) = identify(&env.ws_url(), &access(&sign_in(&env, "carol").await)).await;
-    send_and_confirm(&mut bob_ws, "bob was here").await;
-    next_chat_event(&mut carol_ws, "created").await;
+    let (mut bob_sse, _) = connect_sse(env.addr, &bob).await;
+    let (mut carol_sse, _) = connect_sse(env.addr, &access(&sign_in(&env, "carol").await)).await;
+    send_and_confirm(env.addr, &bob, "bob was here").await;
+    next_chat_event(&mut carol_sse, "created").await;
 
     let res = leave(&env, &bob).await;
     assert_eq!(res.status, 204, "{}", res.body);
 
-    assert_eq!(expect_close(&mut bob_ws).await, 4006);
+    assert_eq!(expect_closed(&mut bob_sse).await, "removed");
     assert_eq!(
-        next_of(&mut carol_ws, "MEMBER_REMOVED").await["userId"],
+        next_of(&mut carol_sse, "member_removed").await["userId"],
         bob_id
     );
     // Every session of his is over, and he cannot sign in again.
@@ -252,7 +245,7 @@ async fn a_member_who_leaves_ends_every_session_is_gone_for_the_others_and_keeps
     let author = &page["messages"][0]["author"];
     assert_eq!(author["username"], "bob", "{page}");
     assert_eq!(author["deactivated"], true, "{page}");
-    let (_ws, ready) = identify(&env.ws_url(), &alice).await;
+    let (_sse, ready) = connect_sse(env.addr, &alice).await;
     let names: Vec<&str> = ready["members"]
         .as_array()
         .unwrap()
@@ -271,7 +264,7 @@ async fn the_owner_cannot_leave_until_ownership_is_handed_on() {
     let alice_signed_in = sign_in(&env, "alice").await;
     let alice = access(&alice_signed_in);
     let bob_signed_in = sign_in(&env, "bob").await;
-    let (mut alice_ws, _) = identify(&env.ws_url(), &alice).await;
+    let (mut alice_sse, _) = connect_sse(env.addr, &alice).await;
 
     let refused = leave(&env, &alice).await;
     assert_detail(&refused, 409, "CONFLICT", "CANNOT_REMOVE_OWNER");
@@ -280,7 +273,7 @@ async fn the_owner_cannot_leave_until_ownership_is_handed_on() {
         "The Lobby's owner cannot leave. Hand ownership to another Member first."
     );
     // Nothing changed: still a Member, still connected, still able to speak.
-    send_and_confirm(&mut alice_ws, "still here").await;
+    send_and_confirm(env.addr, &alice, "still here").await;
 
     assert_eq!(
         transfer(&env, &alice, &user_id(&bob_signed_in))
@@ -289,9 +282,9 @@ async fn the_owner_cannot_leave_until_ownership_is_handed_on() {
         204
     );
     assert_eq!(leave(&env, &alice).await.status, 204);
-    assert_eq!(expect_close(&mut alice_ws).await, 4006);
+    assert_eq!(expect_closed(&mut alice_sse).await, "removed");
     let bob = access(&bob_signed_in);
-    let (_ws, ready) = identify(&env.ws_url(), &bob).await;
+    let (_sse, ready) = connect_sse(env.addr, &bob).await;
     assert_eq!(ready["lobby"]["owner"], user_id(&bob_signed_in));
     assert_eq!(ready["members"].as_array().unwrap().len(), 1);
 

@@ -1,4 +1,4 @@
-//! Active connections (WS and SSE) per Member and multi-device presence aggregation.
+//! Active SSE connections per Member and multi-device presence aggregation.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -6,18 +6,21 @@ use std::{
     time::Duration,
 };
 
-use axum::extract::ws::Utf8Bytes;
 use lobby_protocol::{Presence, UnixMs, UserId};
 use tokio::{
     sync::{Notify, mpsc},
     time::Instant,
 };
 
-use super::{InkQueue, Kick};
+use super::Kick;
 use crate::{db::sessions::SessionId, tiers::ConnId};
 
 /// Concurrent connections one Member may hold at once across devices.
 pub(super) const MAX_CONNS_PER_USER: usize = 16;
+
+/// Ephemeral hints (such as `typing_start`) drop oldest before they ever kick a connection.
+pub const EPHEMERAL_QUEUE_FRAMES: usize = 128;
+pub const EPHEMERAL_MAX_AGE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct SseFrame {
@@ -116,18 +119,6 @@ impl SseHeartbeat {
     }
 }
 
-pub struct Conn {
-    pub id: ConnId,
-    pub session: SessionId,
-    pub tx: mpsc::Sender<Utf8Bytes>,
-    /// Ephemeral hints (`TYPING_START`): drops oldest when full, never kicks the connection.
-    pub ephemeral: InkQueue,
-    pub kick: Kick,
-    /// [`super::Lobby::auth_epoch`] read before the session's auth lookup: a revocation after it
-    /// refuses the registration, which the lookup could not see.
-    pub auth_epoch: u64,
-}
-
 pub struct SseConn {
     pub id: ConnId,
     pub session: SessionId,
@@ -135,19 +126,9 @@ pub struct SseConn {
     pub ephemeral: SseEphemeralQueue,
     pub heartbeat: Arc<SseHeartbeat>,
     pub kick: Kick,
+    /// [`super::Lobby::auth_epoch`] read before the session's auth lookup: a revocation after it
+    /// refuses the registration, which the lookup could not see.
     pub auth_epoch: u64,
-}
-
-pub(super) enum ConnSink {
-    Ws {
-        tx: mpsc::Sender<Utf8Bytes>,
-        ephemeral: InkQueue,
-    },
-    Sse {
-        tx: mpsc::Sender<SseFrame>,
-        ephemeral: SseEphemeralQueue,
-        heartbeat: Arc<SseHeartbeat>,
-    },
 }
 
 pub(super) struct LiveConn {
@@ -155,34 +136,21 @@ pub(super) struct LiveConn {
     pub(super) session: SessionId,
     pub(super) kick: Kick,
     pub(super) presence: Presence,
-    pub(super) sink: ConnSink,
+    pub(super) tx: mpsc::Sender<SseFrame>,
+    pub(super) ephemeral: SseEphemeralQueue,
+    pub(super) heartbeat: Arc<SseHeartbeat>,
 }
 
 impl LiveConn {
-    pub(super) fn from_ws(conn: Conn, presence: Presence) -> Self {
-        Self {
-            id: conn.id,
-            session: conn.session,
-            kick: conn.kick,
-            presence,
-            sink: ConnSink::Ws {
-                tx: conn.tx,
-                ephemeral: conn.ephemeral,
-            },
-        }
-    }
-
     pub(super) fn from_sse(conn: SseConn, presence: Presence) -> Self {
         Self {
             id: conn.id,
             session: conn.session,
             kick: conn.kick,
             presence,
-            sink: ConnSink::Sse {
-                tx: conn.tx,
-                ephemeral: conn.ephemeral,
-                heartbeat: conn.heartbeat,
-            },
+            tx: conn.tx,
+            ephemeral: conn.ephemeral,
+            heartbeat: conn.heartbeat,
         }
     }
 }

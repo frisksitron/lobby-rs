@@ -17,7 +17,7 @@ use std::sync::{
 use std::{collections::HashMap, sync::Mutex};
 
 use lobby_protocol::{
-    DrawingEpoch, Quality, Rid, RtcTrack, Sdp, ShareId, SourceSize, UnixMs, UserId, VoiceSessionId,
+    DrawingEpoch, Quality, RtcTrack, Sdp, ShareId, SourceSize, UnixMs, UserId, VoiceSessionId,
 };
 use tokio::sync::mpsc;
 
@@ -56,7 +56,6 @@ pub(crate) enum SfuOp {
     Answer {
         rev: u32,
         sdp: Sdp,
-        rid: Option<Rid>,
     },
     Leave,
     SetMuted {
@@ -100,11 +99,8 @@ pub(crate) enum SfuEventKind {
         sdp: Sdp,
         tracks: Vec<RtcTrack>,
     },
-    AnswerApplied {
-        rid: Option<Rid>,
-    },
+    AnswerApplied,
     NegotiationFailed {
-        rid: Option<Rid>,
         fatal: bool,
     },
     Connected,

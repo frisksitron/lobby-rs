@@ -144,8 +144,12 @@ pub fn wait_token(outcome: &Value) -> String {
 }
 
 /// An Ask to Join for `name` (email `<name>@lobby.test`); returns the pending request's id as
-/// the given Member's socket sees it, and the asker's wait token.
-pub async fn ask_to_join(env: &TestServer, name: &str, watcher: &mut Ws) -> (String, String) {
+/// the given Member's SSE stream sees it, and the asker's wait token.
+pub async fn ask_to_join(
+    env: &TestServer,
+    name: &str,
+    watcher: &mut SseClient,
+) -> (String, String) {
     let email = email_of(name);
     let ticket = ticket(env, &email, "ask_to_join").await;
     let res = join(env, &ticket, name).await;
@@ -158,7 +162,7 @@ pub async fn ask_to_join_from(
     device: &Device<'_>,
     email: &str,
     name: &str,
-    watcher: &mut Ws,
+    watcher: &mut SseClient,
 ) -> (String, String) {
     let ticket = ticket(env, email, "ask_to_join").await;
     let res = device.join(env, &ticket, name).await;
@@ -169,11 +173,11 @@ async fn request_seen(
     res: &HttpResponse,
     email: &str,
     name: &str,
-    watcher: &mut Ws,
+    watcher: &mut SseClient,
 ) -> (String, String) {
     assert_eq!(res.status, 200, "{}", res.body);
     let wait = wait_token(&res.json());
-    let upsert = next_of(watcher, "ACCESS_REQUEST_UPSERT").await;
+    let upsert = next_of(watcher, "access_request_upsert").await;
     assert_eq!(upsert["request"]["username"], name);
     assert_eq!(upsert["request"]["requesterLabel"], email);
     (upsert["request"]["id"].as_str().unwrap().to_owned(), wait)

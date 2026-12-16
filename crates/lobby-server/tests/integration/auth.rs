@@ -29,12 +29,12 @@ async fn refresh_rotates_reissues_after_a_lost_response_and_revokes_on_reuse() {
     assert_ne!(refresh_token(&t2), refresh_token(&t1));
     let a2 = t2["accessToken"].as_str().unwrap().to_owned();
     // Using the reissued pair ends the grace...
-    let (mut ws, _) = identify(&env.ws_url(), &a2).await;
-    // ...so r0 now is reuse: the session is deleted and its socket closed with 4005.
+    let (mut sse, _) = connect_sse(env.addr, &a2).await;
+    // ...so r0 now is reuse: the session is deleted and its SSE stream closes with session_revoked.
     let reused = refresh(env.addr, &r0).await;
     assert_envelope(&reused, 401, "AUTH_FAILED");
     assert_eq!(reused.json()["error"]["message"], "Invalid refresh token");
-    assert_eq!(expect_close(&mut ws).await, 4005);
+    assert_eq!(expect_closed(&mut sse).await, "session_revoked");
     assert_envelope(
         &refresh(env.addr, &refresh_token(&t2)).await,
         401,

@@ -1,4 +1,4 @@
-//! IDENTIFY ⇒ READY, presence, re-IDENTIFY, replacement, MESSAGE_SEND and history, over real
+//! SSE `ready`, presence, replacement, chat commands, search, emotes, and history over real
 //! loopback sockets.
 
 use std::time::Duration;
@@ -25,7 +25,7 @@ fn member_names(ready: &Value) -> Vec<(String, String)> {
 async fn ready_presence_and_offline_on_close() {
     let env = TestServer::start_with_members(&["bob", "alice", "Carol"], |_| {}).await;
     let alice = sign_in(&env, "alice").await;
-    let (mut a, ready) = identify(&env.ws_url(), &access(&alice)).await;
+    let (mut a, ready) = connect_sse(env.addr, &access(&alice)).await;
     assert_eq!(ready["me"], alice["user"]["id"]);
     assert_eq!(ready["accessRequests"], json!([]));
     assert_eq!(ready["cursor"], 0);
@@ -41,7 +41,7 @@ async fn ready_presence_and_offline_on_close() {
     assert!(ready["connId"].is_string());
 
     let bob = sign_in(&env, "bob").await;
-    let (mut b, ready_b) = identify(&env.ws_url(), &access(&bob)).await;
+    let (b, ready_b) = connect_sse(env.addr, &access(&bob)).await;
     assert_eq!(
         member_names(&ready_b)[..2],
         [
@@ -49,44 +49,45 @@ async fn ready_presence_and_offline_on_close() {
             ("bob".into(), "online".into())
         ]
     );
-    let up = next_of(&mut a, "MEMBER_UPSERT").await;
+    let up = next_of(&mut a, "member_upsert").await;
     assert_eq!(up["member"]["username"], "bob");
     assert_eq!(up["member"]["presence"], "online");
 
-    futures_util::SinkExt::close(&mut b).await.unwrap();
-    let down = next_of(&mut a, "MEMBER_UPSERT").await;
+    drop(b);
+    let down = next_of(&mut a, "member_upsert").await;
     assert_eq!(down["member"]["username"], "bob");
     assert_eq!(down["member"]["presence"], "offline");
     assert!(env.shutdown().await.is_clean());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn same_session_replaces_with_4009_while_distinct_sessions_stay_connected() {
+async fn same_session_replaces_while_distinct_sessions_stay_connected() {
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
-    let (mut watcher, _) = identify(&env.ws_url(), &access(&sign_in(&env, "bob").await)).await;
+    let (mut watcher, _) = connect_sse(env.addr, &access(&sign_in(&env, "bob").await)).await;
     let session_a = sign_in(&env, "alice").await;
-    let (mut first, _) = identify(&env.ws_url(), &access(&session_a)).await;
+    let tok_a = access(&session_a);
+    let (mut first, _) = connect_sse(env.addr, &tok_a).await;
     assert_eq!(
-        next_of(&mut watcher, "MEMBER_UPSERT").await["member"]["presence"],
+        next_of(&mut watcher, "member_upsert").await["member"]["presence"],
         "online"
     );
 
-    // Reconnecting with the same session token replaces the older socket with 4009.
-    let (mut device_a, ready) = identify(&env.ws_url(), &access(&session_a)).await;
+    // Reconnecting with the same session token replaces the older stream with `replaced`.
+    let (device_a, ready) = connect_sse(env.addr, &tok_a).await;
     assert_eq!(member_names(&ready)[0], ("alice".into(), "online".into()));
-    assert_eq!(expect_close(&mut first).await, 4009);
+    assert_eq!(expect_closed(&mut first).await, "replaced");
     expect_quiet(&mut watcher, Duration::from_millis(200)).await;
     assert_eq!(env.server.counts().online, 2);
 
     // Signing in on a second device (distinct session) keeps both devices connected and in sync.
     let session_b = sign_in(&env, "alice").await;
-    let (mut device_b, ready_b) = identify(&env.ws_url(), &access(&session_b)).await;
+    let (mut device_b, ready_b) = connect_sse(env.addr, &access(&session_b)).await;
     assert_eq!(member_names(&ready_b)[0], ("alice".into(), "online".into()));
     assert_eq!(env.server.counts().connections, 3);
     assert_eq!(env.server.counts().online, 2);
 
     // A chat message sent from device A reaches device B and other Members live.
-    let sent = send_and_confirm(&mut device_a, "from desktop").await;
+    let sent = send_and_confirm(env.addr, &tok_a, "from desktop").await;
     let echoed = next_chat_event(&mut device_b, "created").await;
     assert_eq!(echoed["event"]["message"]["id"], sent["id"]);
     assert_eq!(echoed["event"]["message"]["content"], "from desktop");
@@ -94,64 +95,50 @@ async fn same_session_replaces_with_4009_while_distinct_sessions_stay_connected(
     assert_eq!(seen_by_bob["event"]["message"]["id"], sent["id"]);
 
     // Closing device A keeps Alice online while device B is still connected.
-    futures_util::SinkExt::close(&mut device_a).await.unwrap();
+    drop(device_a);
     expect_quiet(&mut watcher, Duration::from_millis(200)).await;
     assert_eq!(env.server.counts().online, 2);
 
     // Closing the last device takes Alice offline.
-    futures_util::SinkExt::close(&mut device_b).await.unwrap();
-    let down = next_of(&mut watcher, "MEMBER_UPSERT").await;
+    drop(device_b);
+    let down = next_of(&mut watcher, "member_upsert").await;
     assert_eq!(down["member"]["username"], "alice");
     assert_eq!(down["member"]["presence"], "offline");
     assert!(env.shutdown().await.is_clean());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn identify_failures_close_with_their_codes() {
+async fn events_and_heartbeat_refuse_expired_or_foreign_tokens() {
     let short = TestServer::start_with_members(&["alice"], |c| {
         c.auth.access_ttl = Duration::from_millis(300);
     })
     .await;
     let stale = access(&sign_in(&short, "alice").await);
     tokio::time::sleep(Duration::from_millis(400)).await;
-    let mut ws = ws_connect(&short.ws_url()).await;
-    next_json(&mut ws).await;
-    send_text(
-        &mut ws,
-        &json!({"t":"IDENTIFY","d":{"token": stale, "presence": "online"}}).to_string(),
-    )
-    .await;
-    assert_eq!(next_json(&mut ws).await["d"]["code"], "AUTH_EXPIRED");
-    assert_eq!(expect_close(&mut ws).await, 4003);
+    let res = get_auth(short.addr, "/api/v1/events", &stale).await;
+    assert_envelope(&res, 401, "AUTH_EXPIRED");
     assert!(short.shutdown().await.is_clean());
 
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
-    let (mut ws, _) = identify(&env.ws_url(), &access(&sign_in(&env, "alice").await)).await;
-    let bob = access(&sign_in(&env, "bob").await);
-    send_text(
-        &mut ws,
-        &json!({"t":"IDENTIFY","d":{"token": &bob, "presence": "online"}}).to_string(),
+    let alice_tok = access(&sign_in(&env, "alice").await);
+    let bob_tok = access(&sign_in(&env, "bob").await);
+    let (a, _) = connect_sse(env.addr, &alice_tok).await;
+    // Bob cannot heartbeat Alice's connection.
+    let res = req_auth_empty(
+        env.addr,
+        "POST",
+        &format!("/api/v1/connections/{}/heartbeat", a.conn_id),
+        &bob_tok,
     )
     .await;
-    assert_eq!(next_of(&mut ws, "ERROR").await["code"], "INVALID_REQUEST");
-    send_text(
-        &mut ws,
-        &json!({"t":"IDENTIFY","rid":"r9","d":{"token": &bob, "presence": "online"}}).to_string(),
-    )
-    .await;
-    let error = next_of(&mut ws, "ERROR").await;
-    assert_eq!(
-        (error["code"].clone(), error["rid"].clone()),
-        (json!("AUTH_FAILED"), json!("r9"))
-    );
-    assert_eq!(expect_close(&mut ws).await, 4003);
+    assert_envelope(&res, 410, "CONNECTION_CLOSED");
     assert!(env.shutdown().await.is_clean());
 }
 
-async fn member(env: &TestServer, name: &str) -> (Ws, String) {
+async fn member(env: &TestServer, name: &str) -> (SseClient, String) {
     let token = access(&sign_in(env, name).await);
-    let (ws, _) = identify(&env.ws_url(), &token).await;
-    (ws, token)
+    let (sse, _) = connect_sse(env.addr, &token).await;
+    (sse, token)
 }
 
 /// No send slot comes back within a test, however slowly its sends reach the Lobby.
@@ -163,9 +150,9 @@ const SEND_EVERY_NEVER: Duration = Duration::from_secs(3600);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_send_throttle_follows_the_rate_limits_switch() {
     let env = TestServer::start_with_members(&["alice"], |_| {}).await;
-    let (mut ws, _) = member(&env, "alice").await;
+    let (_sse, token) = member(&env, "alice").await;
     for i in 0..7 {
-        send_and_confirm(&mut ws, &format!("quick {i}")).await;
+        send_and_confirm(env.addr, &token, &format!("quick {i}")).await;
     }
     assert!(env.shutdown().await.is_clean());
 
@@ -174,22 +161,17 @@ async fn the_send_throttle_follows_the_rate_limits_switch() {
         c.ws.send_every = SEND_EVERY_NEVER;
     })
     .await;
-    let (mut ws, _) = member(&env, "alice").await;
-    let rids: Vec<String> = (0..6).map(|_| nonce()).collect();
-    for (i, rid) in rids.iter().enumerate() {
-        send_text(&mut ws, &message_send(rid, &format!("quick {i}"))).await;
+    let (_sse, token) = member(&env, "alice").await;
+    for i in 0..5 {
+        send_and_confirm(env.addr, &token, &format!("quick {i}")).await;
     }
-    for rid in &rids[..5] {
-        let created = next_chat_event(&mut ws, "created").await;
-        assert_eq!(created["event"]["message"]["nonce"], rid.as_str());
-    }
-    let refused = next_of(&mut ws, "ERROR").await;
-    assert_eq!(refused["code"], "RATE_LIMITED");
-    assert_eq!(refused["rid"], rids[5].as_str());
-    let after = refused["retryAfterMs"].as_u64().unwrap();
+    let refused = send_message_http(env.addr, &token, &nonce(), "quick 5", &[]).await;
+    assert_envelope(&refused, 429, "RATE_LIMITED");
+    let after = refused.json()["error"]["retryAfterMs"].as_u64().unwrap();
     assert!(
         after > 0 && u128::from(after) <= SEND_EVERY_NEVER.as_millis(),
-        "{refused}"
+        "{}",
+        refused.body
     );
     assert!(env.shutdown().await.is_clean());
 }
@@ -197,125 +179,109 @@ async fn the_send_throttle_follows_the_rate_limits_switch() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn message_send_validation_table() {
     let env = TestServer::start_with_members(&["alice"], |_| {}).await;
-    let (mut ws, _) = member(&env, "alice").await;
+    let (_sse, token) = member(&env, "alice").await;
     let too_many: Vec<String> = (0..11).map(|i| format!("blb_{i:024x}")).collect();
     let cases = [
         (
-            json!({"t":"MESSAGE_SEND","d":{"content":"hi"}}),
+            json!({"nonce": "short", "content": "hi"}),
+            400,
             "INVALID_REQUEST",
-            "MESSAGE_SEND needs a rid of 16-64 characters",
+            "Message nonce must be 16-64 characters",
         ),
         (
-            json!({"t":"MESSAGE_SEND","rid":"short","d":{"content":"hi"}}),
-            "INVALID_REQUEST",
-            "MESSAGE_SEND needs a rid of 16-64 characters",
-        ),
-        (
-            json!({"t":"MESSAGE_SEND","rid":nonce(),"d":{"content":"hi","attachmentIds":too_many}}),
+            json!({"nonce": nonce(), "content": "hi", "attachmentIds": too_many}),
+            400,
             "INVALID_REQUEST",
             "Too many attachments",
         ),
         (
-            json!({"t":"MESSAGE_SEND","rid":nonce(),"d":{"content":"x".repeat(8001)}}),
+            json!({"nonce": nonce(), "content": "x".repeat(8001)}),
+            400,
             "MESSAGE_TOO_LONG",
             "Message is too long",
         ),
         (
-            json!({"t":"MESSAGE_SEND","rid":nonce(),"d":{"content":" \n\t "}}),
+            json!({"nonce": nonce(), "content": " \n\t "}),
+            400,
             "INVALID_REQUEST",
             "Message is empty",
         ),
         (
-            json!({"t":"MESSAGE_SEND","rid":nonce(),"d":{"content":">".repeat(100)}}),
+            json!({"nonce": nonce(), "content": ">".repeat(100)}),
+            400,
             "MESSAGE_TOO_NESTED",
             "Message is nested too deeply",
         ),
         (
-            json!({"t":"MESSAGE_SEND","rid":nonce(),"d":{"content":"x","attachmentIds":["blb_2582c529769d2a353bd49743"]}}),
+            json!({"nonce": nonce(), "content": "x", "attachmentIds": ["blb_2582c529769d2a353bd49743"]}),
+            400,
             "ATTACHMENT_INVALID",
             "One or more attachments are no longer available",
         ),
-        (
-            json!({"t":"MESSAGE_PIN","rid":"t1","d":{}}),
-            "INVALID_REQUEST",
-            "Unknown command",
-        ),
-        (
-            json!({"t":"MESSAGE_SEND","rid":nonce(),"d":{"content":7}}),
-            "INVALID_REQUEST",
-            "Invalid MESSAGE_SEND payload",
-        ),
     ];
-    for (frame, code, message) in cases {
-        send_text(&mut ws, &frame.to_string()).await;
-        let error = next_of(&mut ws, "ERROR").await;
-        assert_eq!(error["code"], code, "{frame}");
-        assert_eq!(error["message"], message, "{frame}");
-        assert_eq!(
-            error["rid"], frame["rid"],
-            "the terminal outcome carries the rid"
-        );
+    for (body, status, code, message) in cases {
+        let res = req_auth_json(env.addr, "POST", "/api/v1/messages", &token, &body).await;
+        assert_envelope(&res, status, code);
+        assert_eq!(res.json()["error"]["message"], message, "{body}");
     }
-    send_text(&mut ws, "{nope").await;
-    assert_eq!(
-        next_of(&mut ws, "ERROR").await["message"],
-        "Malformed frame"
-    );
+    let bad_json = http(
+        env.addr,
+        "POST",
+        "/api/v1/messages",
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {token}")),
+        ],
+        "{nope",
+    )
+    .await;
+    assert_envelope(&bad_json, 400, "INVALID_REQUEST");
 
-    send_text(&mut ws, &message_send(&nonce(), &"y".repeat(8000))).await;
-    assert_eq!(
-        next_chat_event(&mut ws, "created").await["event"]["message"]["content"]
-            .as_str()
-            .unwrap()
-            .len(),
-        8000
-    );
+    let max_ok = send_and_confirm(env.addr, &token, &"y".repeat(8000)).await;
+    assert_eq!(max_ok["content"].as_str().unwrap().len(), 8000);
     assert!(env.shutdown().await.is_clean());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn messages_are_stored_as_typed_broadcast_to_all_and_replays_go_to_the_sender_only() {
+async fn messages_are_stored_as_typed_broadcast_to_all_and_duplicate_nonce_is_idempotent() {
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
     let (mut a, token) = member(&env, "alice").await;
     let (mut b, _) = member(&env, "bob").await;
-    next_of(&mut a, "MEMBER_UPSERT").await;
+    next_of(&mut a, "member_upsert").await;
 
-    let rid = nonce();
+    let idemp = nonce();
     let raw = "**hi** <script>alert(1)</script>\n- a";
-    send_text(&mut a, &message_send(&rid, raw)).await;
+    let res = send_message_http(env.addr, &token, &idemp, raw, &[]).await;
+    assert_eq!(res.status, 201, "{}", res.body);
     let mine = next_chat_event(&mut a, "created").await["event"]["message"].clone();
     let theirs = next_chat_event(&mut b, "created").await["event"]["message"].clone();
     assert_eq!(mine, theirs, "one shape, one serialization, for everyone");
-    assert_eq!(mine["nonce"], rid.as_str());
+    assert_eq!(mine["nonce"], idemp.as_str());
     assert_eq!(mine["content"], raw);
     assert_eq!(mine["author"]["username"], "alice");
 
-    tokio::time::sleep(Duration::from_millis(210)).await;
-    send_text(&mut a, &message_send(&rid, "different text, same nonce")).await;
-    let replay = next_chat_event(&mut a, "created").await["event"]["message"].clone();
-    assert_eq!(replay, mine);
+    let dup = send_message_http(env.addr, &token, &idemp, "different text, same nonce", &[]).await;
+    assert_eq!(dup.status, 200, "{}", dup.body);
+    assert_eq!(dup.json(), mine);
     expect_quiet(&mut b, Duration::from_millis(300)).await;
     let page = get_auth(env.addr, "/api/v1/messages", &token).await.json();
     assert_eq!(page["messages"].as_array().unwrap().len(), 1);
 
-    // A fresh connection's READY is consistent with what was committed.
-    let (_c, ready) = identify(&env.ws_url(), &access(&sign_in(&env, "bob").await)).await;
+    // A fresh SSE connection's `ready` carries cursor 1 and `reset`.
+    let (_c, ready) = connect_sse(env.addr, &access(&sign_in(&env, "bob").await)).await;
     assert_eq!(ready["cursor"], 1);
-    assert_eq!(ready["sync"]["kind"], "snapshot");
-    assert_eq!(ready["sync"]["page"]["messages"][0]["id"], mine["id"]);
+    assert_eq!(ready["sync"]["kind"], "reset");
     assert!(env.shutdown().await.is_clean());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_pages_in_both_directions() {
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
-    let (mut a, token) = member(&env, "alice").await;
-    let (mut b, _) = member(&env, "bob").await;
-    // Alternating senders, each at most every 220 ms: under the per-Member throttle.
+    let token = access(&sign_in(&env, "alice").await);
+    let bob_tok = access(&sign_in(&env, "bob").await);
     for i in 1..=7 {
-        let ws = if i % 2 == 0 { &mut b } else { &mut a };
-        send_and_confirm(ws, &format!("{i}")).await;
-        tokio::time::sleep(Duration::from_millis(110)).await;
+        let sender = if i % 2 == 0 { &bob_tok } else { &token };
+        send_and_confirm(env.addr, sender, &format!("{i}")).await;
     }
     let ids = |page: &Value| -> Vec<i64> {
         page["messages"]
@@ -377,24 +343,26 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
     let bob_auth = sign_in(&env, "bob").await;
     let alice_id = alice_auth["user"]["id"].as_str().unwrap().to_owned();
     let bob_id = bob_auth["user"]["id"].as_str().unwrap().to_owned();
-    let (mut a, _) = identify(&env.ws_url(), &access(&alice_auth)).await;
-    let (mut b, _) = identify(&env.ws_url(), &access(&bob_auth)).await;
-    let _ = next_of(&mut a, "MEMBER_UPSERT").await;
+    let alice_tok = access(&alice_auth);
+    let bob_tok = access(&bob_auth);
+    let (mut a, _) = connect_sse(env.addr, &alice_tok).await;
+    let (mut b, _) = connect_sse(env.addr, &bob_tok).await;
+    let _ = next_of(&mut a, "member_upsert").await;
 
-    let first = send_and_confirm(&mut a, "hello world").await;
+    let first = send_and_confirm(env.addr, &alice_tok, "hello world").await;
     let first_id = first["id"].as_i64().unwrap();
+    let _ = next_chat_event(&mut a, "created").await;
     let _ = next_chat_event(&mut b, "created").await;
 
-    send_text(
-        &mut b,
-        &json!({
-            "t": "MESSAGE_SEND",
-            "rid": "reply-nonce-0001",
-            "d": { "content": "hi back", "replyTo": first_id }
-        })
-        .to_string(),
+    let reply_res = req_auth_json(
+        env.addr,
+        "POST",
+        "/api/v1/messages",
+        &bob_tok,
+        &json!({ "nonce": "reply-nonce-0001", "content": "hi back", "replyTo": first_id }),
     )
     .await;
+    assert_eq!(reply_res.status, 201, "{}", reply_res.body);
     let reply = next_chat_event(&mut a, "created").await["event"]["message"].clone();
     let reply_id = reply["id"].as_i64().unwrap();
     let _ = next_chat_event(&mut b, "created").await;
@@ -404,17 +372,17 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
     assert!(reply["replyTo"]["deleted"].is_null());
 
     // Bob reacts with thumbs up; idempotent second add emits only one event.
-    for rid in ["react-1", "react-2"] {
-        send_text(
-            &mut b,
-            &json!({
-                "t": "REACTION_SET",
-                "rid": rid,
-                "d": { "messageId": reply_id, "emoji": "👍", "active": true }
-            })
-            .to_string(),
+    let react_path = format!("/api/v1/messages/{reply_id}/reactions");
+    for _ in 0..2 {
+        let res = req_auth_json(
+            env.addr,
+            "PUT",
+            &react_path,
+            &bob_tok,
+            &json!({ "emoji": "👍", "active": true }),
         )
         .await;
+        assert_eq!(res.status, 204, "{}", res.body);
     }
     let ev = next_chat_event(&mut a, "reactionSet").await;
     let _ = next_chat_event(&mut b, "reactionSet").await;
@@ -430,49 +398,45 @@ async fn replies_and_reactions_persist_and_survive_deletes() {
     );
 
     // Alice also reacts, then Bob removes his reaction.
-    send_text(
-        &mut a,
-        &json!({
-            "t": "REACTION_SET",
-            "rid": "react-3",
-            "d": { "messageId": reply_id, "emoji": "👍", "active": true }
-        })
-        .to_string(),
+    let res = req_auth_json(
+        env.addr,
+        "PUT",
+        &react_path,
+        &alice_tok,
+        &json!({ "emoji": "👍", "active": true }),
     )
     .await;
+    assert_eq!(res.status, 204, "{}", res.body);
     let ev = next_chat_event(&mut b, "reactionSet").await;
     let _ = next_chat_event(&mut a, "reactionSet").await;
     assert_eq!(ev["event"]["userId"], alice_id.as_str());
     assert_eq!(ev["event"]["active"], true);
 
-    send_text(
-        &mut b,
-        &json!({
-            "t": "REACTION_SET",
-            "rid": "react-4",
-            "d": { "messageId": reply_id, "emoji": "👍", "active": false }
-        })
-        .to_string(),
+    let res = req_auth_json(
+        env.addr,
+        "PUT",
+        &react_path,
+        &bob_tok,
+        &json!({ "emoji": "👍", "active": false }),
     )
     .await;
+    assert_eq!(res.status, 204, "{}", res.body);
     let ev = next_chat_event(&mut a, "reactionSet").await;
     assert_eq!(ev["event"]["userId"], bob_id.as_str());
     assert_eq!(ev["event"]["active"], false);
 
     // Deleting the original marks the reply quote as deleted and strips its content.
-    send_text(
-        &mut a,
-        &json!({
-            "t": "MESSAGE_DELETE",
-            "rid": "del-1",
-            "d": { "messageId": first_id }
-        })
-        .to_string(),
+    let del = req_auth_empty(
+        env.addr,
+        "DELETE",
+        &format!("/api/v1/messages/{first_id}"),
+        &alice_tok,
     )
     .await;
+    assert_eq!(del.status, 204, "{}", del.body);
     let _ = next_chat_event(&mut b, "deleted").await;
 
-    let page = get_auth(env.addr, "/api/v1/messages", &access(&bob_auth))
+    let page = get_auth(env.addr, "/api/v1/messages", &bob_tok)
         .await
         .json();
     assert_eq!(page["messages"].as_array().unwrap().len(), 1);
@@ -494,19 +458,25 @@ async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
     let alice_auth = sign_in(&env, "alice").await;
     let bob_auth = sign_in(&env, "bob").await;
     let alice_token = access(&alice_auth);
-    let (mut a, _) = identify(&env.ws_url(), &alice_token).await;
-    let (mut b, _) = identify(&env.ws_url(), &access(&bob_auth)).await;
-    let _ = next_of(&mut a, "MEMBER_UPSERT").await;
+    let bob_token = access(&bob_auth);
+    let (mut a, _) = connect_sse(env.addr, &alice_token).await;
+    let (mut b, _) = connect_sse(env.addr, &bob_token).await;
+    let _ = next_of(&mut a, "member_upsert").await;
 
-    let m1 = send_and_confirm(&mut a, "Deploying the rocket engine tonight").await;
+    let m1 = send_and_confirm(
+        env.addr,
+        &alice_token,
+        "Deploying the rocket engine tonight",
+    )
+    .await;
     let m1_id = m1["id"].as_i64().unwrap();
     let _ = next_chat_event(&mut b, "created").await;
 
-    let m2 = send_and_confirm(&mut b, "Rocket fuel looks nominal").await;
+    let m2 = send_and_confirm(env.addr, &bob_token, "Rocket fuel looks nominal").await;
     let m2_id = m2["id"].as_i64().unwrap();
     let _ = next_chat_event(&mut a, "created").await;
 
-    let m3 = send_and_confirm(&mut a, "See foo-bar (alpha) OR NOT *").await;
+    let m3 = send_and_confirm(env.addr, &alice_token, "See foo-bar (alpha) OR NOT *").await;
     let m3_id = m3["id"].as_i64().unwrap();
     let _ = next_chat_event(&mut b, "created").await;
 
@@ -531,17 +501,16 @@ async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
     assert_eq!(second["hasMore"], json!(false));
     assert_eq!(second["messages"][0]["id"], m1_id);
 
-    // Editing updates the FTS5 index: old term disappears, new term matches.
-    send_text(
-        &mut a,
-        &json!({
-            "t": "MESSAGE_EDIT",
-            "rid": "edit-fts-1",
-            "d": { "messageId": m1_id, "content": "Deploying the turbine tonight" }
-        })
-        .to_string(),
+    // Editing updates search: old term disappears, new term matches.
+    let edit = req_auth_json(
+        env.addr,
+        "PATCH",
+        &format!("/api/v1/messages/{m1_id}"),
+        &alice_token,
+        &json!({ "content": "Deploying the turbine tonight" }),
     )
     .await;
+    assert_eq!(edit.status, 204, "{}", edit.body);
     let _ = next_chat_event(&mut b, "edited").await;
 
     let old_term = get_auth(env.addr, "/api/v1/messages/search?q=engine", &alice_token)
@@ -554,17 +523,15 @@ async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
         .json();
     assert_eq!(new_term["messages"][0]["id"], m1_id);
 
-    // Deleting removes the Message from FTS5 search results.
-    send_text(
-        &mut a,
-        &json!({
-            "t": "MESSAGE_DELETE",
-            "rid": "del-fts-1",
-            "d": { "messageId": m1_id }
-        })
-        .to_string(),
+    // Deleting removes the Message from search results.
+    let del = req_auth_empty(
+        env.addr,
+        "DELETE",
+        &format!("/api/v1/messages/{m1_id}"),
+        &alice_token,
     )
     .await;
+    assert_eq!(del.status, 204, "{}", del.body);
     let _ = next_chat_event(&mut b, "deleted").await;
 
     let after_del = get_auth(env.addr, "/api/v1/messages/search?q=turbine", &alice_token)
@@ -572,7 +539,7 @@ async fn search_finds_messages_tracks_edits_deletes_and_handles_punctuation() {
         .json();
     assert_eq!(after_del["messages"], json!([]));
 
-    // Punctuation and FTS5 operators never cause a 500 or syntax error.
+    // Punctuation and operators never cause a 500 or syntax error.
     for encoded in [
         "foo-bar",
         "%28alpha%29",
@@ -606,92 +573,75 @@ async fn emotes_sync_live_and_work_as_reactions() {
     let alice_token = access(&alice_auth);
     let bob_token = access(&bob_auth);
 
-    let (mut a, _) = identify(&env.ws_url(), &alice_token).await;
+    let (mut a, _) = connect_sse(env.addr, &alice_token).await;
 
-    // Any Member can add a 7TV emote; connected clients get EMOTE_UPSERT.
-    let add = http(
+    // Any Member can add a 7TV emote; connected clients get emote_upsert.
+    let add = req_auth_json(
         env.addr,
         "POST",
         "/api/v1/emotes",
-        &[
-            ("Authorization", &format!("Bearer {alice_token}")),
-            ("Content-Type", "application/json"),
-        ],
+        &alice_token,
         &json!({
             "name": "catJAM",
             "sevenTvId": "01F6MQ33FG000FFJ97ZB8MWV52",
             "width": 64,
             "height": 64,
             "animated": true
-        })
-        .to_string(),
+        }),
     )
     .await;
     assert_eq!(add.status, 201, "{}", add.body);
-    let upsert = next_of(&mut a, "EMOTE_UPSERT").await;
+    let upsert = next_of(&mut a, "emote_upsert").await;
     assert_eq!(upsert["emote"]["name"], "catJAM");
     assert_eq!(upsert["emote"]["sevenTvId"], "01F6MQ33FG000FFJ97ZB8MWV52");
 
     // Duplicate name (case-insensitive) is rejected with CONFLICT / EMOTE_NAME_TAKEN.
-    let dup = http(
+    let dup = req_auth_json(
         env.addr,
         "POST",
         "/api/v1/emotes",
-        &[
-            ("Authorization", &format!("Bearer {bob_token}")),
-            ("Content-Type", "application/json"),
-        ],
+        &bob_token,
         &json!({
             "name": "catjam",
             "sevenTvId": "01F6MQ33FG000FFJ97ZB8MWV52",
             "width": 64,
             "height": 64,
             "animated": true
-        })
-        .to_string(),
+        }),
     )
     .await;
     assert_envelope(&dup, 409, "CONFLICT");
     assert_eq!(dup.json()["error"]["detail"], "EMOTE_NAME_TAKEN");
 
-    // Newly connecting Members receive existing emotes in READY.
-    let (mut b, b_ready) = identify(&env.ws_url(), &bob_token).await;
-    let _ = next_of(&mut a, "MEMBER_UPSERT").await;
+    // Newly connecting Members receive existing emotes in ready.
+    let (mut b, b_ready) = connect_sse(env.addr, &bob_token).await;
+    let _ = next_of(&mut a, "member_upsert").await;
     assert_eq!(b_ready["emotes"][0]["name"], "catJAM");
 
     // 7TV emotes work as message reactions using the `7tv:<id>` key.
-    let msg = send_and_confirm(&mut a, "vibes :catJAM:").await;
+    let msg = send_and_confirm(env.addr, &alice_token, "vibes :catJAM:").await;
     let msg_id = msg["id"].as_i64().unwrap();
     let _ = next_chat_event(&mut b, "created").await;
 
-    send_text(
-        &mut b,
+    let react = req_auth_json(
+        env.addr,
+        "PUT",
+        &format!("/api/v1/messages/{msg_id}/reactions"),
+        &bob_token,
         &json!({
-            "t": "REACTION_SET",
-            "rid": "react-7tv-1",
-            "d": {
-                "messageId": msg_id,
-                "emoji": "7tv:01F6MQ33FG000FFJ97ZB8MWV52",
-                "active": true
-            }
-        })
-        .to_string(),
+            "emoji": "7tv:01F6MQ33FG000FFJ97ZB8MWV52",
+            "active": true
+        }),
     )
     .await;
+    assert_eq!(react.status, 204, "{}", react.body);
     let updated = next_chat_event(&mut a, "reactionSet").await;
     assert_eq!(updated["event"]["emoji"], "7tv:01F6MQ33FG000FFJ97ZB8MWV52");
 
-    // Any Member can remove an emote; everyone receives EMOTE_REMOVED.
-    let del = http(
-        env.addr,
-        "DELETE",
-        "/api/v1/emotes/catJAM",
-        &[("Authorization", &format!("Bearer {bob_token}"))],
-        "",
-    )
-    .await;
+    // Any Member can remove an emote; everyone receives emote_removed.
+    let del = req_auth_empty(env.addr, "DELETE", "/api/v1/emotes/catJAM", &bob_token).await;
     assert_eq!(del.status, 204, "{}", del.body);
-    let removed = next_of(&mut a, "EMOTE_REMOVED").await;
+    let removed = next_of(&mut a, "emote_removed").await;
     assert_eq!(removed["name"], "catJAM");
 
     assert!(env.shutdown().await.is_clean());

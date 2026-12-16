@@ -65,11 +65,6 @@ async fn media(
     http_bytes(env.addr, method, path, headers, b"").await
 }
 
-fn send_frame(rid: &str, content: &str, ids: &[String]) -> String {
-    json!({"t": "MESSAGE_SEND", "rid": rid, "d": {"content": content, "attachmentIds": ids}})
-        .to_string()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_upload_is_201_with_its_attachment_and_every_refusal_is_a_400() {
     let env = TestServer::start_with_members(&["alice"], |_| {}).await;
@@ -421,7 +416,6 @@ async fn a_blob_that_is_not_yours_expired_or_claimed_is_attachment_invalid() {
     let alice = sign_in(&env, "alice").await;
     let bob = sign_in(&env, "bob").await;
     let (alice_token, bob_token) = (access(&alice), access(&bob));
-    let (mut ws, _) = identify(&env.ws_url(), &alice_token).await;
 
     let bobs = upload(&env, &bob_token, "bobs.txt", b"bob's").await["id"]
         .as_str()
@@ -437,109 +431,106 @@ async fn a_blob_that_is_not_yours_expired_or_claimed_is_attachment_invalid() {
         .to_owned();
     env.expire_blob(&stale).await;
 
-    let refused = |label: &'static str, ids: Vec<String>| {
-        let rid = nonce();
-        (label, rid.clone(), send_frame(&rid, "x", &ids))
-    };
-    for (label, rid, frame) in [
-        refused("another Member's", vec![bobs.clone()]),
-        refused("expired", vec![stale.clone()]),
-        refused("one bad among good", vec![mine.clone(), bobs.clone()]),
+    for (label, ids) in [
+        ("another Member's", vec![bobs.clone()]),
+        ("expired", vec![stale.clone()]),
+        ("one bad among good", vec![mine.clone(), bobs.clone()]),
     ] {
-        send_text(&mut ws, &frame).await;
-        let error = next_of(&mut ws, "ERROR").await;
-        assert_eq!(error["code"], "ATTACHMENT_INVALID", "{label}");
-        assert_eq!(error["rid"], rid.as_str(), "{label}");
+        let res = send_message_http(env.addr, &alice_token, &nonce(), "x", &ids).await;
+        assert_envelope(&res, 400, "ATTACHMENT_INVALID");
         assert_eq!(
-            error["message"],
-            "One or more attachments are no longer available"
+            res.json()["error"]["message"],
+            "One or more attachments are no longer available",
+            "{label}"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(210)).await;
     }
 
-    let rid = nonce();
-    send_text(
-        &mut ws,
-        &send_frame(&rid, "mine", std::slice::from_ref(&mine)),
+    let idemp = nonce();
+    let res = send_message_http(
+        env.addr,
+        &alice_token,
+        &idemp,
+        "mine",
+        std::slice::from_ref(&mine),
     )
     .await;
-    let created = next_chat_event(&mut ws, "created").await;
-    assert_eq!(
-        created["event"]["message"]["id"], 1,
-        "refused sends stored nothing"
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(210)).await;
-    send_text(
-        &mut ws,
-        &send_frame(&nonce(), "again", std::slice::from_ref(&mine)),
-    )
-    .await;
-    let error = next_of(&mut ws, "ERROR").await;
-    assert_eq!(error["code"], "ATTACHMENT_INVALID", "already claimed");
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(res.json()["id"], 1, "refused sends stored nothing");
 
-    // A resend of the stored Message (same rid) replays it though its blob is claimed now.
-    tokio::time::sleep(std::time::Duration::from_millis(210)).await;
-    send_text(
-        &mut ws,
-        &send_frame(&rid, "mine", std::slice::from_ref(&mine)),
+    let again = send_message_http(
+        env.addr,
+        &alice_token,
+        &nonce(),
+        "again",
+        std::slice::from_ref(&mine),
     )
     .await;
-    let replay = next_chat_event(&mut ws, "created").await;
-    assert_eq!(replay["event"]["message"]["id"], 1);
-    assert_eq!(
-        replay["event"]["message"]["attachments"][0]["id"],
-        mine.as_str()
-    );
+    assert_envelope(&again, 400, "ATTACHMENT_INVALID");
+
+    // A resend of the stored Message (same nonce) replays it though its blob is claimed now.
+    let replay = send_message_http(
+        env.addr,
+        &alice_token,
+        &idemp,
+        "mine",
+        std::slice::from_ref(&mine),
+    )
+    .await;
+    assert_eq!(replay.status, 200, "{}", replay.body);
+    let body = replay.json();
+    assert_eq!(body["id"], 1);
+    assert_eq!(body["attachments"][0]["id"], mine.as_str());
     assert!(env.shutdown().await.is_clean());
 }
 
-/// Only its author edits or deletes a Message. Everyone sees the edit and the removal before
-/// the author's ACK, history follows, and a deleted Message's files go with it.
+/// Only its author edits or deletes a Message. Everyone sees the edit and the removal live,
+/// history follows, and a deleted Message's files go with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
     let alice = access(&sign_in(&env, "alice").await);
     let bob = access(&sign_in(&env, "bob").await);
-    let (mut a, _) = identify(&env.ws_url(), &alice).await;
-    let (mut b, _) = identify(&env.ws_url(), &bob).await;
+    let (mut a, _) = connect_sse(env.addr, &alice).await;
+    let (mut b, _) = connect_sse(env.addr, &bob).await;
     let cat = upload(&env, &alice, "cat.png", &png(640, 480)).await["id"]
         .as_str()
         .unwrap()
         .to_owned();
     let attach = std::slice::from_ref(&cat);
-    send_text(&mut a, &send_frame(&nonce(), "teh cat", attach)).await;
-    let id = next_chat_event(&mut a, "created").await["event"]["message"]["id"].clone();
-    next_chat_event(&mut b, "created").await;
+    let created = send_message_http(env.addr, &alice, &nonce(), "teh cat", attach).await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let id = created.json()["id"].as_i64().unwrap();
+    let _ = next_chat_event(&mut a, "created").await;
+    let _ = next_chat_event(&mut b, "created").await;
     assert_eq!(
         blob_files(&env).await.len(),
         2,
         "the picture and its preview"
     );
 
-    let edit = |rid: &str, content: &str| {
-        json!({"t": "MESSAGE_EDIT", "rid": rid, "d": {"messageId": id, "content": content}})
-            .to_string()
-    };
-    let delete =
-        |rid: &str| json!({"t": "MESSAGE_DELETE", "rid": rid, "d": {"messageId": id}}).to_string();
-    send_text(&mut b, &edit("b1", "bob was here")).await;
-    let refused = next_of(&mut b, "ERROR").await;
-    assert_eq!(
-        (refused["code"].clone(), refused["rid"].clone()),
-        (json!("FORBIDDEN"), json!("b1"))
-    );
-    send_text(&mut b, &delete("b2")).await;
-    let refused = next_of(&mut b, "ERROR").await;
-    assert_eq!(
-        (refused["code"].clone(), refused["rid"].clone()),
-        (json!("FORBIDDEN"), json!("b2"))
-    );
+    let msg_path = format!("/api/v1/messages/{id}");
+    let refused = req_auth_json(
+        env.addr,
+        "PATCH",
+        &msg_path,
+        &bob,
+        &json!({"content": "bob was here"}),
+    )
+    .await;
+    assert_envelope(&refused, 403, "FORBIDDEN");
+    let refused = req_auth_empty(env.addr, "DELETE", &msg_path, &bob).await;
+    assert_envelope(&refused, 403, "FORBIDDEN");
 
-    send_text(&mut a, &edit("a1", "the cat")).await;
-    let mine = next_json(&mut a).await;
-    assert_eq!(mine["t"], "CHAT_EVENT", "the broadcast before the ACK");
-    assert_eq!(mine["d"]["event"]["kind"], "edited");
-    assert_eq!(next_of(&mut a, "ACK").await["rid"], "a1");
+    let edited = req_auth_json(
+        env.addr,
+        "PATCH",
+        &msg_path,
+        &alice,
+        &json!({"content": "the cat"}),
+    )
+    .await;
+    assert_eq!(edited.status, 204, "{}", edited.body);
+    let _ = next_chat_event(&mut a, "edited").await;
     let seen_ev = next_chat_event(&mut b, "edited").await;
     assert_eq!(seen_ev["cursor"], 2);
     assert_eq!(seen_ev["event"]["messageId"], id);
@@ -554,11 +545,9 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
         "an edit keeps the attachments"
     );
 
-    send_text(&mut a, &delete("a2")).await;
-    let del_mine = next_json(&mut a).await;
-    assert_eq!(del_mine["t"], "CHAT_EVENT");
-    assert_eq!(del_mine["d"]["event"]["kind"], "deleted");
-    assert_eq!(next_of(&mut a, "ACK").await["rid"], "a2");
+    let deleted = req_auth_empty(env.addr, "DELETE", &msg_path, &alice).await;
+    assert_eq!(deleted.status, 204, "{}", deleted.body);
+    let _ = next_chat_event(&mut a, "deleted").await;
     assert_eq!(
         next_chat_event(&mut b, "deleted").await,
         json!({"cursor": 3, "event": {"kind": "deleted", "messageId": id}})
@@ -566,26 +555,20 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
     let page = get_auth(env.addr, "/api/v1/messages", &bob).await.json();
     assert_eq!(page["messages"], json!([]));
 
-    // Reconnecting with a cursor from before the edit receives only the delete: superseded
+    // Reconnecting with a Last-Event-ID from before the edit receives only the delete: superseded
     // content was scrubbed so deleted text never crosses the wire.
-    let (_, fresh_ready) = identify(&env.ws_url(), &bob).await;
+    let (_fresh, fresh_ready) = connect_sse(env.addr, &bob).await;
     let instance_id = fresh_ready["lobby"]["instanceId"].as_str().unwrap();
     assert_eq!(fresh_ready["cursor"], 3);
-    assert_eq!(fresh_ready["sync"]["kind"], "snapshot");
-    let (_, delta_ready) = identify_with(
-        &env.ws_url(),
-        json!({
-            "token": &bob,
-            "presence": "online",
-            "sync": { "instanceId": instance_id, "cursor": 1 }
-        }),
-    )
-    .await;
+    assert_eq!(fresh_ready["sync"]["kind"], "reset");
+    let (mut delta_sse, delta_ready) =
+        connect_sse_with(env.addr, &bob, "online", Some(&format!("{instance_id}:1"))).await;
     assert_eq!(delta_ready["cursor"], 3);
     assert_eq!(delta_ready["sync"]["kind"], "delta");
-    let evs = delta_ready["sync"]["events"].as_array().unwrap();
-    assert_eq!(evs.len(), 1);
-    assert_eq!(evs[0]["event"]["kind"], "deleted");
+    assert_eq!(delta_ready["sync"]["through"], 3);
+    let replayed = next_sse(&mut delta_sse).await;
+    assert_eq!(replayed.event, "chat");
+    assert_eq!(replayed.data["event"]["kind"], "deleted");
     assert_eq!(
         media(&env, "GET", &format!("/media/{cat}"), &[])
             .await
@@ -593,37 +576,51 @@ async fn the_author_edits_and_deletes_a_message_and_nobody_else_can() {
         404
     );
     assert_eq!(blob_files(&env).await.len(), 0, "its files went with it");
-    send_text(&mut a, &delete("a3")).await;
-    assert_eq!(next_of(&mut a, "ERROR").await["code"], "NOT_FOUND");
+    let again = req_auth_empty(env.addr, "DELETE", &msg_path, &alice).await;
+    assert_envelope(&again, 404, "NOT_FOUND");
     assert!(env.shutdown().await.is_clean());
 }
 
 /// A deleted Message stays deleted: the same send again (its answer was lost, so the client
-/// retries its nonce) is answered with an ACK and stores nothing.
+/// retries its nonce) returns 404 NOT_FOUND and stores nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_retried_after_its_message_was_deleted_does_not_bring_it_back() {
     let env = TestServer::start_with_members(&["alice", "bob"], |_| {}).await;
     let alice = access(&sign_in(&env, "alice").await);
     let bob = access(&sign_in(&env, "bob").await);
-    let (mut a, _) = identify(&env.ws_url(), &alice).await;
-    let (mut b, _) = identify(&env.ws_url(), &bob).await;
-    let rid = nonce();
-    send_text(&mut a, &message_send(&rid, "the wifi password is hunter2")).await;
-    let id = next_chat_event(&mut a, "created").await["event"]["message"]["id"].clone();
+    let (mut b, _) = connect_sse(env.addr, &bob).await;
+    let idemp = nonce();
+    let res = send_message_http(
+        env.addr,
+        &alice,
+        &idemp,
+        "the wifi password is hunter2",
+        &[],
+    )
+    .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let id = res.json()["id"].as_i64().unwrap();
     next_chat_event(&mut b, "created").await;
-    let delete = json!({"t": "MESSAGE_DELETE", "rid": "d1", "d": {"messageId": id}});
-    send_text(&mut a, &delete.to_string()).await;
-    assert_eq!(next_of(&mut a, "ACK").await["rid"], "d1");
+    let del = req_auth_empty(
+        env.addr,
+        "DELETE",
+        &format!("/api/v1/messages/{id}"),
+        &alice,
+    )
+    .await;
+    assert_eq!(del.status, 204, "{}", del.body);
     next_chat_event(&mut b, "deleted").await;
 
-    send_text(&mut a, &message_send(&rid, "the wifi password is hunter2")).await;
-    let answer = next_json(&mut a).await;
-    assert_eq!(
-        (answer["t"].as_str(), answer["d"]["rid"].as_str()),
-        (Some("ACK"), Some(rid.as_str())),
-        "{answer}"
-    );
-    send_and_confirm(&mut a, "never mind").await;
+    let retry = send_message_http(
+        env.addr,
+        &alice,
+        &idemp,
+        "the wifi password is hunter2",
+        &[],
+    )
+    .await;
+    assert_envelope(&retry, 404, "NOT_FOUND");
+    send_and_confirm(env.addr, &alice, "never mind").await;
     assert_eq!(
         next_chat_event(&mut b, "created").await["event"]["message"]["content"],
         "never mind",

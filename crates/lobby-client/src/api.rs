@@ -10,17 +10,17 @@ use std::{error::Error as _, future::Future, io, pin::Pin, sync::Arc, time::Dura
 
 use lobby_protocol::{
     AccessRequestId, AccessToken, Attachment, ConnId, Emote, EmoteAdd, EmoteName, ErrorCode,
-    ErrorDetail, ErrorEnvelope, JoinOutcome, JoinRequest, JoinStatus, JoinStatusRequest, LobbyInfo,
-    MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Message, MessageId, MessagePage,
-    OwnerTransfer, PROTOCOL_VERSION, Presence, PushSubscriptionRequest, RefreshRequest,
-    RestMessageSend, RtcAnswer, RtcRestart, SessionTokens, ShareStart, ShareWatch, SignOutRequest,
-    SyncCursor, UnixMs, User, UserId, Username, UsernameChange, VerifyOutcome, VoiceFlags,
+    ErrorDetail, ErrorEnvelope, HistoryQuery, JoinOutcome, JoinRequest, JoinStatus,
+    JoinStatusRequest, LobbyInfo, MagicCodeRequest, MagicCodeRequested, MagicCodeVerify, Message,
+    MessageId, MessagePage, OwnerTransfer, PROTOCOL_VERSION, Presence, PushSubscriptionRequest,
+    RefreshRequest, RestMessageSend, RtcAnswer, RtcRestart, SearchQuery, SessionTokens, ShareStart,
+    ShareWatch, SignOutRequest, SyncCursor, UnixMs, UploadQuery, User, UserId, Username,
+    UsernameChange, VerifyOutcome, VoiceFlags,
     generated::{
-        MessageEdit as GenMessageEdit, Operation, PresenceSet as GenPresenceSet, ReactionEmoji,
-        ReactionSet as GenReactionSet, ShareUpdate as GenShareUpdate, VoiceJoined,
+        DeviceId, MessageEdit as GenMessageEdit, Operation, PresenceSet as GenPresenceSet,
+        ReactionEmoji, ReactionSet as GenReactionSet, ShareUpdate as GenShareUpdate, VoiceJoined,
         paths as gen_paths,
     },
-    routes::{self, HistoryQuery, SearchQuery, UploadQuery},
 };
 use reqwest::{
     Method, RequestBuilder, StatusCode,
@@ -268,7 +268,11 @@ pub(crate) async fn request_magic_code(
     origin: &LobbyOrigin,
     body: MagicCodeRequest,
 ) -> Result<MagicCodeRequested, ApiError> {
-    json(http.post(origin.http_url(routes::MAGIC_CODE)).json(&body)).await
+    json(
+        http.post(origin.http_url(Operation::RequestMagicCode.path()))
+            .json(&body),
+    )
+    .await
 }
 
 pub(crate) async fn verify_magic_code(
@@ -277,7 +281,7 @@ pub(crate) async fn verify_magic_code(
     body: MagicCodeVerify,
 ) -> Result<VerifyOutcome, ApiError> {
     json(
-        http.post(origin.http_url(routes::MAGIC_CODE_VERIFY))
+        http.post(origin.http_url(Operation::VerifyMagicCode.path()))
             .json(&body),
     )
     .await
@@ -288,7 +292,11 @@ pub(crate) async fn join(
     origin: &LobbyOrigin,
     body: JoinRequest,
 ) -> Result<JoinOutcome, ApiError> {
-    json(http.post(origin.http_url(routes::JOIN)).json(&body)).await
+    json(
+        http.post(origin.http_url(Operation::JoinLobby.path()))
+            .json(&body),
+    )
+    .await
 }
 
 pub(crate) async fn join_status(
@@ -296,14 +304,18 @@ pub(crate) async fn join_status(
     origin: &LobbyOrigin,
     body: JoinStatusRequest,
 ) -> Result<JoinStatus, ApiError> {
-    json(http.post(origin.http_url(routes::JOIN_STATUS)).json(&body)).await
+    json(
+        http.post(origin.http_url(Operation::CheckJoinStatus.path()))
+            .json(&body),
+    )
+    .await
 }
 
 pub(crate) async fn lobby_info(
     http: &reqwest::Client,
     origin: &LobbyOrigin,
 ) -> Result<LobbyInfo, ApiError> {
-    json(http.get(origin.http_url(routes::LOBBY))).await
+    json(http.get(origin.http_url(Operation::GetLobby.path()))).await
 }
 
 pub(crate) async fn checked_lobby_info(
@@ -422,7 +434,7 @@ impl ApiClient {
         };
         let result: Result<SessionTokens, ApiError> = json(
             self.http
-                .post(self.origin.http_url(routes::REFRESH))
+                .post(self.origin.http_url(Operation::RefreshSession.path()))
                 .json(&body),
         )
         .await;
@@ -714,7 +726,7 @@ impl ApiClient {
         let body = UsernameChange {
             username: username.clone(),
         };
-        let url = self.origin.http_url(routes::USERS_ME);
+        let url = self.origin.http_url(Operation::RenameMe.path());
         self.authed(|token| {
             json(
                 self.http
@@ -727,17 +739,20 @@ impl ApiClient {
     }
 
     pub async fn vouch(&self, id: &AccessRequestId) -> Result<(), ApiError> {
-        self.post_empty(&routes::vouch(id), &serde_json::json!({}))
+        self.post_empty(&gen_paths::vouch_access_request(id), &serde_json::json!({}))
             .await
     }
 
     pub async fn decline(&self, id: &AccessRequestId) -> Result<(), ApiError> {
-        self.post_empty(&routes::decline(id), &serde_json::json!({}))
-            .await
+        self.post_empty(
+            &gen_paths::decline_access_request(id),
+            &serde_json::json!({}),
+        )
+        .await
     }
 
     pub async fn remove_member(&self, user: &UserId) -> Result<(), ApiError> {
-        self.post_empty(&routes::remove_member(user), &serde_json::json!({}))
+        self.post_empty(&gen_paths::remove_member(user), &serde_json::json!({}))
             .await
     }
 
@@ -745,7 +760,8 @@ impl ApiClient {
         let body = OwnerTransfer {
             user_id: user.clone(),
         };
-        self.post_empty(routes::LOBBY_OWNER, &body).await
+        self.post_empty(Operation::TransferOwnership.path(), &body)
+            .await
     }
 
     /// The first half of Sign Out, local-first: takes a usable access token (at most
@@ -772,7 +788,7 @@ impl ApiClient {
             SIGN_OUT_TIMEOUT,
             empty(
                 self.http
-                    .post(self.origin.http_url(routes::SIGN_OUT))
+                    .post(self.origin.http_url(Operation::SignOut.path()))
                     .bearer_auth(token.expose())
                     .json(&SignOutRequest { everywhere }),
             ),
@@ -794,7 +810,7 @@ impl ApiClient {
             limit: Some(limit),
             before,
         };
-        self.get_json(routes::MESSAGES, &query).await
+        self.get_json(Operation::ListMessages.path(), &query).await
     }
 
     pub async fn search_messages(
@@ -809,17 +825,18 @@ impl ApiClient {
             before,
             author: None,
         };
-        self.get_json(routes::MESSAGE_SEARCH, &query).await
+        self.get_json(Operation::SearchMessages.path(), &query)
+            .await
     }
 
     pub async fn get_message(&self, id: MessageId) -> Result<Message, ApiError> {
-        let url = self.origin.http_url(&routes::message(id));
+        let url = self.origin.http_url(&gen_paths::get_message(&id));
         self.authed(|token| json(self.http.get(&url).bearer_auth(token.expose())))
             .await
     }
 
     pub async fn send_message_rest(&self, body: &RestMessageSend) -> Result<Message, ApiError> {
-        let url = self.origin.http_url(routes::MESSAGES);
+        let url = self.origin.http_url(Operation::SendMessage.path());
         self.authed(|token| json(self.http.post(&url).bearer_auth(token.expose()).json(body)))
             .await
     }
@@ -828,13 +845,18 @@ impl ApiClient {
         &self,
         body: &PushSubscriptionRequest,
     ) -> Result<(), ApiError> {
-        let url = self.origin.http_url(routes::PUSH_SUBSCRIPTION);
+        let url = self
+            .origin
+            .http_url(Operation::UpsertPushSubscription.path());
         self.authed(|token| empty(self.http.put(&url).bearer_auth(token.expose()).json(body)))
             .await
     }
 
     pub async fn delete_push_subscription(&self, device_id: &str) -> Result<(), ApiError> {
-        let url = self.origin.http_url(&routes::push_subscription(device_id));
+        let id = DeviceId::new(device_id);
+        let url = self
+            .origin
+            .http_url(&gen_paths::delete_push_subscription(&id));
         self.authed(|token| empty(self.http.delete(&url).bearer_auth(token.expose())))
             .await
     }
@@ -847,14 +869,19 @@ impl ApiClient {
         source: &DraftSource,
         progress: Progress,
     ) -> Result<Attachment, UploadError> {
-        self.send_file(Method::POST, routes::UPLOADS, source, progress)
-            .await
+        self.send_file(
+            Method::POST,
+            Operation::UploadAttachment.path(),
+            source,
+            progress,
+        )
+        .await
     }
 
     pub async fn set_avatar(&self, source: &DraftSource) -> Result<User, UploadError> {
         self.send_file(
             Method::PUT,
-            routes::USERS_ME_AVATAR,
+            Operation::SetAvatar.path(),
             source,
             Arc::new(|_| {}),
         )
@@ -864,36 +891,41 @@ impl ApiClient {
     /// Leave Lobby. Not retried after a 401: the Lobby ends this
     /// Member's sessions, so a second try is from someone who is gone.
     pub async fn leave(&self) -> Result<(), ApiError> {
-        let url = self.origin.http_url(routes::USERS_ME);
+        let url = self.origin.http_url(Operation::LeaveLobby.path());
         let (token, _) = self.access_token().await?;
         empty(self.http.delete(&url).bearer_auth(token.expose())).await
     }
 
     pub async fn set_icon(&self, source: &DraftSource) -> Result<LobbyInfo, UploadError> {
-        self.send_file(Method::PUT, routes::LOBBY_ICON, source, Arc::new(|_| {}))
-            .await
+        self.send_file(
+            Method::PUT,
+            Operation::SetLobbyIcon.path(),
+            source,
+            Arc::new(|_| {}),
+        )
+        .await
     }
 
     pub async fn remove_icon(&self) -> Result<LobbyInfo, ApiError> {
-        let url = self.origin.http_url(routes::LOBBY_ICON);
+        let url = self.origin.http_url(Operation::RemoveLobbyIcon.path());
         self.authed(|token| json(self.http.delete(&url).bearer_auth(token.expose())))
             .await
     }
 
     pub async fn remove_avatar(&self) -> Result<User, ApiError> {
-        let url = self.origin.http_url(routes::USERS_ME_AVATAR);
+        let url = self.origin.http_url(Operation::RemoveAvatar.path());
         self.authed(|token| json(self.http.delete(&url).bearer_auth(token.expose())))
             .await
     }
 
     pub async fn add_emote(&self, add: &EmoteAdd) -> Result<Emote, ApiError> {
-        let url = self.origin.http_url(routes::EMOTES);
+        let url = self.origin.http_url(Operation::AddEmote.path());
         self.authed(|token| json(self.http.post(&url).bearer_auth(token.expose()).json(add)))
             .await
     }
 
     pub async fn remove_emote(&self, name: &EmoteName) -> Result<(), ApiError> {
-        let url = self.origin.http_url(&routes::emote(name));
+        let url = self.origin.http_url(&gen_paths::remove_emote(name));
         self.authed(|token| empty(self.http.delete(&url).bearer_auth(token.expose())))
             .await
     }

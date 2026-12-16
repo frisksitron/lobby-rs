@@ -27,7 +27,6 @@ use crate::{
     router::router,
     sfu::{self, SfuHandle, SfuThread},
     tiers::{ConnTier, Tiers},
-    ws::PreAuthBudget,
 };
 
 /// Listeners are bound by the caller and handed in, so tests can bind `127.0.0.1:0`.
@@ -49,7 +48,6 @@ pub struct App {
     pub(crate) cpu: Arc<Semaphore>,
     pub(crate) conns: ConnTier,
     pub(crate) sfu: SfuHandle,
-    pub(crate) preauth: PreAuthBudget,
     pub(crate) limits: Arc<RouteLimits>,
     pub(crate) pusher: Pusher,
 }
@@ -186,10 +184,6 @@ pub async fn start(cfg: Config, sockets: Sockets) -> Result<RunningServer, Start
         cpu: Arc::new(Semaphore::new(cpu_permits())),
         conns: tiers.conns.clone(),
         sfu: sfu_handle,
-        preauth: PreAuthBudget::new(
-            cfg.ws.max_unidentified_per_ip,
-            cfg.ws.max_unidentified_global,
-        ),
         limits,
         pusher,
     };

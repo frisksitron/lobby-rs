@@ -223,10 +223,6 @@ impl TestServer {
         format!("http://{}", self.addr)
     }
 
-    pub fn ws_url(&self) -> String {
-        format!("ws://{}/api/v1/ws", self.addr)
-    }
-
     pub async fn shutdown(self) -> ShutdownReport {
         self.server.shutdown().await
     }
@@ -971,9 +967,8 @@ impl RunningServer {
             .expect("the seeded upload is stored");
         self.app
             .domain
-            .send_message(
+            .send_message_rest(
                 author.clone(),
-                crate::tiers::ConnId(0),
                 nonce.parse().expect("a seeded nonce is a rid"),
                 content.to_owned(),
                 vec![blob.id.clone()],

@@ -6,14 +6,16 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{SinkExt as _, StreamExt as _};
+use bytes::Bytes;
+use http_body_util::{BodyExt as _, Empty};
+use hyper::{Request, body::Incoming};
+use hyper_util::rt::TokioIo;
 use lobby_server::testing::TestServer;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpStream,
 };
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 pub const WAIT: Duration = Duration::from_secs(15);
 
@@ -175,45 +177,154 @@ pub fn assert_envelope(res: &HttpResponse, status: u16, code: &str) {
     assert!(body["error"]["message"].is_string(), "{body}");
 }
 
-pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-pub async fn ws_connect(url: &str) -> Ws {
-    let (ws, resp) = tokio_tungstenite::connect_async(url).await.unwrap();
-    assert_eq!(resp.status(), 101);
-    ws
+/// Live SSE test connection backed by hyper HTTP/1.1. Dropping it closes the TCP stream.
+pub struct SseClient {
+    pub conn_id: String,
+    body: Incoming,
+    buf: String,
+    _driver: tokio::task::JoinHandle<()>,
 }
 
-pub async fn next_json(ws: &mut Ws) -> Value {
-    loop {
-        let msg = tokio::time::timeout(WAIT, ws.next())
-            .await
-            .unwrap_or_else(|_| panic!("frame within {WAIT:?}"))
-            .expect("stream open")
-            .unwrap();
-        match msg {
-            Message::Text(t) => return serde_json::from_str(&t).unwrap(),
-            Message::Ping(_) | Message::Pong(_) => continue,
-            other => panic!("expected a text frame, got {other:?}"),
+impl Drop for SseClient {
+    fn drop(&mut self) {
+        self._driver.abort();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SseMessage {
+    pub event: String,
+    pub data: Value,
+}
+
+impl SseClient {
+    async fn read_event(&mut self) -> Option<SseMessage> {
+        loop {
+            if let Some(split) = self.buf.find("\n\n").or_else(|| self.buf.find("\r\n\r\n")) {
+                let sep = if self.buf[split..].starts_with("\r\n\r\n") {
+                    4
+                } else {
+                    2
+                };
+                let block = self.buf[..split].to_owned();
+                self.buf.drain(..split + sep);
+                let mut event = String::new();
+                let mut data_lines = Vec::new();
+                for line in block.lines() {
+                    let line = line.trim_end_matches('\r');
+                    if line.is_empty() || line.starts_with(':') {
+                        continue;
+                    }
+                    if let Some(rest) = line.strip_prefix("event:") {
+                        event = rest.trim().to_owned();
+                    } else if let Some(rest) = line.strip_prefix("data:") {
+                        data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+                    }
+                }
+                if event.is_empty() && data_lines.is_empty() {
+                    continue;
+                }
+                let raw_data = data_lines.join("\n");
+                let data: Value = serde_json::from_str(&raw_data)
+                    .unwrap_or_else(|e| panic!("SSE {event} data is not JSON ({e}): {raw_data:?}"));
+                return Some(SseMessage { event, data });
+            }
+            match self.body.frame().await {
+                Some(Ok(frame)) => {
+                    if let Some(bytes) = frame.data_ref() {
+                        self.buf.push_str(&String::from_utf8_lossy(bytes));
+                    }
+                }
+                Some(Err(_)) | None => return None,
+            }
         }
     }
 }
 
-pub async fn expect_close(ws: &mut Ws) -> u16 {
+pub async fn connect_sse(addr: SocketAddr, token: &str) -> (SseClient, Value) {
+    connect_sse_with(addr, token, "online", None).await
+}
+
+pub async fn connect_sse_with(
+    addr: SocketAddr,
+    token: &str,
+    presence: &str,
+    last_event_id: Option<&str>,
+) -> (SseClient, Value) {
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    let driver = tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    let mut builder = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/events?presence={presence}"))
+        .header("host", addr.to_string())
+        .header("authorization", format!("Bearer {token}"))
+        .header("accept", "text/event-stream");
+    if let Some(id) = last_event_id {
+        builder = builder.header("last-event-id", id);
+    }
+    let req = builder.body(Empty::<Bytes>::new()).unwrap();
+    let resp = tokio::time::timeout(WAIT, sender.send_request(req))
+        .await
+        .unwrap_or_else(|_| panic!("SSE open within {WAIT:?}"))
+        .unwrap();
+    assert_eq!(resp.status(), 200, "SSE open failed: {}", resp.status());
+    let mut client = SseClient {
+        conn_id: String::new(),
+        body: resp.into_body(),
+        buf: String::new(),
+        _driver: driver,
+    };
+    let first = next_sse(&mut client).await;
+    assert_eq!(first.event, "ready", "expected ready, got {first:?}");
+    client.conn_id = first.data["connId"].as_str().unwrap().to_owned();
+    (client, first.data)
+}
+
+pub async fn next_sse(sse: &mut SseClient) -> SseMessage {
+    tokio::time::timeout(WAIT, sse.read_event())
+        .await
+        .unwrap_or_else(|_| panic!("SSE event within {WAIT:?}"))
+        .expect("SSE stream open")
+}
+
+pub async fn next_of(sse: &mut SseClient, event: &str) -> Value {
     loop {
-        match tokio::time::timeout(WAIT, ws.next())
-            .await
-            .unwrap_or_else(|_| panic!("close within {WAIT:?}"))
-        {
-            Some(Ok(Message::Close(Some(f)))) => return f.code.into(),
-            Some(Ok(Message::Close(None))) => return 1005,
-            Some(Ok(_)) => continue,
-            other => panic!("expected a close frame, got {other:?}"),
+        let msg = next_sse(sse).await;
+        if msg.event == event {
+            return msg.data;
         }
     }
 }
 
-pub async fn send_text(ws: &mut Ws, text: &str) {
-    ws.send(Message::text(text)).await.unwrap();
+pub async fn expect_closed(sse: &mut SseClient) -> String {
+    loop {
+        let msg = next_sse(sse).await;
+        if msg.event == "closed" {
+            return msg.data["reason"].as_str().unwrap().to_owned();
+        }
+    }
+}
+
+pub async fn expect_quiet(sse: &mut SseClient, wait: Duration) {
+    let deadline = tokio::time::Instant::now() + wait;
+    match tokio::time::timeout_at(deadline, sse.read_event()).await {
+        Err(_) => {}
+        Ok(other) => panic!("expected no SSE event, got {other:?}"),
+    }
+}
+
+pub async fn next_chat_event(sse: &mut SseClient, kind: &str) -> Value {
+    loop {
+        let msg = next_sse(sse).await;
+        if msg.event == "chat" && msg.data["event"]["kind"] == kind {
+            return msg.data;
+        }
+    }
 }
 
 pub async fn post_json(addr: SocketAddr, path: &str, body: &Value) -> HttpResponse {
@@ -227,9 +338,46 @@ pub async fn post_json(addr: SocketAddr, path: &str, body: &Value) -> HttpRespon
     .await
 }
 
-pub async fn get_auth(addr: SocketAddr, path: &str, token: &str) -> HttpResponse {
+pub async fn req_auth_json(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: &Value,
+) -> HttpResponse {
     let bearer = format!("Bearer {token}");
-    http(addr, "GET", path, &[("Authorization", bearer.as_str())], "").await
+    http(
+        addr,
+        method,
+        path,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", bearer.as_str()),
+        ],
+        &body.to_string(),
+    )
+    .await
+}
+
+pub async fn req_auth_empty(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    token: &str,
+) -> HttpResponse {
+    let bearer = format!("Bearer {token}");
+    http(
+        addr,
+        method,
+        path,
+        &[("Authorization", bearer.as_str())],
+        "",
+    )
+    .await
+}
+
+pub async fn get_auth(addr: SocketAddr, path: &str, token: &str) -> HttpResponse {
+    req_auth_empty(addr, "GET", path, token).await
 }
 
 /// The `SignedIn` of a Magic Code sign in, as the wire carries it.
@@ -255,44 +403,9 @@ pub async fn refresh(addr: SocketAddr, refresh: &str) -> HttpResponse {
     post_json(
         addr,
         "/api/v1/auth/refresh",
-        &serde_json::json!({"refreshToken": refresh}),
+        &json!({"refreshToken": refresh}),
     )
     .await
-}
-
-pub async fn identify(url: &str, token: &str) -> (Ws, Value) {
-    identify_with(
-        url,
-        serde_json::json!({"token": token, "presence": "online"}),
-    )
-    .await
-}
-
-pub async fn identify_with(url: &str, d: Value) -> (Ws, Value) {
-    let mut ws = ws_connect(url).await;
-    assert_eq!(next_json(&mut ws).await["t"], "HELLO");
-    send_text(
-        &mut ws,
-        &serde_json::json!({"t": "IDENTIFY", "d": d}).to_string(),
-    )
-    .await;
-    let ready = next_json(&mut ws).await;
-    assert_eq!(ready["t"], "READY", "{ready}");
-    (ws, ready["d"].clone())
-}
-
-pub async fn next_of(ws: &mut Ws, t: &str) -> Value {
-    loop {
-        let frame = next_json(ws).await;
-        if frame["t"] == t {
-            return frame["d"].clone();
-        }
-    }
-}
-
-pub fn message_send(rid: &str, content: &str) -> String {
-    serde_json::json!({"t": "MESSAGE_SEND", "rid": rid, "d": {"content": content, "attachmentIds": []}})
-        .to_string()
 }
 
 pub fn nonce() -> String {
@@ -305,40 +418,25 @@ pub fn nonce() -> String {
     )
 }
 
-pub async fn expect_quiet(ws: &mut Ws, wait: Duration) {
-    let deadline = tokio::time::Instant::now() + wait;
-    loop {
-        match tokio::time::timeout_at(deadline, ws.next()).await {
-            Err(_) => return,
-            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
-            Ok(other) => panic!("expected no frame, got {other:?}"),
-        }
-    }
+pub async fn send_message_http(
+    addr: SocketAddr,
+    token: &str,
+    nonce: &str,
+    content: &str,
+    attachment_ids: &[String],
+) -> HttpResponse {
+    req_auth_json(
+        addr,
+        "POST",
+        "/api/v1/messages",
+        token,
+        &json!({"nonce": nonce, "content": content, "attachmentIds": attachment_ids}),
+    )
+    .await
 }
 
-pub async fn next_chat_event(ws: &mut Ws, kind: &str) -> Value {
-    loop {
-        let frame = next_json(ws).await;
-        if frame["t"] == "CHAT_EVENT" && frame["d"]["event"]["kind"] == kind {
-            return frame["d"].clone();
-        }
-    }
-}
-
-pub async fn send_and_confirm(ws: &mut Ws, content: &str) -> Value {
-    let rid = nonce();
-    send_text(ws, &message_send(&rid, content)).await;
-    loop {
-        let frame = next_json(ws).await;
-        match frame["t"].as_str() {
-            Some("CHAT_EVENT")
-                if frame["d"]["event"]["kind"] == "created"
-                    && frame["d"]["event"]["message"]["nonce"] == rid.as_str() =>
-            {
-                return frame["d"]["event"]["message"].clone();
-            }
-            Some("ERROR") if frame["d"]["rid"] == rid.as_str() => panic!("send refused: {frame}"),
-            _ => {}
-        }
-    }
+pub async fn send_and_confirm(addr: SocketAddr, token: &str, content: &str) -> Value {
+    let res = send_message_http(addr, token, &nonce(), content, &[]).await;
+    assert_eq!(res.status, 201, "send refused: {}", res.body);
+    res.json()
 }

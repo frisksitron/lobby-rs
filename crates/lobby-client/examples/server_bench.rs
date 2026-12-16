@@ -1,6 +1,6 @@
 //! Load-tests a real `lobby-server` across its three scaling dimensions:
-//! 1. `chat`: N authenticated WebSocket clients with M active senders measuring broadcast latency,
-//!    delivery ratio, slow-consumer kicks (4008), and disconnects.
+//! 1. `chat`: N authenticated SSE clients with M active senders measuring broadcast latency,
+//!    delivery ratio, slow-consumer kicks, and disconnects.
 //! 2. `voice`: N full ICE + DTLS-SRTP peers with K active Opus talkers (50 pps) measuring SFU
 //!    forwarding latency, inter-arrival jitter, packet loss, and connect success.
 //! 3. `share`: S Screen Sharers streaming H.264 Annex-B frames at a target FPS/bitrate to W
@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! cargo run --release -p lobby-client --example server_bench -- \
-//!     chat --url ws://127.0.0.1:8080/api/v1/ws --tokens tokens.json --clients 200 --senders 20
+//!     chat --url http://127.0.0.1:8080 --tokens tokens.json --clients 200 --senders 20
 //! ```
 
 use std::{
@@ -25,11 +25,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{SinkExt as _, StreamExt as _};
 use lobby_protocol::{
-    AccessToken, ClientFrame, ClientMsg, MessageSend, Presence, Rid, RtcAnswer, RtcTrack, Sdp,
-    ServerMsg, ShareStart, ShareWatch, TrackPurpose, UserId, VoiceFlags,
+    ConnId, RestMessageSend, Rid, RtcTrack, Sdp, TrackPurpose, UserId,
     encoder::{BWE_START_BPS, H264_LEVEL, Quality, desired_bps},
+    generated::{
+        ChatEvent as GenChatEvent, ClosedReason, Operation, RtcAnswer as GenRtcAnswer,
+        ShareStart as GenShareStart, ShareWatch as GenShareWatch, SseEvent,
+        VoiceFlags as GenVoiceFlags, paths as gen_paths,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -47,7 +50,6 @@ use tokio::{
     sync::{Barrier, mpsc},
     time::MissedTickBehavior,
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
 use tokio_util::sync::CancellationToken;
 
 const H264_PT: u8 = 108;
@@ -571,15 +573,17 @@ async fn chat_client_task(
         }
     };
     let t0 = Instant::now();
-    let ws = match connect_and_identify(&url, &token, ix).await {
-        Ok((ws, _me)) => {
+    let http = reqwest::Client::new();
+    let base = normalize_base_url(&url);
+    let (mut stream, _me, conn_id, hb_ms) = match open_sse(&http, &base, &token).await {
+        Ok(v) => {
             counters
                 .handshake_us
                 .lock()
                 .unwrap()
                 .push(t0.elapsed().as_micros() as u64);
             counters.connected.fetch_add(1, Ordering::Relaxed);
-            ws
+            v
         }
         Err(e) => {
             if counters.connect_errors.fetch_add(1, Ordering::Relaxed) < 5 {
@@ -593,10 +597,11 @@ async fn chat_client_task(
     drop(permit);
     all_ready.wait().await;
 
-    let (mut sink, mut stream) = ws.split();
     let mut local_latencies = Vec::with_capacity(2048);
     let mut send_tick = tokio::time::interval(Duration::from_millis(interval_ms));
     send_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut hb_tick = tokio::time::interval(Duration::from_millis(u64::from(hb_ms.max(100))));
+    hb_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Spread sender phases evenly across the interval to avoid artificial lock-step spikes.
     if is_sender && interval_ms > 1 {
         let phase = (ix as u64 * 997) % interval_ms;
@@ -607,145 +612,175 @@ async fn chat_client_task(
     let pad_len = payload_bytes.saturating_sub(STAMP_LEN);
     let pad: String = "x".repeat(pad_len);
     let mut seq = 0u64;
+    let msg_url = format!("{base}{}", Operation::SendMessage.path());
+    let hb_url = format!("{base}{}", gen_paths::connection_heartbeat(&conn_id));
 
     loop {
         tokio::select! {
             biased;
             () = stop.cancelled() => break,
+            _ = hb_tick.tick() => {
+                let _ = http.post(&hb_url).bearer_auth(&token).send().await;
+            }
             _ = send_tick.tick(), if is_sender => {
                 seq += 1;
                 let rec = counters.recording.load(Ordering::Relaxed);
                 let ts = now_us();
                 let tag = if rec { "LBYB" } else { "WARM" };
                 let content = format!("{tag}{ts:016X}{seq:016X}{pad}");
-                let rid = next_rid("chat", ix, seq);
-                let frame = ClientFrame::with_rid(
-                    rid,
-                    ClientMsg::MessageSend(MessageSend {
-                        content,
-                        attachment_ids: Vec::new(),
-                        reply_to: None,
-                    }),
-                )
-                .encode();
-                if sink.send(WsMsg::Text(frame.into())).await.is_err() {
-                    counters.disconnects.fetch_add(1, Ordering::Relaxed);
-                    break;
-                }
-                if rec {
-                    counters.messages_sent.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-            frame = stream.next() => match frame {
-                Some(Ok(WsMsg::Text(text))) => {
-                    match ServerMsg::decode(&text) {
-                        Ok(ServerMsg::ChatEvent(lobby_protocol::SequencedEvent {
-                            event: lobby_protocol::ChatEvent::Created { message },
-                            ..
-                        })) => {
-                            if let Some((sent_us, _)) = decode_stamp(message.content.as_bytes())
-                                && counters.recording.load(Ordering::Relaxed)
-                            {
-                                let lat = now_us().saturating_sub(sent_us);
-                                counters.deliveries_received.fetch_add(1, Ordering::Relaxed);
-                                if local_latencies.len() < 4096 {
-                                    local_latencies.push(lat);
-                                }
-                            }
+                let nonce = next_rid("chat", ix, seq);
+                let body = RestMessageSend {
+                    content,
+                    nonce,
+                    attachment_ids: Vec::new(),
+                    reply_to: None,
+                };
+                match http.post(&msg_url).bearer_auth(&token).json(&body).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        if rec {
+                            counters.messages_sent.fetch_add(1, Ordering::Relaxed);
                         }
-                        Ok(ServerMsg::Error(_)) => {
-                            counters.ws_errors.fetch_add(1, Ordering::Relaxed);
-                        }
-                        _ => {}
+                    }
+                    Ok(_) => {
+                        counters.ws_errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(_) => {
+                        counters.disconnects.fetch_add(1, Ordering::Relaxed);
+                        break;
                     }
                 }
-                Some(Ok(WsMsg::Ping(data))) => {
-                    let _ = sink.send(WsMsg::Pong(data)).await;
+            }
+            ev = stream.next_event() => match ev {
+                Some(Ok(SseEvent::Chat(ev))) => {
+                    if let GenChatEvent::Created { message } = ev.event
+                        && let Some((sent_us, _)) = decode_stamp(message.content.as_bytes())
+                        && counters.recording.load(Ordering::Relaxed)
+                    {
+                        let lat = now_us().saturating_sub(sent_us);
+                        counters.deliveries_received.fetch_add(1, Ordering::Relaxed);
+                        if local_latencies.len() < 4096 {
+                            local_latencies.push(lat);
+                        }
+                    }
                 }
-                Some(Ok(WsMsg::Close(close))) => {
-                    if close.as_ref().is_some_and(|c| u16::from(c.code) == 4008) {
+                Some(Ok(SseEvent::Closed(c))) => {
+                    if c.reason == ClosedReason::SlowConsumer {
                         counters.slow_consumer_kicks.fetch_add(1, Ordering::Relaxed);
                     }
                     counters.disconnects.fetch_add(1, Ordering::Relaxed);
                     break;
                 }
+                Some(Ok(_)) => {}
                 Some(Err(_)) | None => {
                     counters.disconnects.fetch_add(1, Ordering::Relaxed);
                     break;
                 }
-                _ => {}
             }
         }
     }
 
-    let _ = sink.close().await;
     if !local_latencies.is_empty() {
         counters.latencies.lock().unwrap().merge(local_latencies);
     }
 }
 
-type WsStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+fn normalize_base_url(url: &str) -> String {
+    let base = url
+        .strip_prefix("ws://")
+        .map(|rest| format!("http://{rest}"))
+        .or_else(|| {
+            url.strip_prefix("wss://")
+                .map(|rest| format!("https://{rest}"))
+        })
+        .unwrap_or_else(|| url.to_owned());
+    base.trim_end_matches("/api/v1/ws")
+        .trim_end_matches("/api/v1/events")
+        .trim_end_matches('/')
+        .to_owned()
+}
 
-async fn connect_and_identify(
-    url: &str,
-    token: &str,
-    ix: usize,
-) -> Result<(WsStream, UserId), String> {
-    let (mut ws, _) = connect_async(url)
-        .await
-        .map_err(|e| format!("ws connect: {e}"))?;
-    // Wait for HELLO.
-    let hello = tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(msg) = ws.next().await {
-            if let Ok(WsMsg::Text(t)) = msg
-                && matches!(ServerMsg::decode(&t), Ok(ServerMsg::Hello(_)))
-            {
-                return Ok(());
-            }
+struct SseReader {
+    resp: reqwest::Response,
+    buf: String,
+}
+
+impl SseReader {
+    fn new(resp: reqwest::Response) -> Self {
+        Self {
+            resp,
+            buf: String::new(),
         }
-        Err("closed before HELLO".to_owned())
-    })
-    .await
-    .map_err(|_| "timeout waiting for HELLO".to_owned())?;
-    hello?;
+    }
 
-    let rid = next_rid("ident", ix, 1);
-    let identify = ClientFrame::with_rid(
-        rid,
-        ClientMsg::Identify(lobby_protocol::Identify {
-            token: AccessToken::new(token.to_owned()),
-            presence: Presence::Online,
-            sync: None,
-        }),
-    )
-    .encode();
-    ws.send(WsMsg::Text(identify.into()))
-        .await
-        .map_err(|e| format!("send IDENTIFY: {e}"))?;
-
-    let me = tokio::time::timeout(Duration::from_secs(15), async {
-        while let Some(msg) = ws.next().await {
-            match msg {
-                Ok(WsMsg::Text(t)) => match ServerMsg::decode(&t) {
-                    Ok(ServerMsg::Ready(r)) => return Ok(r.me),
-                    Ok(ServerMsg::Error(e)) => return Err(format!("IDENTIFY error: {e:?}")),
-                    _ => {}
-                },
-                Ok(WsMsg::Ping(d)) => {
-                    let _ = ws.send(WsMsg::Pong(d)).await;
+    async fn next_event(&mut self) -> Option<Result<SseEvent, String>> {
+        loop {
+            if let Some(split) = self.buf.find("\n\n").or_else(|| self.buf.find("\r\n\r\n")) {
+                let sep = if self.buf[split..].starts_with("\r\n\r\n") {
+                    4
+                } else {
+                    2
+                };
+                let block = self.buf[..split].to_owned();
+                self.buf.drain(..split + sep);
+                let mut event = String::new();
+                let mut data_lines = Vec::new();
+                for line in block.lines() {
+                    let line = line.trim_end_matches('\r');
+                    if let Some(rest) = line.strip_prefix("event:") {
+                        event = rest.trim().to_owned();
+                    } else if let Some(rest) = line.strip_prefix("data:") {
+                        data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+                    }
                 }
-                Ok(WsMsg::Close(c)) => return Err(format!("closed before READY: {c:?}")),
-                Err(e) => return Err(format!("ws error before READY: {e}")),
-                _ => {}
+                if event.is_empty() && data_lines.is_empty() {
+                    continue;
+                }
+                let data = data_lines.join("\n");
+                match SseEvent::decode(&event, &data) {
+                    Ok(Some(ev)) => return Some(Ok(ev)),
+                    Ok(None) => continue,
+                    Err(e) => return Some(Err(format!("sse decode: {e}"))),
+                }
+            }
+            match self.resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    self.buf.push_str(&String::from_utf8_lossy(&chunk));
+                }
+                Ok(None) => return None,
+                Err(e) => return Some(Err(format!("sse read: {e}"))),
             }
         }
-        Err("eof before READY".to_owned())
+    }
+}
+
+async fn open_sse(
+    http: &reqwest::Client,
+    base: &str,
+    token: &str,
+) -> Result<(SseReader, UserId, ConnId, u32), String> {
+    let url = format!("{base}{}?presence=online", Operation::StreamEvents.path());
+    let resp = http
+        .get(&url)
+        .bearer_auth(token)
+        .header(reqwest::header::ACCEPT, "text/event-stream")
+        .send()
+        .await
+        .map_err(|e| format!("sse connect: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("sse status: {}", resp.status()));
+    }
+    let mut reader = SseReader::new(resp);
+    let ready = tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(ev) = reader.next_event().await {
+            if let Ok(SseEvent::Ready(r)) = ev {
+                return Ok((r.me, r.conn_id, r.heartbeat_ms));
+            }
+        }
+        Err("eof before ready".to_owned())
     })
     .await
-    .map_err(|_| "timeout waiting for READY".to_owned())??;
-
-    Ok((ws, me))
+    .map_err(|_| "timeout waiting for ready".to_owned())??;
+    Ok((reader, ready.0, ready.1, ready.2))
 }
 
 // ---------------------------------------------------------------------------
@@ -1030,7 +1065,9 @@ async fn voice_peer_task(
     counters: Arc<VoiceCounters>,
     stop: CancellationToken,
 ) {
-    let (ws, me) = match connect_and_identify(&url, &token, ix).await {
+    let http = reqwest::Client::new();
+    let base = normalize_base_url(&url);
+    let (mut stream, me, conn_id, hb_ms) = match open_sse(&http, &base, &token).await {
         Ok(v) => v,
         Err(e) => {
             if counters.join_errors.fetch_add(1, Ordering::Relaxed) < 5 {
@@ -1039,27 +1076,36 @@ async fn voice_peer_task(
             return;
         }
     };
-    let (mut sink, mut stream) = ws.split();
-    let join = ClientFrame::with_rid(
-        next_rid("vjoin", ix, 1),
-        ClientMsg::VoiceJoin(VoiceFlags {
-            muted: !is_talker,
-            deafened: false,
-        }),
-    )
-    .encode();
-    if sink.send(WsMsg::Text(join.into())).await.is_err() {
-        counters.join_errors.fetch_add(1, Ordering::Relaxed);
-        return;
+    let join_url = format!("{base}{}", gen_paths::join_voice(&conn_id));
+    let answer_url = format!("{base}{}", gen_paths::send_voice_answer(&conn_id));
+    let leave_url = format!("{base}{}", gen_paths::leave_voice(&conn_id));
+    let hb_url = format!("{base}{}", gen_paths::connection_heartbeat(&conn_id));
+    let join = GenVoiceFlags {
+        muted: !is_talker,
+        deafened: false,
+    };
+    match http
+        .post(&join_url)
+        .bearer_auth(&token)
+        .json(&join)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {}
+        _ => {
+            counters.join_errors.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
     }
 
     let mut transport: Option<PeerTransport> = None;
     let mut recv_buf = vec![0u8; RECV_BUFFER];
     let mut audio_tick = tokio::time::interval(Duration::from_millis(20));
     audio_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut hb_tick = tokio::time::interval(Duration::from_millis(u64::from(hb_ms.max(100))));
+    hb_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut seq = 0u64;
     let mut rtp_ts = 0u64;
-    let mut answer_seq = 1u64;
     let mut local_lat = Vec::with_capacity(4096);
     let mut local_jit = Vec::with_capacity(2048);
     // RFC 3550 smoothed inter-arrival jitter per inbound mid.
@@ -1154,67 +1200,72 @@ async fn voice_peer_task(
                     }
                 }
             }
-            msg = stream.next() => match msg {
-                Some(Ok(WsMsg::Text(t))) => match ServerMsg::decode(&t) {
-                    Ok(ServerMsg::RtcOffer(offer)) => {
-                        if transport.is_none() {
-                            match PeerTransport::open(&offer.sdp, None) {
-                                Ok(tr) => transport = Some(tr),
-                                Err(e) => {
-                                    eprintln!("[voice] peer {ix} open transport: {e}");
-                                    counters.join_errors.fetch_add(1, Ordering::Relaxed);
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some(tr) = transport.as_mut() {
-                            match tr.accept_offer(&me, &offer.sdp, &offer.tracks) {
-                                Ok(answer) => {
-                                    answer_seq += 1;
-                                    let frame = ClientFrame::with_rid(
-                                        next_rid("vans", ix, answer_seq),
-                                        ClientMsg::RtcAnswer(RtcAnswer {
-                                            voice_session_id: offer.voice_session_id,
-                                            rev: offer.rev,
-                                            sdp: answer,
-                                        }),
-                                    )
-                                    .encode();
-                                    if sink.send(WsMsg::Text(frame.into())).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    eprintln!("[voice] peer {ix} accept offer: {e}");
-                                    counters.join_errors.fetch_add(1, Ordering::Relaxed);
-                                    break;
-                                }
+            _ = hb_tick.tick() => {
+                let _ = http.post(&hb_url).bearer_auth(&token).send().await;
+            }
+            ev = stream.next_event() => match ev {
+                Some(Ok(SseEvent::RtcOffer(offer))) => {
+                    if transport.is_none() {
+                        match PeerTransport::open(&offer.sdp, None) {
+                            Ok(tr) => transport = Some(tr),
+                            Err(e) => {
+                                eprintln!("[voice] peer {ix} open transport: {e}");
+                                counters.join_errors.fetch_add(1, Ordering::Relaxed);
+                                break;
                             }
                         }
                     }
-                    Ok(ServerMsg::VoiceEnded(_)) => {
-                        counters.voice_ended.fetch_add(1, Ordering::Relaxed);
-                        break;
+                    if let Some(tr) = transport.as_mut() {
+                        let tracks: Vec<RtcTrack> = offer
+                            .tracks
+                            .iter()
+                            .filter_map(|t| {
+                                let purpose = match t.purpose {
+                                    lobby_protocol::generated::TrackPurpose::VoiceAudio => TrackPurpose::VoiceAudio,
+                                    lobby_protocol::generated::TrackPurpose::ScreenVideo => TrackPurpose::ScreenVideo,
+                                    lobby_protocol::generated::TrackPurpose::WatchVideo => TrackPurpose::WatchVideo,
+                                    lobby_protocol::generated::TrackPurpose::ScreenAudio => TrackPurpose::ScreenAudio,
+                                    lobby_protocol::generated::TrackPurpose::WatchAudio => TrackPurpose::WatchAudio,
+                                    lobby_protocol::generated::TrackPurpose::Unknown => return None,
+                                };
+                                Some(RtcTrack {
+                                    mid: t.mid.as_str().to_owned(),
+                                    user_id: t.user_id.clone(),
+                                    purpose,
+                                })
+                            })
+                            .collect();
+                        match tr.accept_offer(&me, &offer.sdp, &tracks) {
+                            Ok(answer) => {
+                                let body = GenRtcAnswer {
+                                    rev: offer.rev,
+                                    sdp: answer,
+                                    voice_session_id: offer.voice_session_id,
+                                };
+                                match http.post(&answer_url).bearer_auth(&token).json(&body).send().await {
+                                    Ok(r) if r.status().is_success() => {}
+                                    _ => break,
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("[voice] peer {ix} accept offer: {e}");
+                                counters.join_errors.fetch_add(1, Ordering::Relaxed);
+                                break;
+                            }
+                        }
                     }
-                    Ok(ServerMsg::Error(e))
-                        if counters.join_errors.fetch_add(1, Ordering::Relaxed) < 5 =>
-                    {
-                        eprintln!("[voice] peer {ix} ws error: {e:?}");
-                    }
-                    _ => {}
-                },
-                Some(Ok(WsMsg::Ping(d))) => {
-                    let _ = sink.send(WsMsg::Pong(d)).await;
                 }
-                Some(Ok(WsMsg::Close(_))) | Some(Err(_)) | None => break,
-                _ => {}
+                Some(Ok(SseEvent::VoiceEnded(_))) => {
+                    counters.voice_ended.fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
+                Some(Ok(SseEvent::Closed(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => {}
             }
         }
     }
 
-    let leave = ClientFrame::with_rid(next_rid("vbye", ix, 1), ClientMsg::VoiceLeave).encode();
-    let _ = sink.send(WsMsg::Text(leave.into())).await;
-    let _ = sink.close().await;
+    let _ = http.delete(&leave_url).bearer_auth(&token).send().await;
     if !local_lat.is_empty() {
         counters.latencies.lock().unwrap().merge(local_lat);
     }
@@ -1477,7 +1528,9 @@ async fn share_peer_task(
     counters: Arc<ShareCounters>,
     stop: CancellationToken,
 ) {
-    let (ws, me) = match connect_and_identify(&url, &token, ix).await {
+    let http = reqwest::Client::new();
+    let base = normalize_base_url(&url);
+    let (mut stream, me, conn_id, hb_ms) = match open_sse(&http, &base, &token).await {
         Ok(v) => v,
         Err(e) => {
             if counters.join_errors.fetch_add(1, Ordering::Relaxed) < 5 {
@@ -1486,18 +1539,28 @@ async fn share_peer_task(
             return;
         }
     };
-    let (mut sink, mut stream) = ws.split();
-    let join = ClientFrame::with_rid(
-        next_rid("sjoin", ix, 1),
-        ClientMsg::VoiceJoin(VoiceFlags {
-            muted: true,
-            deafened: false,
-        }),
-    )
-    .encode();
-    if sink.send(WsMsg::Text(join.into())).await.is_err() {
-        counters.join_errors.fetch_add(1, Ordering::Relaxed);
-        return;
+    let join_url = format!("{base}{}", gen_paths::join_voice(&conn_id));
+    let answer_url = format!("{base}{}", gen_paths::send_voice_answer(&conn_id));
+    let leave_url = format!("{base}{}", gen_paths::leave_voice(&conn_id));
+    let share_url = format!("{base}{}", gen_paths::start_screen_share(&conn_id));
+    let watch_url = format!("{base}{}", gen_paths::watch_screen_share(&conn_id));
+    let hb_url = format!("{base}{}", gen_paths::connection_heartbeat(&conn_id));
+    let join = GenVoiceFlags {
+        muted: true,
+        deafened: false,
+    };
+    match http
+        .post(&join_url)
+        .bearer_auth(&token)
+        .json(&join)
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {}
+        _ => {
+            counters.join_errors.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
     }
 
     let (is_sharer, fps, bitrate_kbps, keyframe_every_frames) = match &role {
@@ -1527,6 +1590,8 @@ async fn share_peer_task(
     let mut frame_tick =
         tokio::time::interval(Duration::from_micros(1_000_000 / u64::from(fps.max(1))));
     frame_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut hb_tick = tokio::time::interval(Duration::from_millis(u64::from(hb_ms.max(100))));
+    hb_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     let mut action_sent = false;
     let mut voice_active = false;
@@ -1534,7 +1599,6 @@ async fn share_peer_task(
     let mut keyframe_requested = true;
     let mut seq = 0u64;
     let mut rtp_ts = 0u64;
-    let mut answer_seq = 1u64;
     let mut local_lat = Vec::with_capacity(4096);
     let share_bps = is_sharer.then_some(bitrate_kbps * 1000);
 
@@ -1560,28 +1624,34 @@ async fn share_peer_task(
                     } else {
                         Quality::UpTo1080
                     };
-                    let start = ClientFrame::with_rid(
-                        next_rid("shst", ix, 1),
-                        ClientMsg::ScreenShareStart(ShareStart {
-                            audio: false,
-                            quality,
-                        }),
-                    )
-                    .encode();
-                    if sink.send(WsMsg::Text(start.into())).await.is_err() {
-                        break;
+                    let start = GenShareStart {
+                        audio: false,
+                        quality,
+                    };
+                    match http
+                        .post(&share_url)
+                        .bearer_auth(&token)
+                        .json(&start)
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => {}
+                        _ => break,
                     }
                 }
                 ShareRole::Watcher { target } => {
-                    let watch = ClientFrame::with_rid(
-                        next_rid("shwt", ix, 1),
-                        ClientMsg::ScreenShareWatch(ShareWatch {
-                            sharer_id: target.clone(),
-                        }),
-                    )
-                    .encode();
-                    if sink.send(WsMsg::Text(watch.into())).await.is_err() {
-                        break;
+                    let watch = GenShareWatch {
+                        sharer_id: target.clone(),
+                    };
+                    match http
+                        .put(&watch_url)
+                        .bearer_auth(&token)
+                        .json(&watch)
+                        .send()
+                        .await
+                    {
+                        Ok(r) if r.status().is_success() => {}
+                        _ => break,
                     }
                 }
             }
@@ -1661,89 +1731,96 @@ async fn share_peer_task(
                     }
                 }
             }
-            msg = stream.next() => match msg {
-                Some(Ok(WsMsg::Text(t))) => match ServerMsg::decode(&t) {
-                    Ok(ServerMsg::RtcOffer(offer)) => {
-                        if transport.is_none() {
-                            match PeerTransport::open(&offer.sdp, share_bps) {
-                                Ok(tr) => transport = Some(tr),
-                                Err(e) => {
-                                    eprintln!("[share] peer {ix} open transport: {e}");
-                                    counters.join_errors.fetch_add(1, Ordering::Relaxed);
-                                    break;
+            _ = hb_tick.tick() => {
+                let _ = http.post(&hb_url).bearer_auth(&token).send().await;
+            }
+            ev = stream.next_event() => match ev {
+                Some(Ok(SseEvent::RtcOffer(offer))) => {
+                    if transport.is_none() {
+                        match PeerTransport::open(&offer.sdp, share_bps) {
+                            Ok(tr) => transport = Some(tr),
+                            Err(e) => {
+                                eprintln!("[share] peer {ix} open transport: {e}");
+                                counters.join_errors.fetch_add(1, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(tr) = transport.as_mut() {
+                        let prev_share = tr.share_uplink;
+                        let tracks: Vec<RtcTrack> = offer
+                            .tracks
+                            .iter()
+                            .filter_map(|t| {
+                                let purpose = match t.purpose {
+                                    lobby_protocol::generated::TrackPurpose::VoiceAudio => TrackPurpose::VoiceAudio,
+                                    lobby_protocol::generated::TrackPurpose::ScreenVideo => TrackPurpose::ScreenVideo,
+                                    lobby_protocol::generated::TrackPurpose::WatchVideo => TrackPurpose::WatchVideo,
+                                    lobby_protocol::generated::TrackPurpose::ScreenAudio => TrackPurpose::ScreenAudio,
+                                    lobby_protocol::generated::TrackPurpose::WatchAudio => TrackPurpose::WatchAudio,
+                                    lobby_protocol::generated::TrackPurpose::Unknown => return None,
+                                };
+                                Some(RtcTrack {
+                                    mid: t.mid.as_str().to_owned(),
+                                    user_id: t.user_id.clone(),
+                                    purpose,
+                                })
+                            })
+                            .collect();
+                        match tr.accept_offer(&me, &offer.sdp, &tracks) {
+                            Ok(answer) => {
+                                if tr.share_uplink.is_some() && tr.share_uplink != prev_share {
+                                    keyframe_requested = true;
+                                }
+                                let body = GenRtcAnswer {
+                                    rev: offer.rev,
+                                    sdp: answer,
+                                    voice_session_id: offer.voice_session_id,
+                                };
+                                match http.post(&answer_url).bearer_auth(&token).json(&body).send().await {
+                                    Ok(r) if r.status().is_success() => {}
+                                    _ => break,
                                 }
                             }
-                        }
-                        if let Some(tr) = transport.as_mut() {
-                            let prev_share = tr.share_uplink;
-                            match tr.accept_offer(&me, &offer.sdp, &offer.tracks) {
-                                Ok(answer) => {
-                                    if tr.share_uplink.is_some() && tr.share_uplink != prev_share {
-                                        keyframe_requested = true;
-                                    }
-                                    answer_seq += 1;
-                                    let frame = ClientFrame::with_rid(
-                                        next_rid("sans", ix, answer_seq),
-                                        ClientMsg::RtcAnswer(RtcAnswer {
-                                            voice_session_id: offer.voice_session_id,
-                                            rev: offer.rev,
-                                            sdp: answer,
-                                        }),
-                                    )
-                                    .encode();
-                                    if sink.send(WsMsg::Text(frame.into())).await.is_err() {
-                                        break;
-                                    }
-                                }
-                                Err(e) => {
-                                    eprintln!("[share] peer {ix} accept offer: {e}");
-                                    counters.join_errors.fetch_add(1, Ordering::Relaxed);
-                                    break;
-                                }
+                            Err(e) => {
+                                eprintln!("[share] peer {ix} accept offer: {e}");
+                                counters.join_errors.fetch_add(1, Ordering::Relaxed);
+                                break;
                             }
                         }
                     }
-                    Ok(ServerMsg::MemberUpsert { member }) if member.id == me => {
-                        if let Some(v) = member.voice {
-                            if !v.joining {
-                                voice_active = true;
-                            }
-                            if !announced_streaming
-                                && v.screen_share.is_some()
-                                && let ShareRole::Sharer { ready_tx, .. } = &role
-                            {
-                                announced_streaming = true;
-                                let _ = ready_tx.send(me.clone());
-                            }
-                        }
-                    }
-                    Ok(ServerMsg::WatchDropped(_)) => {
-                        if counters.recording.load(Ordering::Relaxed) {
-                            counters.watch_dropped.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            counters.watch_dropped_warmup.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    Ok(ServerMsg::VoiceEnded(_)) => break,
-                    Ok(ServerMsg::Error(e))
-                        if counters.join_errors.fetch_add(1, Ordering::Relaxed) < 5 =>
-                    {
-                        eprintln!("[share] peer {ix} ws error: {e:?}");
-                    }
-                    _ => {}
-                },
-                Some(Ok(WsMsg::Ping(d))) => {
-                    let _ = sink.send(WsMsg::Pong(d)).await;
                 }
-                Some(Ok(WsMsg::Close(_))) | Some(Err(_)) | None => break,
-                _ => {}
+                Some(Ok(SseEvent::MemberUpsert(u))) if u.member.id == me => {
+                    if let Some(v) = u.member.voice {
+                        if !v.joining {
+                            voice_active = true;
+                        }
+                        if !announced_streaming
+                            && v.screen_share.is_some()
+                            && let ShareRole::Sharer { ready_tx, .. } = &role
+                        {
+                            announced_streaming = true;
+                            let _ = ready_tx.send(me.clone());
+                        }
+                    }
+                }
+                Some(Ok(SseEvent::WatchDropped(_))) => {
+                    if counters.recording.load(Ordering::Relaxed) {
+                        counters.watch_dropped.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        counters.watch_dropped_warmup.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                Some(Ok(SseEvent::VoiceEnded(_)))
+                | Some(Ok(SseEvent::Closed(_)))
+                | Some(Err(_))
+                | None => break,
+                Some(Ok(_)) => {}
             }
         }
     }
 
-    let leave = ClientFrame::with_rid(next_rid("sbye", ix, 1), ClientMsg::VoiceLeave).encode();
-    let _ = sink.send(WsMsg::Text(leave.into())).await;
-    let _ = sink.close().await;
+    let _ = http.delete(&leave_url).bearer_auth(&token).send().await;
     if !local_lat.is_empty() {
         counters.latencies.lock().unwrap().merge(local_lat);
     }

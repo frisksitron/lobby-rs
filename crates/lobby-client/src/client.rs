@@ -28,7 +28,7 @@ use crate::{
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// An idle HTTP/2 connection is pinged this often, so one on a path that died silently (sleep, a
 /// network change) is dropped within the interval and the timeout, before the 25 s stale deadline
-/// sends the WebSocket back to REST. That keeps the pool warm for minutes: a request after a quiet
+/// sends the SSE stream back to REST. That keeps the pool warm for minutes: a request after a quiet
 /// spell skips the TCP and TLS round trips.
 const H2_PING_INTERVAL: Duration = Duration::from_secs(10);
 const H2_PING_TIMEOUT: Duration = Duration::from_secs(5);
@@ -37,7 +37,7 @@ const H2_PING_TIMEOUT: Duration = Duration::from_secs(5);
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Installs `rustls-graviola` as rustls's process-wide crypto provider for reqwest
-/// (`rustls-no-provider`) and tokio-tungstenite. Idempotent: a second call sees the existing
+/// (`rustls-no-provider`). Idempotent: a second call sees the existing
 /// provider and does nothing.
 pub(crate) fn ensure_tls_provider() {
     // rustls-graviola is the repo's one rustls provider (ring and aws-lc are forbidden).
@@ -352,7 +352,7 @@ impl Client {
     }
 
     /// The running session of a Lobby whose tokens are in the store, on this client's runtime:
-    /// hydrates immediately from `lobby.redb` if cached, then catches up over WebSocket.
+    /// hydrates immediately from `lobby.redb` if cached, then catches up over SSE.
     pub fn connect(&self, origin: &LobbyOrigin) -> (SessionHandle, Updates) {
         self.start(self.api(origin))
     }

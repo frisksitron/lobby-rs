@@ -8,7 +8,7 @@ use std::{
 };
 
 use lobby_protocol::{
-    INK_CHANNEL_LABEL, Rid, Sdp, UserId, VoiceSessionId,
+    INK_CHANNEL_LABEL, Sdp, UserId, VoiceSessionId,
     encoder::{BWE_START_BPS, H264_LEVEL},
 };
 use str0m::{
@@ -144,10 +144,7 @@ impl Sfu {
             self.events.push(SfuEvent {
                 user,
                 vsid,
-                kind: SfuEventKind::NegotiationFailed {
-                    rid: None,
-                    fatal: true,
-                },
+                kind: SfuEventKind::NegotiationFailed { fatal: true },
             });
             return;
         };
@@ -212,14 +209,7 @@ impl Sfu {
         self.bitrates_dirty = true;
     }
 
-    pub(super) fn answer(
-        &mut self,
-        user: UserId,
-        vsid: VoiceSessionId,
-        rev: u32,
-        sdp: Sdp,
-        rid: Option<Rid>,
-    ) {
+    pub(super) fn answer(&mut self, user: UserId, vsid: VoiceSessionId, rev: u32, sdp: Sdp) {
         let Some(idx) = self
             .peers
             .iter()
@@ -234,12 +224,12 @@ impl Sfu {
         let kind = match p.pending.take() {
             None => {
                 warn!(%user, rev, "answer without an outstanding offer");
-                SfuEventKind::NegotiationFailed { rid, fatal: false }
+                SfuEventKind::NegotiationFailed { fatal: false }
             }
             Some((pending_rev, pending)) if pending_rev != rev => {
                 warn!(%user, rev, pending_rev, "answer to another offer");
                 p.pending = Some((pending_rev, pending));
-                SfuEventKind::NegotiationFailed { rid, fatal: false }
+                SfuEventKind::NegotiationFailed { fatal: false }
             }
             Some((_, pending)) => {
                 trace!(sdp = sdp.as_str(), "answer");
@@ -266,7 +256,7 @@ impl Sfu {
                             }
                         }
                         debug!(%user, rev, "answer applied");
-                        SfuEventKind::AnswerApplied { rid }
+                        SfuEventKind::AnswerApplied
                     }
                     Err(e) => {
                         // The `Rtc` may be half-changed now; the session cannot continue.
@@ -274,7 +264,7 @@ impl Sfu {
                         failed_fatal = true;
                         p.closing = true;
                         p.rtc.disconnect();
-                        SfuEventKind::NegotiationFailed { rid, fatal: true }
+                        SfuEventKind::NegotiationFailed { fatal: true }
                     }
                 }
             }

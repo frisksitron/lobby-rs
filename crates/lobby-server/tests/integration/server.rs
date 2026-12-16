@@ -6,11 +6,10 @@ use std::time::Duration;
 use crate::common::*;
 use lobby_server::testing::TestServer;
 use serde_json::json;
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest as _, http::HeaderValue};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn health_and_hello() {
-    let env = TestServer::start().await;
+async fn health_lobby_info_and_clean_shutdown() {
+    let env = TestServer::start_with_members(&["alice"], |_| {}).await;
     let addr = env.addr;
 
     let health = get(addr, "/health").await;
@@ -28,6 +27,8 @@ async fn health_and_hello() {
             .is_some_and(|id| id.parse::<lobby_protocol::LobbyInstanceId>().is_ok()),
         "{instance_id}"
     );
+    let owner = info["owner"].take();
+    assert!(owner.is_string(), "{owner}");
     assert_eq!(
         info,
         json!({
@@ -36,28 +37,23 @@ async fn health_and_hello() {
             "uploadMaxBytes": 10_485_760,
             "magicCodeSends": 1000,
             "joinRequestsEnabled": true,
-            "setUp": false,
+            "setUp": true,
+            "owner": null,
             "protocolVersion": lobby_protocol::PROTOCOL_VERSION,
             "serverVersion": env!("CARGO_PKG_VERSION"),
             "capabilities": ["emotes_7tv", "ink", "push", "screen_share", "voice"],
         })
     );
 
-    let mut ws = ws_connect(&env.ws_url()).await;
-    let hello = next_json(&mut ws).await;
-    assert_eq!(
-        hello,
-        json!({"t": "HELLO", "d": {
-            "protocolVersion": lobby_protocol::PROTOCOL_VERSION,
-            "serverVersion": env!("CARGO_PKG_VERSION"),
-            "heartbeatMs": 10_000,
-            "identifyTimeoutMs": 10_000,
-        }})
-    );
+    let token = access(&sign_in(&env, "alice").await);
+    let (mut sse, ready) = connect_sse(addr, &token).await;
+    assert_eq!(ready["protocolVersion"], lobby_protocol::PROTOCOL_VERSION);
+    assert_eq!(ready["serverVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(ready["heartbeatMs"], 10_000);
 
     let report = env.shutdown().await;
     assert!(report.is_clean(), "{report:?}");
-    assert_eq!(expect_close(&mut ws).await, 1001);
+    assert_eq!(expect_closed(&mut sse).await, "going_away");
     // Windows retries a refused connect for about 2 s; loopback accepts at once when it does.
     let connect = tokio::time::timeout(
         Duration::from_millis(500),
@@ -69,26 +65,20 @@ async fn health_and_hello() {
 #[tokio::test]
 async fn requests_with_an_origin_header_get_403() {
     let env = TestServer::start().await;
-    let res = http(
-        env.addr,
-        "GET",
-        "/api/v1/lobby",
-        &[("Origin", "https://evil.example")],
-        "",
-    )
-    .await;
-    assert_envelope(&res, 403, "FORBIDDEN");
-    assert_eq!(
-        res.json()["error"]["message"],
-        "Browser origins are not allowed"
-    );
-
-    let mut req = env.ws_url().into_client_request().unwrap();
-    req.headers_mut()
-        .insert("Origin", HeaderValue::from_static("https://evil.example"));
-    match tokio_tungstenite::connect_async(req).await {
-        Err(tokio_tungstenite::tungstenite::Error::Http(res)) => assert_eq!(res.status(), 403),
-        other => panic!("upgrade with Origin must be refused, got {other:?}"),
+    for path in ["/api/v1/lobby", "/api/v1/events"] {
+        let res = http(
+            env.addr,
+            "GET",
+            path,
+            &[("Origin", "https://evil.example")],
+            "",
+        )
+        .await;
+        assert_envelope(&res, 403, "FORBIDDEN");
+        assert_eq!(
+            res.json()["error"]["message"],
+            "Browser origins are not allowed"
+        );
     }
     assert!(env.shutdown().await.is_clean());
 }
@@ -125,7 +115,7 @@ async fn every_error_has_the_json_envelope() {
         405,
         "INVALID_REQUEST",
     );
-    assert_envelope(&get(addr, "/api/v1/ws").await, 400, "INVALID_REQUEST");
+    assert_envelope(&get(addr, "/api/v1/events").await, 401, "AUTH_FAILED");
     assert_envelope(
         &http(
             addr,

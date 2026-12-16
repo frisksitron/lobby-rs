@@ -17,17 +17,16 @@ fn caps(n: u32) -> VoiceConfig {
     }
 }
 
-fn rid(s: &str) -> Option<Rid> {
-    Some(s.parse().unwrap())
-}
-
-fn cmd(u: &UserId, conn: u64, rid_: &str, cmd: VoiceCommand) -> VoiceInput {
-    VoiceInput::Cmd {
-        user: u.clone(),
-        conn: ConnId(conn),
-        rid: rid(rid_),
-        cmd,
-    }
+fn exec(
+    m: &mut VoiceMachine,
+    u: &UserId,
+    conn: u64,
+    cmd: VoiceCommand,
+    now: Instant,
+) -> (Result<VoiceOutcome, VoiceRefusal>, Vec<VoiceEffect>) {
+    let mut fx = Vec::new();
+    let res = m.exec_command(u.clone(), ConnId(conn), cmd, now, &mut fx);
+    (res, fx)
 }
 
 fn join() -> VoiceCommand {
@@ -41,30 +40,13 @@ fn vsid(n: u64) -> VoiceSessionId {
     VoiceSessionId::new(n).unwrap()
 }
 
-fn frames(fx: &[VoiceEffect]) -> Vec<(&'static str, Option<String>)> {
+fn notices(fx: &[VoiceEffect]) -> Vec<&VoiceNotice> {
     fx.iter()
         .filter_map(|e| match e {
-            VoiceEffect::ToConn { msg, .. } => {
-                let rid = match msg {
-                    ServerMsg::Ack(a) => Some(a.rid.to_string()),
-                    ServerMsg::Error(e) => e.rid.as_ref().map(ToString::to_string),
-                    _ => None,
-                };
-                Some((msg.kind(), rid))
-            }
-            VoiceEffect::Refused { rid, .. } => {
-                Some(("ERROR", rid.as_ref().map(ToString::to_string)))
-            }
+            VoiceEffect::ToConn { notice, .. } => Some(notice),
             _ => None,
         })
         .collect()
-}
-
-fn refusal(fx: &[VoiceEffect]) -> Option<VoiceRefusal> {
-    fx.iter().find_map(|e| match e {
-        VoiceEffect::Refused { refusal, .. } => Some(*refusal),
-        _ => None,
-    })
 }
 
 fn sfu_cmds(fx: &[VoiceEffect]) -> Vec<&SfuCmd> {
@@ -93,7 +75,8 @@ fn sfu_cmd(u: &UserId, vsid: VoiceSessionId, op: SfuOp) -> SfuCmd {
 }
 
 fn active(m: &mut VoiceMachine, u: &UserId, now: Instant) -> VoiceSessionId {
-    let fx = m.step(cmd(u, 1, "j", join()), now);
+    let (res, fx) = exec(m, u, 1, join(), now);
+    res.unwrap();
     let SfuCmd {
         vsid,
         op: SfuOp::Join { .. },
@@ -120,34 +103,29 @@ fn offer(u: &UserId, vsid: VoiceSessionId, rev: u32) -> VoiceInput {
 }
 
 #[test]
-fn join_acks_with_a_new_session_and_asks_the_sfu() {
+fn join_returns_a_new_session_and_asks_the_sfu() {
     let mut m = VoiceMachine::new(caps(25));
     let a = user(1);
     let now = Instant::now();
-    let fx = m.step(
-        cmd(
-            &a,
-            1,
-            "j1",
-            VoiceCommand::Join {
-                muted: false,
-                deafened: true,
-            },
-        ),
+    let (res, fx) = exec(
+        &mut m,
+        &a,
+        1,
+        VoiceCommand::Join {
+            muted: false,
+            deafened: true,
+        },
         now,
     );
-    // Broadcast first, then the ACK, then the SFU.
+    assert_eq!(
+        res,
+        Ok(VoiceOutcome::Joined {
+            voice_session_id: vsid(1),
+            muted: true,
+            deafened: true,
+        })
+    );
     assert!(matches!(&fx[0], VoiceEffect::MemberChanged(u) if *u == a));
-    let VoiceEffect::ToConn {
-        msg: ServerMsg::Ack(ack),
-        conn,
-        ..
-    } = &fx[1]
-    else {
-        panic!("{fx:?}")
-    };
-    assert_eq!(*conn, ConnId(1));
-    assert_eq!(ack.voice_session_id, Some(vsid(1)));
     assert_eq!(
         sfu_cmds(&fx),
         [&sfu_cmd(&a, vsid(1), SfuOp::Join { muted: true })]
@@ -174,33 +152,29 @@ fn joining_from_another_connection_moves_voice_even_at_capacity() {
     let v1 = active(&mut m, &a, now);
 
     // Same connection joining again is still refused.
-    let dup = m.step(cmd(&a, 1, "j-dup", join()), now);
-    assert_eq!(refusal(&dup), Some(VoiceRefusal::AlreadyInVoice));
+    let (dup, _) = exec(&mut m, &a, 1, join(), now);
+    assert_eq!(dup, Err(VoiceRefusal::AlreadyInVoice));
 
     // A second connection of the same Member moves Voice cleanly even when max_participants == 1.
-    let fx = m.step(cmd(&a, 2, "j-move", join()), now);
-    assert_eq!(refusal(&fx), None);
-    assert!(
-        fx.iter().any(|e| matches!(
-            e,
-            VoiceEffect::ToConn {
-                conn: ConnId(1),
-                msg: ServerMsg::VoiceEnded(ended),
-                ..
-            } if ended.voice_session_id == v1 && ended.reason == VoiceEndReason::Replaced
-        )),
-        "previous device got VOICE_ENDED(replaced): {fx:?}"
+    let (res, fx) = exec(&mut m, &a, 2, join(), now);
+    assert_eq!(
+        res,
+        Ok(VoiceOutcome::Joined {
+            voice_session_id: vsid(2),
+            muted: false,
+            deafened: false,
+        })
     );
     assert!(
         fx.iter().any(|e| matches!(
             e,
             VoiceEffect::ToConn {
-                conn: ConnId(2),
-                msg: ServerMsg::Ack(ack),
+                conn: ConnId(1),
+                notice: VoiceNotice::VoiceEnded(ended),
                 ..
-            } if ack.rid.as_str() == "j-move" && ack.voice_session_id == Some(vsid(2))
+            } if ended.voice_session_id == v1 && ended.reason == VoiceEndReason::Replaced
         )),
-        "new device got ACK with fresh vsid: {fx:?}"
+        "previous device got voice_ended(replaced): {fx:?}"
     );
     assert_eq!(
         sfu_cmds(&fx),
@@ -217,38 +191,30 @@ fn answers_must_match_the_session_and_the_outstanding_rev() {
     let mut m = VoiceMachine::new(caps(25));
     let a = user(1);
     let now = Instant::now();
-    m.step(cmd(&a, 1, "j", join()), now);
+    let _ = exec(&mut m, &a, 1, join(), now);
     let answer = |v, rev| VoiceCommand::Answer {
         vsid: vsid(v),
         rev,
         sdp: Sdp::new("v=0"),
     };
-    let fx = m.step(cmd(&a, 1, "a0", answer(1, 1)), now);
-    assert_eq!(refusal(&fx), Some(VoiceRefusal::StaleAnswer));
+    let (res, _) = exec(&mut m, &a, 1, answer(1, 1), now);
+    assert_eq!(res, Err(VoiceRefusal::StaleAnswer));
     m.step(offer(&a, vsid(1), 1), now);
     for (v, rev) in [(2, 1), (1, 2)] {
-        let fx = m.step(cmd(&a, 1, "bad", answer(v, rev)), now);
-        assert_eq!(
-            refusal(&fx),
-            Some(VoiceRefusal::StaleAnswer),
-            "vsid {v} rev {rev}"
-        );
+        let (res, _) = exec(&mut m, &a, 1, answer(v, rev), now);
+        assert_eq!(res, Err(VoiceRefusal::StaleAnswer), "vsid {v} rev {rev}");
     }
-    let fx = m.step(cmd(&a, 1, "a1", answer(1, 1)), now);
+    let (res, fx) = exec(&mut m, &a, 1, answer(1, 1), now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert!(matches!(
         sfu_cmds(&fx)[..],
         [SfuCmd {
-            op: SfuOp::Answer {
-                rev: 1,
-                rid: Some(_),
-                ..
-            },
+            op: SfuOp::Answer { rev: 1, .. },
             ..
         }]
     ));
-    let applied = SfuEventKind::AnswerApplied { rid: rid("a1") };
-    let fx = m.step(sfu_event(&a, vsid(1), applied), now);
-    assert_eq!(frames(&fx), [("ACK", Some("a1".into()))]);
+    let fx = m.step(sfu_event(&a, vsid(1), SfuEventKind::AnswerApplied), now);
+    assert!(fx.is_empty());
 }
 
 #[test]
@@ -257,28 +223,20 @@ fn a_restart_is_for_the_owners_current_active_session_only() {
     let a = user(1);
     let now = Instant::now();
     let restart = |v| VoiceCommand::Restart { vsid: vsid(v) };
-    let fx = m.step(cmd(&a, 1, "r0", restart(1)), now);
-    assert_eq!(
-        refusal(&fx),
-        Some(VoiceRefusal::RestartInvalid),
-        "not in Voice"
-    );
-    m.step(cmd(&a, 1, "j", join()), now);
-    let fx = m.step(cmd(&a, 1, "r1", restart(1)), now);
-    assert_eq!(
-        refusal(&fx),
-        Some(VoiceRefusal::RestartInvalid),
-        "still Joining"
-    );
+    let (res, _) = exec(&mut m, &a, 1, restart(1), now);
+    assert_eq!(res, Err(VoiceRefusal::RestartInvalid), "not in Voice");
+    let _ = exec(&mut m, &a, 1, join(), now);
+    let (res, _) = exec(&mut m, &a, 1, restart(1), now);
+    assert_eq!(res, Err(VoiceRefusal::RestartInvalid), "still Joining");
     m.step(sfu_event(&a, vsid(1), SfuEventKind::Connected), now);
     for (conn, v, why) in [(1, 2, "another session"), (2, 1, "another connection")] {
-        let fx = m.step(cmd(&a, conn, "r2", restart(v)), now);
-        assert_eq!(refusal(&fx), Some(VoiceRefusal::RestartInvalid), "{why}");
+        let (res, fx) = exec(&mut m, &a, conn, restart(v), now);
+        assert_eq!(res, Err(VoiceRefusal::RestartInvalid), "{why}");
         assert!(sfu_cmds(&fx).is_empty(), "{why}");
     }
-    let fx = m.step(cmd(&a, 1, "r3", restart(1)), now);
+    let (res, fx) = exec(&mut m, &a, 1, restart(1), now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert_eq!(sfu_cmds(&fx), [&sfu_cmd(&a, vsid(1), SfuOp::Restart)]);
-    assert_eq!(frames(&fx), [("ACK", Some("r3".into()))]);
 }
 
 #[test]
@@ -307,7 +265,7 @@ fn conn_gone_ends_only_the_owning_connections_session() {
     );
     assert!(matches!(
         fx.last(),
-        Some(VoiceEffect::ToConn { conn: ConnId(1), msg: ServerMsg::VoiceEnded(v), .. })
+        Some(VoiceEffect::ToConn { conn: ConnId(1), notice: VoiceNotice::VoiceEnded(v), .. })
             if v.reason == VoiceEndReason::Replaced
     ));
     assert_eq!(m.view(&a), None);
@@ -325,46 +283,35 @@ fn the_fifth_unmute_within_5_s_starts_a_10_s_cooldown_that_outlives_the_session(
     };
     let ms = Duration::from_millis;
     for i in 0..10 {
-        let fx = m.step(cmd(&a, 1, "noop", set(false)), t0 + ms(i));
-        assert_eq!(refusal(&fx), None);
+        assert!(exec(&mut m, &a, 1, set(false), t0 + ms(i)).0.is_ok());
     }
     for i in 0..4 {
         let at = t0 + ms(100 + i * 200);
-        assert_eq!(refusal(&m.step(cmd(&a, 1, "m", set(true)), at)), None);
-        assert_eq!(
-            refusal(&m.step(cmd(&a, 1, "u", set(false)), at)),
-            None,
-            "unmute {i}"
-        );
+        assert!(exec(&mut m, &a, 1, set(true), at).0.is_ok());
+        assert!(exec(&mut m, &a, 1, set(false), at).0.is_ok(), "unmute {i}");
     }
     let fifth = t0 + ms(1000);
-    assert_eq!(refusal(&m.step(cmd(&a, 1, "m", set(true)), fifth)), None);
-    let fx = m.step(cmd(&a, 1, "u5", set(false)), fifth);
-    let Some(VoiceEffect::Refused {
-        rid: refused,
-        refusal: why,
-        ..
-    }) = fx.first()
-    else {
-        panic!("{fx:?}")
-    };
-    assert_eq!(*why, VoiceRefusal::UnmuteCooldown(fifth + UNMUTE_COOLDOWN));
-    assert_eq!(refused.as_ref().map(Rid::as_str), Some("u5"));
+    assert!(exec(&mut m, &a, 1, set(true), fifth).0.is_ok());
+    let (res, fx) = exec(&mut m, &a, 1, set(false), fifth);
+    assert_eq!(
+        res,
+        Err(VoiceRefusal::UnmuteCooldown(fifth + UNMUTE_COOLDOWN))
+    );
     assert!(
         m.view(&a).unwrap().muted,
         "the refused unmute changed nothing"
     );
     assert!(sfu_cmds(&fx).is_empty(), "nothing reached the SFU queue");
-    m.step(cmd(&a, 1, "l", VoiceCommand::Leave), fifth);
+    let _ = exec(&mut m, &a, 1, VoiceCommand::Leave, fifth);
     active(&mut m, &a, fifth);
-    m.step(cmd(&a, 1, "m", set(true)), fifth + ms(1));
-    let fx = m.step(cmd(&a, 1, "u6", set(false)), fifth + ms(9_999));
+    let _ = exec(&mut m, &a, 1, set(true), fifth + ms(1));
+    let (res, _) = exec(&mut m, &a, 1, set(false), fifth + ms(9_999));
     assert_eq!(
-        refusal(&fx),
-        Some(VoiceRefusal::UnmuteCooldown(fifth + UNMUTE_COOLDOWN))
+        res,
+        Err(VoiceRefusal::UnmuteCooldown(fifth + UNMUTE_COOLDOWN))
     );
-    let fx = m.step(cmd(&a, 1, "u7", set(false)), fifth + ms(10_000));
-    assert_eq!(refusal(&fx), None);
+    let (res, _) = exec(&mut m, &a, 1, set(false), fifth + ms(10_000));
+    assert!(res.is_ok());
     assert!(!m.view(&a).unwrap().muted);
 }
 
@@ -376,33 +323,22 @@ fn the_sixth_join_within_15_s_starts_a_15_s_cooldown() {
     let ms = Duration::from_millis;
     for i in 0..5 {
         let at = t0 + ms(i * 100);
-        let fx = m.step(cmd(&a, 1, "j", join()), at);
-        assert_eq!(refusal(&fx), None, "join {i}");
-        m.step(cmd(&a, 1, "l", VoiceCommand::Leave), at);
+        assert!(exec(&mut m, &a, 1, join(), at).0.is_ok(), "join {i}");
+        let _ = exec(&mut m, &a, 1, VoiceCommand::Leave, at);
     }
-    let fx = m.step(cmd(&a, 1, "j6", join()), t0 + ms(1_000));
-    let Some(VoiceEffect::Refused {
-        rid: refused,
-        refusal: why,
-        ..
-    }) = fx.first()
-    else {
-        panic!("{fx:?}")
-    };
+    let (res, fx) = exec(&mut m, &a, 1, join(), t0 + ms(1_000));
     let ends = t0 + ms(1_000) + JOIN_COOLDOWN;
-    assert_eq!(*why, VoiceRefusal::JoinCooldown(ends));
-    assert_eq!(refused.as_ref().map(Rid::as_str), Some("j6"));
-    assert_eq!(fx.len(), 1, "no session, no SFU command");
+    assert_eq!(res, Err(VoiceRefusal::JoinCooldown(ends)));
+    assert!(fx.is_empty(), "no session, no SFU command");
     assert_eq!(m.view(&a), None);
-    assert_eq!(
-        refusal(&m.step(cmd(&b, 1, "jb", join()), t0 + ms(1_000))),
-        None,
+    assert!(
+        exec(&mut m, &b, 1, join(), t0 + ms(1_000)).0.is_ok(),
         "another Member joins freely"
     );
-    let fx = m.step(cmd(&a, 1, "j4", join()), t0 + ms(15_999));
-    assert_eq!(refusal(&fx), Some(VoiceRefusal::JoinCooldown(ends)));
-    let fx = m.step(cmd(&a, 1, "j5", join()), t0 + ms(16_000));
-    assert_eq!(refusal(&fx), None);
+    let (res, _) = exec(&mut m, &a, 1, join(), t0 + ms(15_999));
+    assert_eq!(res, Err(VoiceRefusal::JoinCooldown(ends)));
+    let (res, _) = exec(&mut m, &a, 1, join(), t0 + ms(16_000));
+    assert!(res.is_ok());
     assert!(m.view(&a).is_some());
 }
 
@@ -412,17 +348,20 @@ fn a_refused_join_in_a_session_counts_toward_the_cooldown() {
     let a = user(1);
     let t0 = Instant::now();
     let mut m = VoiceMachine::new(caps(25));
-    m.step(cmd(&a, 1, "j1", join()), t0);
-    let fx = m.step(cmd(&a, 1, "j2", join()), t0);
-    assert_eq!(refusal(&fx), Some(VoiceRefusal::AlreadyInVoice));
-    for i in 3..JOIN_LIMIT {
-        let fx = m.step(cmd(&a, 1, &format!("j{i}"), join()), t0);
-        assert_eq!(refusal(&fx), Some(VoiceRefusal::AlreadyInVoice));
-    }
-    let fx = m.step(cmd(&a, 1, "j6", join()), t0);
+    let _ = exec(&mut m, &a, 1, join(), t0);
     assert_eq!(
-        refusal(&fx),
-        Some(VoiceRefusal::JoinCooldown(t0 + JOIN_COOLDOWN))
+        exec(&mut m, &a, 1, join(), t0).0,
+        Err(VoiceRefusal::AlreadyInVoice)
+    );
+    for _ in 3..JOIN_LIMIT {
+        assert_eq!(
+            exec(&mut m, &a, 1, join(), t0).0,
+            Err(VoiceRefusal::AlreadyInVoice)
+        );
+    }
+    assert_eq!(
+        exec(&mut m, &a, 1, join(), t0).0,
+        Err(VoiceRefusal::JoinCooldown(t0 + JOIN_COOLDOWN))
     );
 }
 
@@ -453,45 +392,50 @@ fn watch_needs_a_streaming_share_of_someone_else() {
     let mut m = VoiceMachine::new(caps(25));
     let (a, b, c) = (user(1), user(2), user(3));
     let now = Instant::now();
-    let fx = m.step(cmd(&b, 1, "w0", watch(&a)), now);
-    assert_eq!(refusal(&fx), Some(VoiceRefusal::NotInVoice));
+    assert_eq!(
+        exec(&mut m, &b, 1, watch(&a), now).0,
+        Err(VoiceRefusal::NotInVoice)
+    );
     let va = active(&mut m, &a, now);
     let vb = active(&mut m, &b, now);
-    let fx = m.step(cmd(&b, 1, "w1", watch(&a)), now);
     assert_eq!(
-        refusal(&fx),
-        Some(VoiceRefusal::ShareNotAvailable),
+        exec(&mut m, &b, 1, watch(&a), now).0,
+        Err(VoiceRefusal::ShareNotAvailable),
         "not sharing"
     );
-    m.step(cmd(&a, 1, "s", share_start()), now);
-    let fx = m.step(cmd(&b, 1, "w2", watch(&a)), now);
+    let _ = exec(&mut m, &a, 1, share_start(), now);
     assert_eq!(
-        refusal(&fx),
-        Some(VoiceRefusal::ShareNotAvailable),
+        exec(&mut m, &b, 1, watch(&a), now).0,
+        Err(VoiceRefusal::ShareNotAvailable),
         "Pending"
     );
     m.step(video_started(&a, va), now);
-    let fx = m.step(cmd(&a, 1, "w3", watch(&a)), now);
-    assert_eq!(refusal(&fx), Some(VoiceRefusal::WatchSelf), "self");
-    let fx = m.step(cmd(&b, 1, "w4", watch(&a)), now);
-    assert_eq!(frames(&fx), [("ACK", Some("w4".into()))]);
+    assert_eq!(
+        exec(&mut m, &a, 1, watch(&a), now).0,
+        Err(VoiceRefusal::WatchSelf),
+        "self"
+    );
+    let (res, fx) = exec(&mut m, &b, 1, watch(&a), now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert_eq!(
         sfu_cmds(&fx),
         [&sfu_cmd(&b, vb, SfuOp::Watch { sharer: a.clone() })]
     );
     assert_eq!(m.watching(&b), Some(&a));
-    let fx = m.step(cmd(&b, 1, "w5", watch(&c)), now);
-    assert_eq!(refusal(&fx), Some(VoiceRefusal::ShareNotAvailable));
+    assert_eq!(
+        exec(&mut m, &b, 1, watch(&c), now).0,
+        Err(VoiceRefusal::ShareNotAvailable)
+    );
     assert_eq!(
         m.watching(&b),
         Some(&a),
         "a refused Watch keeps the old one"
     );
-    let fx = m.step(cmd(&b, 1, "u1", VoiceCommand::Unwatch), now);
-    assert_eq!(frames(&fx), [("ACK", Some("u1".into()))]);
+    let (res, fx) = exec(&mut m, &b, 1, VoiceCommand::Unwatch, now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert_eq!(sfu_cmds(&fx).len(), 1);
-    let fx = m.step(cmd(&b, 1, "u2", VoiceCommand::Unwatch), now);
-    assert_eq!(frames(&fx), [("ACK", Some("u2".into()))]);
+    let (res, fx) = exec(&mut m, &b, 1, VoiceCommand::Unwatch, now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert!(sfu_cmds(&fx).is_empty());
     assert_eq!(m.watching(&b), None);
 }
@@ -503,22 +447,22 @@ fn stopping_a_share_or_leaving_voice_ends_it_for_every_viewer() {
     let now = Instant::now();
     let va = active(&mut m, &a, now);
     active(&mut m, &b, now);
-    m.step(cmd(&a, 1, "s", share_start()), now);
+    let _ = exec(&mut m, &a, 1, share_start(), now);
     m.step(video_started(&a, va), now);
-    m.step(cmd(&b, 1, "w", watch(&a)), now);
-    let fx = m.step(cmd(&a, 1, "x", VoiceCommand::ShareStop), now);
+    let _ = exec(&mut m, &b, 1, watch(&a), now);
+    let (res, fx) = exec(&mut m, &a, 1, VoiceCommand::ShareStop, now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert!(changed(&fx, &a), "everyone sees the share end");
     assert_eq!(sfu_cmds(&fx), [&sfu_cmd(&a, va, SfuOp::StopShare)]);
-    assert_eq!(frames(&fx), [("ACK", Some("x".into()))]);
     assert_eq!(m.view(&a).unwrap().screen_share, None);
     assert_eq!(m.watching(&b), None);
-    let fx = m.step(cmd(&a, 1, "x2", VoiceCommand::ShareStop), now);
-    assert_eq!(frames(&fx), [("ACK", Some("x2".into()))]);
+    let (res, fx) = exec(&mut m, &a, 1, VoiceCommand::ShareStop, now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert!(sfu_cmds(&fx).is_empty());
-    m.step(cmd(&a, 1, "s2", share_start()), now);
+    let _ = exec(&mut m, &a, 1, share_start(), now);
     m.step(video_started(&a, va), now);
-    m.step(cmd(&b, 1, "w2", watch(&a)), now);
-    let fx = m.step(cmd(&a, 1, "l", VoiceCommand::Leave), now);
+    let _ = exec(&mut m, &b, 1, watch(&a), now);
+    let (_, fx) = exec(&mut m, &a, 1, VoiceCommand::Leave, now);
     assert_eq!(sfu_cmds(&fx), [&sfu_cmd(&a, va, SfuOp::Leave)]);
     assert_eq!(m.watching(&b), None);
     assert_eq!(m.view(&a), None);
@@ -532,8 +476,8 @@ fn a_share_still_pending_at_its_watchdog_ends_the_session_and_frees_the_slot() {
     let va = active(&mut m, &a, now);
     let vb = active(&mut m, &b, now);
     assert_eq!(m.next_deadline(), None);
-    m.step(cmd(&a, 1, "s", share_start()), now);
-    m.step(cmd(&b, 1, "s", share_start()), now);
+    let _ = exec(&mut m, &a, 1, share_start(), now);
+    let _ = exec(&mut m, &b, 1, share_start(), now);
     m.step(video_started(&b, vb), now);
     assert_eq!(m.sharers(), 2);
     assert_eq!(m.next_deadline(), Some(now + SHARE_WATCHDOG));
@@ -545,14 +489,10 @@ fn a_share_still_pending_at_its_watchdog_ends_the_session_and_frees_the_slot() {
     assert!(fx.is_empty());
     let fx = m.step(VoiceInput::Tick, now + SHARE_WATCHDOG);
     assert_eq!(sfu_cmds(&fx), [&sfu_cmd(&a, va, SfuOp::Leave)]);
-    assert!(frames(&fx).contains(&("VOICE_ENDED", None)), "{fx:?}");
     assert!(
-        fx.iter().any(|e| matches!(
-            e,
-            VoiceEffect::Refused {
-                refusal: VoiceRefusal::ShareTimeout,
-                ..
-            }
+        notices(&fx).iter().any(|n| matches!(
+            n,
+            VoiceNotice::VoiceEnded(e) if e.reason == VoiceEndReason::Timeout
         )),
         "{fx:?}"
     );
@@ -568,6 +508,22 @@ fn source(width: u32, height: u32) -> SourceSize {
     }
 }
 
+fn share_source(size: SourceSize) -> VoiceCommand {
+    VoiceCommand::ShareUpdate {
+        audio: None,
+        source: Some(size),
+        drawing: None,
+    }
+}
+
+fn drawing(on: bool) -> VoiceCommand {
+    VoiceCommand::ShareUpdate {
+        audio: None,
+        source: None,
+        drawing: Some(on),
+    }
+}
+
 #[test]
 fn every_share_start_gets_a_new_id_and_a_source_report_shows_in_the_entity() {
     let mut m = VoiceMachine::new(caps(25));
@@ -576,15 +532,10 @@ fn every_share_start_gets_a_new_id_and_a_source_report_shows_in_the_entity() {
     let va = active(&mut m, &a, now);
     let entity = |m: &VoiceMachine| m.view(&a).unwrap().screen_share;
 
-    m.step(cmd(&a, 1, "s1", share_start()), now);
-    m.step(cmd(&a, 1, "s1b", share_start()), now);
-    let report = |size| VoiceInput::Cmd {
-        user: a.clone(),
-        conn: ConnId(1),
-        rid: None,
-        cmd: VoiceCommand::ShareSource(size),
-    };
-    let fx = m.step(report(source(1920, 1080)), now);
+    let _ = exec(&mut m, &a, 1, share_start(), now);
+    let _ = exec(&mut m, &a, 1, share_start(), now);
+    let (res, fx) = exec(&mut m, &a, 1, share_source(source(1920, 1080)), now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert!(!changed(&fx, &a), "Pending shares stay private: {fx:?}");
     assert!(
         sfu_cmds(&fx).iter().any(|c| c.op
@@ -598,27 +549,26 @@ fn every_share_start_gets_a_new_id_and_a_source_report_shows_in_the_entity() {
     assert_eq!(first.source, Some(source(1920, 1080)));
     assert_eq!(first.drawing, None);
 
-    let fx = m.step(report(source(1280, 720)), now);
+    let (res, fx) = exec(&mut m, &a, 1, share_source(source(1280, 720)), now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert!(changed(&fx, &a), "a new size is announced");
     assert_eq!(entity(&m).unwrap().source, Some(source(1280, 720)));
     assert_eq!(entity(&m).unwrap().share_id, first.share_id);
-    let fx = m.step(report(source(1280, 720)), now);
+    let (res, fx) = exec(&mut m, &a, 1, share_source(source(1280, 720)), now);
+    assert_eq!(res, Ok(VoiceOutcome::Empty));
     assert!(fx.is_empty(), "the same size is not");
 
-    m.step(cmd(&a, 1, "x", VoiceCommand::ShareStop), now);
-    assert!(
-        m.step(report(source(800, 600)), now).is_empty(),
+    let _ = exec(&mut m, &a, 1, VoiceCommand::ShareStop, now);
+    assert_eq!(
+        exec(&mut m, &a, 1, share_source(source(800, 600)), now).0,
+        Err(VoiceRefusal::ShareNotAvailable),
         "no share to apply it to"
     );
-    m.step(cmd(&a, 1, "s2", share_start()), now);
+    let _ = exec(&mut m, &a, 1, share_start(), now);
     m.step(video_started(&a, va), now);
     let second = entity(&m).unwrap();
     assert_ne!(second.share_id, first.share_id);
     assert_eq!(second.source, None, "the new share has reported nothing");
-}
-
-fn drawing(on: bool) -> VoiceCommand {
-    VoiceCommand::SetDrawing(on)
 }
 
 fn sfu_drawing_ops(fx: &[VoiceEffect]) -> Vec<Option<(ShareId, DrawingEpoch)>> {
@@ -650,9 +600,9 @@ impl Board {
         let va = active(&mut m, &a, now);
         active(&mut m, &b, now);
         active(&mut m, &c, now);
-        m.step(cmd(&a, 1, "s", share_start()), now);
+        let _ = exec(&mut m, &a, 1, share_start(), now);
         m.step(video_started(&a, va), now);
-        m.step(cmd(&b, 1, "w", watch(&a)), now);
+        let _ = exec(&mut m, &b, 1, watch(&a), now);
         Board { m, now, a, b, d }
     }
 
@@ -660,12 +610,12 @@ impl Board {
         self.m.view(&self.a).unwrap().screen_share.unwrap()
     }
 
-    fn set_drawing(&mut self, on: bool) -> Vec<VoiceEffect> {
-        self.m.step(cmd(&self.a, 1, "d", drawing(on)), self.now)
+    fn set_drawing(&mut self, on: bool) -> (Result<VoiceOutcome, VoiceRefusal>, Vec<VoiceEffect>) {
+        exec(&mut self.m, &self.a, 1, drawing(on), self.now)
     }
 
     fn epoch(&mut self) -> DrawingEpoch {
-        self.set_drawing(true);
+        self.set_drawing(true).0.unwrap();
         self.share().drawing.expect("drawing is on")
     }
 }
@@ -675,42 +625,39 @@ fn drawing_toggles_and_source_changes_advance_epoch_and_sync_sfu() {
     let mut t = Board::new();
     let a = t.a.clone();
 
-    let fx = t.set_drawing(true);
+    let (res, fx) = t.set_drawing(true);
+    res.unwrap();
     let first = t.share().drawing.expect("drawing is on");
     assert!(changed(&fx, &a));
     assert_eq!(sfu_drawing_ops(&fx), [Some((t.share().share_id, first))]);
 
-    let fx = t.set_drawing(false);
+    let (res, fx) = t.set_drawing(false);
+    res.unwrap();
     assert!(changed(&fx, &a), "viewers learn drawing went off");
     assert_eq!(t.share().drawing, None);
     assert_eq!(sfu_drawing_ops(&fx), [None]);
 
     let second = t.epoch();
     assert_ne!(second, first, "off and on advances the epoch");
-    let fx = t.set_drawing(true);
+    let (res, fx) = t.set_drawing(true);
+    res.unwrap();
     assert!(!changed(&fx, &a), "drawing was already on");
     assert!(sfu_drawing_ops(&fx).is_empty());
     assert_eq!(t.share().drawing, Some(second), "and the epoch stays");
 
-    let fx = t.m.step(
-        VoiceInput::Cmd {
-            user: a.clone(),
-            conn: ConnId(1),
-            rid: None,
-            cmd: VoiceCommand::ShareSource(source(1920, 1080)),
-        },
-        t.now,
-    );
+    let (res, fx) = exec(&mut t.m, &a, 1, share_source(source(1920, 1080)), t.now);
+    res.unwrap();
     assert!(changed(&fx, &a));
     let third = t.share().drawing.expect("still on");
     assert_ne!(third, second, "a new source size advances the epoch");
     assert_eq!(sfu_drawing_ops(&fx), [Some((t.share().share_id, third))]);
 
     let old_id = t.share().share_id;
-    t.m.step(cmd(&a, 1, "x", VoiceCommand::ShareStop), t.now);
-    t.m.step(cmd(&a, 1, "s2", share_start()), t.now);
+    let _ = exec(&mut t.m, &a, 1, VoiceCommand::ShareStop, t.now);
+    let _ = exec(&mut t.m, &a, 1, share_start(), t.now);
     // Turning drawing on before video arrives syncs once video starts.
-    let fx = t.set_drawing(true);
+    let (res, fx) = t.set_drawing(true);
+    res.unwrap();
     assert!(
         sfu_drawing_ops(&fx).is_empty(),
         "pending share does not sync yet"
@@ -728,17 +675,17 @@ fn drawing_toggles_and_source_changes_advance_epoch_and_sync_sfu() {
 fn only_the_sharer_sets_drawing() {
     let mut t = Board::new();
     let (b, d) = (t.b.clone(), t.d.clone());
-    let fx = t.m.step(cmd(&b, 1, "d1", drawing(true)), t.now);
     assert_eq!(
-        refusal(&fx),
-        Some(VoiceRefusal::ShareNotAvailable),
+        exec(&mut t.m, &b, 1, drawing(true), t.now).0,
+        Err(VoiceRefusal::ShareNotAvailable),
         "no share of their own"
     );
-    let fx = t.m.step(cmd(&d, 1, "d2", drawing(true)), t.now);
-    assert_eq!(refusal(&fx), Some(VoiceRefusal::NotInVoice));
+    assert_eq!(
+        exec(&mut t.m, &d, 1, drawing(true), t.now).0,
+        Err(VoiceRefusal::NotInVoice)
+    );
     assert_eq!(t.share().drawing, None);
-    let fx = t.set_drawing(true);
-    assert_eq!(frames(&fx), [("ACK", Some("d".into()))]);
+    assert_eq!(t.set_drawing(true).0, Ok(VoiceOutcome::Empty));
 }
 
 #[derive(Debug, Clone)]
@@ -789,80 +736,61 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn input(op: &Op) -> (VoiceInput, Option<&'static str>, u64) {
-    let rid_ = Some("r1");
+fn apply_op(m: &mut VoiceMachine, op: &Op, now: Instant) -> Vec<VoiceEffect> {
     match *op {
-        Op::Join(u, c, muted, deafened) => (
-            cmd(&user(u), c, "r1", VoiceCommand::Join { muted, deafened }),
-            rid_,
-            0,
-        ),
-        Op::Leave(u, c) => (cmd(&user(u), c, "r1", VoiceCommand::Leave), rid_, 0),
-        Op::Set(u, c, muted, deafened) => (
-            cmd(
+        Op::Join(u, c, muted, deafened) => {
+            exec(m, &user(u), c, VoiceCommand::Join { muted, deafened }, now).1
+        }
+        Op::Leave(u, c) => exec(m, &user(u), c, VoiceCommand::Leave, now).1,
+        Op::Set(u, c, muted, deafened) => {
+            exec(
+                m,
                 &user(u),
                 c,
-                "r1",
                 VoiceCommand::SetState { muted, deafened },
-            ),
-            rid_,
-            0,
-        ),
-        Op::Speak(u, v, s) => (
-            sfu_event(&user(u), vsid(v), SfuEventKind::Speaking(s)),
-            None,
-            0,
-        ),
-        Op::Answer(u, c, v, rev) => (
-            cmd(
+                now,
+            )
+            .1
+        }
+        Op::Speak(u, v, s) => m.step(sfu_event(&user(u), vsid(v), SfuEventKind::Speaking(s)), now),
+        Op::Answer(u, c, v, rev) => {
+            exec(
+                m,
                 &user(u),
                 c,
-                "r1",
                 VoiceCommand::Answer {
                     vsid: vsid(v),
                     rev,
                     sdp: Sdp::new("v=0"),
                 },
-            ),
-            None,
-            0,
+                now,
+            )
+            .1
+        }
+        Op::Offer(u, v, rev) => m.step(offer(&user(u), vsid(v), rev), now),
+        Op::Connected(u, v) => m.step(sfu_event(&user(u), vsid(v), SfuEventKind::Connected), now),
+        Op::Lost(u, v) => m.step(sfu_event(&user(u), vsid(v), SfuEventKind::Lost), now),
+        Op::Failed(u, v, fatal) => m.step(
+            sfu_event(&user(u), vsid(v), SfuEventKind::NegotiationFailed { fatal }),
+            now,
         ),
-        Op::Offer(u, v, rev) => (offer(&user(u), vsid(v), rev), None, 0),
-        Op::Connected(u, v) => (
-            sfu_event(&user(u), vsid(v), SfuEventKind::Connected),
-            None,
-            0,
-        ),
-        Op::Lost(u, v) => (sfu_event(&user(u), vsid(v), SfuEventKind::Lost), None, 0),
-        Op::Failed(u, v, fatal) => (
-            sfu_event(
-                &user(u),
-                vsid(v),
-                SfuEventKind::NegotiationFailed { rid: None, fatal },
-            ),
-            None,
-            0,
-        ),
-        Op::Gone(u, c) => (
+        Op::Gone(u, c) => m.step(
             VoiceInput::ConnGone {
                 user: user(u),
                 conn: ConnId(c),
                 reason: VoiceEndReason::ConnectionLost,
             },
-            None,
-            0,
+            now,
         ),
-        Op::Tick(secs) => (VoiceInput::Tick, None, secs),
-        Op::ShareStart(u, c) => (cmd(&user(u), c, "r1", share_start()), rid_, 0),
-        Op::ShareStop(u, c) => (cmd(&user(u), c, "r1", VoiceCommand::ShareStop), rid_, 0),
-        Op::VideoStarted(u, v) => (video_started(&user(u), vsid(v)), None, 0),
-        Op::Watch(u, c, s) => (cmd(&user(u), c, "r1", watch(&user(s))), rid_, 0),
-        Op::Unwatch(u, c) => (cmd(&user(u), c, "r1", VoiceCommand::Unwatch), rid_, 0),
-        Op::Restart(u, c, v) => (
-            cmd(&user(u), c, "r1", VoiceCommand::Restart { vsid: vsid(v) }),
-            rid_,
-            0,
-        ),
+        Op::Tick(_) => m.step(VoiceInput::Tick, now),
+        Op::ShareStart(u, c) => exec(m, &user(u), c, share_start(), now).1,
+        Op::ShareStop(u, c) => exec(m, &user(u), c, VoiceCommand::ShareStop, now).1,
+        Op::VideoStarted(u, v) => m.step(video_started(&user(u), vsid(v)), now),
+        Op::Watch(u, c, s) => exec(m, &user(u), c, watch(&user(s)), now).1,
+        Op::Unwatch(u, c) => exec(m, &user(u), c, VoiceCommand::Unwatch, now).1,
+        Op::Restart(u, c, v) => {
+            exec(m, &user(u), c, VoiceCommand::Restart { vsid: vsid(v) }, now).1
+        }
     }
 }
 
@@ -870,8 +798,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
     /// Invariants: `voice` present iff a session; deafened ⇒ muted; speaking ⇒ Active ∧ ¬muted; SFU
-    /// commands only for the current or a just-ended generation; exactly one terminal frame for
-    /// every Join, Leave and State command.
+    /// commands only for the current or a just-ended generation; participant and sharer caps hold.
     #[test]
     fn invariants_hold_over_any_input_sequence(ops in proptest::collection::vec(op(), 1..60)) {
         // Three users and caps below that, so both caps bind and the asserts below can fail.
@@ -882,12 +809,13 @@ proptest! {
         active(&mut m, &user(1), t0);
         let mut elapsed = 0u64;
         for op in &ops {
-            let (input, terminal_rid, advance) = input(op);
-            elapsed += advance;
+            if let Op::Tick(secs) = *op {
+                elapsed += secs;
+            }
             let now = t0 + Duration::from_secs(elapsed);
             let before: HashMap<UserId, VoiceSessionId> =
                 m.sessions.iter().map(|(u, s)| (u.clone(), s.id)).collect();
-            let fx = m.step(input, now);
+            let fx = apply_op(&mut m, op, now);
             for u in 0..3 {
                 let u = user(u);
                 let view = m.view(&u);
@@ -917,13 +845,6 @@ proptest! {
                         "{:?} for a session that is not the current Active one", c
                     );
                 }
-            }
-            if let Some(r) = terminal_rid {
-                let terminal = frames(&fx)
-                    .into_iter()
-                    .filter(|(k, rid)| (*k == "ACK" || *k == "ERROR") && rid.as_deref() == Some(r))
-                    .count();
-                prop_assert_eq!(terminal, 1, "{:?} -> {:?}", op, fx);
             }
             prop_assert!(m.participants() <= 2);
             prop_assert!(m.sharers() <= 1);

@@ -26,16 +26,12 @@ unicode-segmentation = "=1.14.0"
 gpui-fast-wgpu = "=0.1.22"
 tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "fs", "io-util"] }
 tokio-util = { version = "=0.7.20", features = ["rt"] }
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws", "tracing", "matched-path"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "tracing", "matched-path"] }
 tower-http = { version = "=0.7.1", features = ["trace", "timeout", "limit", "fs", "catch-panic"] }
 # The trait that `tower-http` services implement, needed to call `ServeFile`.
 tower-service = "0.3"
 redb = "=5.0.1"
 ciborium = "=0.2.2"
-# The server names tungstenite's error type to tell a protocol violation from a lost peer; it is
-# the same 0.29 that axum's `ws` feature already builds.
-tungstenite = { version = "=0.29.0", default-features = false }
-tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 # `http2`: a Lobby behind Caddy serves every request over one warm connection, kept alive by pings.
 # `rustls-no-provider`: keep `rustls-graviola` as the one rustls provider (no ring or aws-lc).
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "json", "query", "stream"] }
@@ -68,7 +64,7 @@ lettre = { version = "=0.11.26", default-features = false, features = ["builder"
 rustls-graviola = "=0.4.6"
 # Underlying crypto library of rustls-graviola, used directly by `lobby-push` for RS256 JWTs.
 graviola = "=0.4.6"
-# For reqwest/tungstenite's rustls config, outbound push POSTs and the tests' STARTTLS SMTP sink.
+# For reqwest's rustls config, outbound push POSTs and the tests' STARTTLS SMTP sink.
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["logging", "tls12"] }
 rustls-pki-types = "=1.16.0"
 # Already in the graph through axum; used directly by `lobby-server` for outbound push POSTs
@@ -78,8 +74,7 @@ http = "=1.6.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.1", features = ["client", "http1"] }
 hyper-util = { version = "=0.1.22", features = ["tokio"] }
-# Android HTTPS uses webpki-roots (the version tokio-tungstenite already builds), avoiding JNI
-# verifier setup for reqwest.
+# Android HTTPS uses webpki-roots, avoiding JNI verifier setup for reqwest.
 webpki-roots = "=1.0.12"
 # Matches Gobley 0.3.7's bindgen version for the mobile FFI crate.
 uniffi = "=0.29.4"

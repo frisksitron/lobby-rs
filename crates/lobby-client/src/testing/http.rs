@@ -38,7 +38,7 @@ pub(super) fn bearer_of(head: &str) -> String {
 
 pub(super) fn envelope(code: ErrorCode, message: &str) -> Vec<u8> {
     serde_json::to_vec(&ErrorEnvelope {
-        error: ErrorBody::new(code, message, None),
+        error: ErrorBody::new(code, message),
     })
     .expect("envelope serializes")
 }

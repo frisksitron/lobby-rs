@@ -29,7 +29,6 @@ mod tiers;
 mod tokens;
 mod uploads;
 mod voice;
-mod ws;
 
 #[cfg(feature = "test-support")]
 pub mod testing;

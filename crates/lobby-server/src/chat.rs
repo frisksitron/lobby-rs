@@ -6,9 +6,8 @@ use axum::{
     http::StatusCode,
 };
 use lobby_protocol::{
-    ErrorCode, Message, MessageDelete, MessageEdit, MessageId, MessagePage, MessageSend,
-    ReactionSet, RestMessageSend, Rid, UserId, content, limits,
-    routes::{HistoryQuery, SearchQuery},
+    ErrorCode, HistoryQuery, Message, MessageId, MessagePage, RestMessageSend, Rid, SearchQuery,
+    UserId, content, limits,
 };
 use tokio::time::Instant;
 use tracing::debug;
@@ -19,15 +18,14 @@ use crate::{
     domain::WriteError,
     error::{ApiError, AppJson, AppPath},
     server::App,
-    tiers::ConnId,
 };
 
-/// `MESSAGE_SEND` rids become nonces, so they must be long and random.
+/// Message nonces must be long and random for idempotent sends.
 const NONCE_LEN: std::ops::RangeInclusive<usize> = 16..=64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChatError {
-    #[error("MESSAGE_SEND needs a rid of 16-64 characters")]
+    #[error("Message nonce must be 16-64 characters")]
     BadNonce,
     #[error("Too many attachments")]
     TooManyAttachments,
@@ -112,29 +110,8 @@ impl From<ChatError> for ApiError {
     }
 }
 
-pub async fn send(
-    app: &App,
-    user: &UserId,
-    conn: ConnId,
-    rid: Option<&Rid>,
-    cmd: MessageSend,
-) -> Result<(), ChatError> {
-    let valid = validate_send(app, user, rid, cmd.content, cmd.attachment_ids)?;
-    app.domain
-        .send_message(
-            user.clone(),
-            conn,
-            valid.nonce,
-            valid.content,
-            valid.attachments,
-            cmd.reply_to,
-        )
-        .await?;
-    Ok(())
-}
-
-pub async fn edit(app: &App, user: &UserId, cmd: MessageEdit) -> Result<(), ChatError> {
-    if cmd.content.chars().count() > limits::MESSAGE_MAX_CHARS {
+async fn edit(app: &App, user: &UserId, id: MessageId, content: String) -> Result<(), ChatError> {
+    if content.chars().count() > limits::MESSAGE_MAX_CHARS {
         return Err(ChatError::TooLong);
     }
     if app.limits.enabled() {
@@ -142,25 +119,22 @@ pub async fn edit(app: &App, user: &UserId, cmd: MessageEdit) -> Result<(), Chat
             .try_send_slot(user, Instant::now())
             .map_err(ChatError::RateLimited)?;
     }
-    if cmd.content.trim().is_empty() {
+    if content.trim().is_empty() {
         return Err(ChatError::Empty);
     }
-    content::parse(&cmd.content)?;
-    app.domain
-        .edit_message(user.clone(), cmd.message_id, cmd.content)
-        .await?;
+    content::parse(&content)?;
+    app.domain.edit_message(user.clone(), id, content).await?;
     Ok(())
 }
 
-pub async fn delete(app: &App, user: &UserId, cmd: MessageDelete) -> Result<(), ChatError> {
-    app.domain
-        .delete_message(user.clone(), cmd.message_id)
-        .await?;
-    Ok(())
-}
-
-pub async fn react(app: &App, user: &UserId, cmd: ReactionSet) -> Result<(), ChatError> {
-    let emoji = cmd.emoji.trim();
+async fn react(
+    app: &App,
+    user: &UserId,
+    id: MessageId,
+    raw_emoji: &str,
+    active: bool,
+) -> Result<(), ChatError> {
+    let emoji = raw_emoji.trim();
     if emoji.is_empty()
         || emoji.len() > limits::REACTION_EMOJI_MAX_BYTES
         || emoji.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -173,7 +147,7 @@ pub async fn react(app: &App, user: &UserId, cmd: ReactionSet) -> Result<(), Cha
             .map_err(ChatError::RateLimited)?;
     }
     app.domain
-        .set_reaction(user.clone(), cmd.message_id, emoji.to_owned(), cmd.active)
+        .set_reaction(user.clone(), id, emoji.to_owned(), active)
         .await?;
     Ok(())
 }
@@ -260,15 +234,7 @@ pub async fn edit_rest(
     AppPath(id): AppPath<MessageId>,
     AppJson(cmd): AppJson<lobby_protocol::generated::MessageEdit>,
 ) -> Result<StatusCode, ApiError> {
-    edit(
-        &app,
-        &who.user,
-        MessageEdit {
-            message_id: id,
-            content: cmd.content,
-        },
-    )
-    .await?;
+    edit(&app, &who.user, id, cmd.content).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -277,7 +243,7 @@ pub async fn delete_rest(
     AuthUser(who): AuthUser,
     AppPath(id): AppPath<MessageId>,
 ) -> Result<StatusCode, ApiError> {
-    delete(&app, &who.user, MessageDelete { message_id: id }).await?;
+    app.domain.delete_message(who.user, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -287,16 +253,7 @@ pub async fn react_rest(
     AppPath(id): AppPath<MessageId>,
     AppJson(cmd): AppJson<lobby_protocol::generated::ReactionSet>,
 ) -> Result<StatusCode, ApiError> {
-    react(
-        &app,
-        &who.user,
-        ReactionSet {
-            message_id: id,
-            emoji: cmd.emoji.as_str().to_owned(),
-            active: cmd.active,
-        },
-    )
-    .await?;
+    react(&app, &who.user, id, cmd.emoji.as_str(), cmd.active).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

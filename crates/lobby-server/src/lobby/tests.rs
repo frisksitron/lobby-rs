@@ -1,6 +1,8 @@
 use futures_util::FutureExt as _;
 use lobby_protocol::{
-    AuthorRef, ChatEvent, Message, MessageId, Quality, ShareStart, UnixMs, Username, VoiceSessionId,
+    AuthorRef, ChatEvent, Message, MessageId, Quality, ShareStart, UnixMs, Username,
+    VoiceSessionId,
+    generated::{ClosedReason, SseEvent},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -19,15 +21,20 @@ fn profile(name: &str) -> Profile {
 
 struct TestConn {
     id: ConnId,
-    rx: mpsc::Receiver<Utf8Bytes>,
+    session: SessionId,
+    initial: Vec<SseFrame>,
+    rx: mpsc::Receiver<SseFrame>,
     kick: Kick,
 }
 
 impl TestConn {
-    fn frames(&mut self) -> Vec<ServerMsg> {
+    fn events(&mut self) -> Vec<SseEvent> {
         let mut out = Vec::new();
+        for f in std::mem::take(&mut self.initial) {
+            out.push(SseEvent::decode(f.event, &f.data).unwrap().unwrap());
+        }
         while let Ok(f) = self.rx.try_recv() {
-            out.push(ServerMsg::decode(f.as_str()).unwrap());
+            out.push(SseEvent::decode(f.event, &f.data).unwrap().unwrap());
         }
         out
     }
@@ -37,13 +44,7 @@ fn no_history(lobby: &Lobby) -> SyncRead {
     let cursor = lobby.lock().cursor;
     SyncRead {
         cursor,
-        sync: ReadySync::Snapshot {
-            page: lobby_protocol::MessagePage {
-                messages: Vec::new(),
-                has_more: false,
-                cursor,
-            },
-        },
+        sync: SyncMode::Reset,
     }
 }
 
@@ -61,36 +62,45 @@ fn connect_session(
 ) -> TestConn {
     let (tx, rx) = mpsc::channel(queue);
     let kick = Kick::child_of(&CancellationToken::new());
-    let ephemeral = InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
-    lobby
-        .register(
+    let ephemeral = SseEphemeralQueue::new(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
+    let heartbeat = Arc::new(SseHeartbeat::new(Instant::now(), UnixMs(i64::MAX)));
+    let reg = lobby
+        .register_sse(
             user,
-            Conn {
+            SseConn {
                 id: ConnId(id),
                 session: SessionId(session),
                 tx,
                 ephemeral,
+                heartbeat,
                 kick: kick.clone(),
                 auth_epoch: lobby.auth_epoch(),
             },
             presence,
             no_history(lobby),
+            10_000,
         )
         .unwrap();
+    let mut initial = Vec::with_capacity(1 + reg.replay.len());
+    initial.push(reg.ready);
+    initial.extend(reg.replay);
     TestConn {
         id: ConnId(id),
+        session: SessionId(session),
+        initial,
         rx,
         kick,
     }
 }
 
 fn join_voice(lobby: &Lobby, user: &UserId, conn: &TestConn, sfu: &mut SfuInbox) -> VoiceSessionId {
-    let rid: Rid = "j1".parse().unwrap();
     let join = VoiceCommand::Join {
         muted: false,
         deafened: false,
     };
-    lobby.voice(user, conn.id, Some(rid), join, Instant::now());
+    lobby
+        .voice_rest(user, conn.session, conn.id, join, Instant::now())
+        .unwrap();
     let Some(SfuCmd {
         vsid,
         op: SfuOp::Join { .. },
@@ -108,31 +118,34 @@ fn join_voice(lobby: &Lobby, user: &UserId, conn: &TestConn, sfu: &mut SfuInbox)
     vsid
 }
 
-fn voice_of(frames: &[ServerMsg], name: &str) -> Vec<Option<lobby_protocol::VoiceState>> {
-    frames
+fn voice_of(events: &[SseEvent], name: &str) -> Vec<Option<lobby_protocol::generated::VoiceState>> {
+    events
         .iter()
-        .filter_map(|f| match f {
-            ServerMsg::MemberUpsert { member } if member.username.as_str() == name => {
-                Some(member.voice)
-            }
+        .filter_map(|e| match e {
+            SseEvent::MemberUpsert(u) if u.member.username.as_str() == name => Some(u.member.voice),
             _ => None,
         })
         .collect()
 }
 
 #[test]
-fn a_replaced_connection_gets_voice_ended_before_4009_and_the_new_one_stays() {
+fn a_replaced_connection_gets_voice_ended_before_replaced_and_the_new_one_stays() {
     let (alice, bob) = (profile("alice"), profile("bob"));
     let (lobby, mut sfu) = test_lobby(&[alice.clone(), bob.clone()]);
     let mut b = connect_session(&lobby, &bob.id, 1, 1, 64, Presence::Online);
-    b.frames();
+    b.events();
     let vsid = join_voice(&lobby, &bob.id, &b, &mut sfu);
-    b.frames();
-    // Reconnecting with the same session replaces the older socket.
+    b.events();
+    // Reconnecting with the same session replaces the older connection.
     let mut b2 = connect_session(&lobby, &bob.id, 2, 1, 64, Presence::Online);
-    let old = b.frames();
+    let old = b.events();
     assert!(
-        matches!(old.last(), Some(ServerMsg::VoiceEnded(e)) if e.reason == VoiceEndReason::Replaced && e.voice_session_id == vsid),
+        matches!(
+            old.last(),
+            Some(SseEvent::VoiceEnded(e))
+                if e.reason == lobby_protocol::generated::VoiceEndReason::Replaced
+                    && e.voice_session_id == vsid
+        ),
         "{old:?}"
     );
     assert_eq!(b.kick.reason(), CloseReason::Replaced);
@@ -144,7 +157,7 @@ fn a_replaced_connection_gets_voice_ended_before_4009_and_the_new_one_stays() {
             op: SfuOp::Leave
         })
     );
-    let ServerMsg::Ready(ready) = &b2.frames()[0] else {
+    let SseEvent::Ready(ready) = &b2.events()[0] else {
         panic!()
     };
     assert_eq!(
@@ -176,39 +189,57 @@ fn distinct_sessions_stay_connected_aggregate_presence_and_transfer_voice() {
             in_voice: 0,
         }
     );
-    let last_presence = |frames: &[ServerMsg]| {
-        frames.iter().rev().find_map(|f| match f {
-            ServerMsg::MemberUpsert { member } if member.id == bob.id => Some(member.presence),
+    let last_presence = |events: &[SseEvent]| {
+        events.iter().rev().find_map(|e| match e {
+            SseEvent::MemberUpsert(u) if u.member.id == bob.id => Some(u.member.presence),
             _ => None,
         })
     };
-    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Online));
+    assert_eq!(last_presence(&watcher.events()), Some(Presence::Online));
 
     // DND on either device wins; clearing it falls back to the highest remaining presence.
-    assert!(lobby.set_presence(&bob.id, phone.id, Presence::Dnd));
-    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Dnd));
-    assert!(lobby.set_presence(&bob.id, phone.id, Presence::Idle));
-    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Online));
+    assert!(
+        lobby
+            .set_presence_for_session(&bob.id, phone.session, phone.id, Presence::Dnd)
+            .unwrap()
+    );
+    assert_eq!(last_presence(&watcher.events()), Some(Presence::Dnd));
+    assert!(
+        lobby
+            .set_presence_for_session(&bob.id, phone.session, phone.id, Presence::Idle)
+            .unwrap()
+    );
+    assert_eq!(last_presence(&watcher.events()), Some(Presence::Online));
     // Going Idle on Desktop while Phone is already Idle moves the aggregate to Idle.
-    assert!(lobby.set_presence(&bob.id, desktop.id, Presence::Idle));
-    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Idle));
-    assert!(lobby.set_presence(&bob.id, desktop.id, Presence::Online));
-    watcher.frames();
+    assert!(
+        lobby
+            .set_presence_for_session(&bob.id, desktop.session, desktop.id, Presence::Idle)
+            .unwrap()
+    );
+    assert_eq!(last_presence(&watcher.events()), Some(Presence::Idle));
+    assert!(
+        lobby
+            .set_presence_for_session(&bob.id, desktop.session, desktop.id, Presence::Online)
+            .unwrap()
+    );
+    watcher.events();
 
     // Joining Voice on Desktop while Phone is in Voice moves Voice cleanly without kicking Phone.
     let vsid1 = join_voice(&lobby, &bob.id, &phone, &mut sfu);
-    phone.frames();
-    desktop.frames();
-    lobby.voice(
-        &bob.id,
-        desktop.id,
-        Some("j2".parse().unwrap()),
-        VoiceCommand::Join {
-            muted: false,
-            deafened: false,
-        },
-        Instant::now(),
-    );
+    phone.events();
+    desktop.events();
+    lobby
+        .voice_rest(
+            &bob.id,
+            desktop.session,
+            desktop.id,
+            VoiceCommand::Join {
+                muted: false,
+                deafened: false,
+            },
+            Instant::now(),
+        )
+        .unwrap();
     assert_eq!(
         sfu.try_recv(),
         Some(SfuCmd {
@@ -235,53 +266,58 @@ fn distinct_sessions_stay_connected_aggregate_presence_and_transfer_voice() {
     );
     assert_ne!(vsid1, vsid2);
     assert!(phone.kick.kicked().now_or_never().is_none());
-    let phone_frames = phone.frames();
+    let phone_events = phone.events();
     assert!(
-        phone_frames.iter().any(|f| matches!(
-            f,
-            ServerMsg::VoiceEnded(e)
-                if e.voice_session_id == vsid1 && e.reason == VoiceEndReason::Replaced
+        phone_events.iter().any(|e| matches!(
+            e,
+            SseEvent::VoiceEnded(ve)
+                if ve.voice_session_id == vsid1
+                    && ve.reason == lobby_protocol::generated::VoiceEndReason::Replaced
         )),
-        "{phone_frames:?}"
+        "{phone_events:?}"
     );
     assert_eq!(lobby.counts().in_voice, 1);
 
     // Kicking only Phone's session leaves Desktop connected and in Voice.
-    watcher.frames();
+    watcher.events();
     lobby.kick_session(SessionId(1));
     assert!(phone.kick.kicked().now_or_never().is_some());
     assert!(desktop.kick.kicked().now_or_never().is_none());
     lobby.unregister(&bob.id, phone.id);
     assert_eq!(lobby.counts().connections, 2);
     assert_eq!(lobby.counts().in_voice, 1);
-    assert!(watcher.frames().is_empty(), "bob stayed online on desktop");
+    assert!(watcher.events().is_empty(), "bob stayed online on desktop");
 
     // Unregistering Desktop ends Voice and finally takes Bob offline.
     lobby.unregister(&bob.id, desktop.id);
-    assert_eq!(last_presence(&watcher.frames()), Some(Presence::Offline));
+    assert_eq!(last_presence(&watcher.events()), Some(Presence::Offline));
     assert_eq!(lobby.counts().in_voice, 0);
 }
 
 fn register_with(lobby: &Lobby, user: &UserId, id: u64, epoch: u64) -> Result<(), RegisterError> {
     let (tx, _rx) = mpsc::channel(16);
-    lobby.register(
-        user,
-        Conn {
-            id: ConnId(id),
-            session: SessionId(id),
-            tx,
-            ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
-            kick: Kick::child_of(&CancellationToken::new()),
-            auth_epoch: epoch,
-        },
-        Presence::Online,
-        no_history(lobby),
-    )
+    lobby
+        .register_sse(
+            user,
+            SseConn {
+                id: ConnId(id),
+                session: SessionId(id),
+                tx,
+                ephemeral: SseEphemeralQueue::new(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
+                heartbeat: Arc::new(SseHeartbeat::new(Instant::now(), UnixMs(i64::MAX))),
+                kick: Kick::child_of(&CancellationToken::new()),
+                auth_epoch: epoch,
+            },
+            Presence::Online,
+            no_history(lobby),
+            10_000,
+        )
+        .map(|_| ())
 }
 
-/// A session revoked between IDENTIFY's auth lookup and its registration never registers; a
-/// lookup that starts after the revocation does (even with a reused session rowid), and a
-/// revocation of the whole User covers all its sessions.
+/// A session revoked between auth lookup and SSE registration never registers; a lookup that
+/// starts after the revocation does (even with a reused session rowid), and a revocation of the
+/// whole User covers all its sessions.
 #[test]
 fn a_revocation_after_the_auth_lookup_refuses_the_registration() {
     let (alice, bob) = (profile("alice"), profile("bob"));
@@ -308,8 +344,6 @@ fn a_revocation_after_the_auth_lookup_refuses_the_registration() {
         register_with(&lobby, &bob.id, 7, looked_up),
         Err(RegisterError::Revoked)
     );
-    assert!(!lobby.set_session(&bob.id, ConnId(6), SessionId(8), looked_up));
-    assert!(lobby.set_session(&alice.id, ConnId(5), SessionId(5), looked_up));
     assert_eq!(
         register_with(&lobby, &bob.id, 7, lobby.auth_epoch()),
         Ok(())
@@ -328,7 +362,9 @@ fn share_screen(
         audio: false,
         quality,
     });
-    lobby.voice(user, conn.id, None, start, Instant::now());
+    lobby
+        .voice_rest(user, conn.session, conn.id, start, Instant::now())
+        .unwrap();
     let cmd = sfu.try_recv();
     assert!(
         cmd.as_ref().is_some_and(|c| c.op
@@ -348,9 +384,9 @@ fn share_screen(
 
 /// Alice is In Voice and shares her screen, Bob watches, Carol is only connected. Removing her
 /// ends her Voice first (the watcher gets the share-ended upsert), then removes her for
-/// everyone else and closes her connection with 4006.
+/// everyone else and closes her SSE stream with `removed`.
 #[test]
-fn member_removed_ends_voice_then_removes_then_closes_4006() {
+fn member_removed_ends_voice_then_removes_then_closes_removed() {
     let (alice, bob, carol) = (profile("alice"), profile("bob"), profile("carol"));
     let (lobby, mut sfu) = test_lobby(&[bob.clone(), alice.clone(), carol.clone()]);
     let mut a = connect(&lobby, &alice.id, 1, 64);
@@ -362,7 +398,9 @@ fn member_removed_ends_voice_then_removes_then_closes_4006() {
     let watch = VoiceCommand::Watch {
         sharer: alice.id.clone(),
     };
-    lobby.voice(&bob.id, b.id, None, watch, Instant::now());
+    lobby
+        .voice_rest(&bob.id, b.session, b.id, watch, Instant::now())
+        .unwrap();
     assert!(matches!(
         sfu.try_recv(),
         Some(SfuCmd {
@@ -370,52 +408,54 @@ fn member_removed_ends_voice_then_removes_then_closes_4006() {
             ..
         })
     ));
-    let sharing = |frames: &[ServerMsg]| {
-        voice_of(frames, "alice")
+    let sharing = |events: &[SseEvent]| {
+        voice_of(events, "alice")
             .last()
-            .copied()
+            .cloned()
             .flatten()
             .and_then(|v| v.screen_share)
     };
-    assert!(sharing(&b.frames()).is_some(), "bob saw alice's share");
-    a.frames();
-    c.frames();
+    assert!(sharing(&b.events()).is_some(), "bob saw alice's share");
+    a.events();
+    c.events();
     let looked_up = lobby.auth_epoch();
 
     assert!(lobby.member_removed(&alice.id));
 
-    let mine = a.frames();
+    let mine = a.events();
     assert!(
-        matches!(mine.last(), Some(ServerMsg::VoiceEnded(e))
-            if e.reason == VoiceEndReason::Kicked && e.voice_session_id == vsid),
-        "alice's last frame is her Voice ending: {mine:?}"
+        matches!(
+            mine.last(),
+            Some(SseEvent::VoiceEnded(e))
+                if e.reason == lobby_protocol::generated::VoiceEndReason::Kicked
+                    && e.voice_session_id == vsid
+        ),
+        "alice's last event is her Voice ending: {mine:?}"
     );
     assert!(
-        !mine
-            .iter()
-            .any(|f| matches!(f, ServerMsg::MemberRemoved(_))),
+        !mine.iter().any(|e| matches!(e, SseEvent::MemberRemoved(_))),
         "alice never hears her own removal: {mine:?}"
     );
     assert_eq!(a.kick.reason(), CloseReason::Removed);
-    assert_eq!(CloseReason::Removed.code(), 4006);
-    for (who, frames) in [("bob", b.frames()), ("carol", c.frames())] {
-        let upsert = frames
+    assert_eq!(CloseReason::Removed.sse_reason(), ClosedReason::Removed);
+    for (who, events) in [("bob", b.events()), ("carol", c.events())] {
+        let upsert = events
             .iter()
-            .position(|f| matches!(f, ServerMsg::MemberUpsert { member } if member.id == alice.id))
-            .unwrap_or_else(|| panic!("{who} sees alice leave Voice: {frames:?}"));
-        let ServerMsg::MemberUpsert { member } = &frames[upsert] else {
+            .position(|e| matches!(e, SseEvent::MemberUpsert(u) if u.member.id == alice.id))
+            .unwrap_or_else(|| panic!("{who} sees alice leave Voice: {events:?}"));
+        let SseEvent::MemberUpsert(u) = &events[upsert] else {
             unreachable!()
         };
-        assert_eq!(member.voice, None, "{who}: the share and Voice ended");
-        let removed = frames
+        assert_eq!(u.member.voice, None, "{who}: the share and Voice ended");
+        let removed = events
             .iter()
-            .position(|f| matches!(f, ServerMsg::MemberRemoved(r) if r.user_id == alice.id))
-            .unwrap_or_else(|| panic!("{who} hears MEMBER_REMOVED: {frames:?}"));
-        assert!(upsert < removed, "{who}: Voice ends first: {frames:?}");
+            .position(|e| matches!(e, SseEvent::MemberRemoved(r) if r.user_id == alice.id))
+            .unwrap_or_else(|| panic!("{who} hears member_removed: {events:?}"));
+        assert!(upsert < removed, "{who}: Voice ends first: {events:?}");
         assert_eq!(
             removed,
-            frames.len() - 1,
-            "{who}: nothing after: {frames:?}"
+            events.len() - 1,
+            "{who}: nothing after: {events:?}"
         );
     }
     assert_eq!(
@@ -428,7 +468,7 @@ fn member_removed_ends_voice_then_removes_then_closes_4006() {
     );
 
     lobby.unregister(&alice.id, a.id);
-    assert!(b.frames().is_empty() && c.frames().is_empty());
+    assert!(b.events().is_empty() && c.events().is_empty());
     assert_eq!(
         lobby.counts(),
         Counts {
@@ -492,7 +532,7 @@ fn concurrent_broadcasts_reach_every_connection_in_one_order() {
         .map(|(i, p)| connect(&lobby, &p.id, i as u64 + 1, 4096))
         .collect();
     for c in &mut conns {
-        c.frames();
+        c.events();
     }
     std::thread::scope(|s| {
         for (t, author) in people.iter().enumerate() {
@@ -507,13 +547,15 @@ fn concurrent_broadcasts_reach_every_connection_in_one_order() {
     let orders: Vec<Vec<i64>> = conns
         .iter_mut()
         .map(|c| {
-            c.frames()
+            c.events()
                 .into_iter()
-                .filter_map(|f| match f {
-                    ServerMsg::ChatEvent(SequencedEvent {
-                        event: ChatEvent::Created { message },
-                        ..
-                    }) => Some(message.id.get()),
+                .filter_map(|e| match e {
+                    SseEvent::Chat(ev) => match ev.event {
+                        lobby_protocol::generated::ChatEvent::Created { message } => {
+                            Some(message.id.get())
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 })
                 .collect()
@@ -527,11 +569,12 @@ fn concurrent_broadcasts_reach_every_connection_in_one_order() {
 }
 
 mod ready_fold {
-    //! The READY-fold law: a connection that folded every event since its READY sees exactly
-    //! what a fresh connection's READY says.
+    //! The ready-fold law: a connection that folded every event since its `ready` sees exactly
+    //! what a fresh connection's `ready` says.
 
     use std::collections::{BTreeMap, HashMap};
 
+    use lobby_protocol::generated::Member as GenMember;
     use proptest::prelude::*;
 
     use super::*;
@@ -575,20 +618,20 @@ mod ready_fold {
         ]
     }
 
-    fn fold(state: &mut BTreeMap<UserId, Member>, frames: Vec<ServerMsg>) {
-        for f in frames {
-            match f {
-                ServerMsg::Ready(r) => {
+    fn fold(state: &mut BTreeMap<UserId, GenMember>, events: Vec<SseEvent>) {
+        for e in events {
+            match e {
+                SseEvent::Ready(r) => {
                     *state = r
                         .members
                         .iter()
                         .map(|m| (m.id.clone(), m.clone()))
                         .collect();
                 }
-                ServerMsg::MemberUpsert { member } => {
-                    state.insert(member.id.clone(), member);
+                SseEvent::MemberUpsert(u) => {
+                    state.insert(u.member.id.clone(), u.member);
                 }
-                ServerMsg::VoiceSpeaking(s) => {
+                SseEvent::VoiceSpeaking(s) => {
                     if let Some(v) = state.get_mut(&s.user_id).and_then(|m| m.voice.as_mut()) {
                         v.speaking = s.speaking;
                     }
@@ -612,14 +655,14 @@ mod ready_fold {
             let (lobby, mut sfu) = test_lobby(&people);
             let mut watch = connect(&lobby, &observer.id, 1000, 4096);
             let mut view = BTreeMap::new();
-            fold(&mut view, watch.frames());
+            fold(&mut view, watch.events());
             let mut conns: HashMap<(usize, u64), TestConn> = HashMap::new();
             let mut vsids: HashMap<usize, VoiceSessionId> = HashMap::new();
             let mut next_conn = 1;
             let now = Instant::now();
             for op in ops {
                 // Alternate between two device sessions per Member so multi-device presence
-                // aggregation and Voice transfer obey the READY-fold law too.
+                // aggregation and Voice transfer obey the ready-fold law too.
                 let dev = (next_conn % 2) + 1;
                 match op {
                     Op::Connect(i) => {
@@ -642,7 +685,7 @@ mod ready_fold {
                     }
                     Op::Presence(i, p) => {
                         if let Some(c) = conns.get(&(i, dev)) {
-                            lobby.set_presence(&people[i].id, c.id, p);
+                            let _ = lobby.set_presence_for_session(&people[i].id, c.session, c.id, p);
                         }
                     }
                     Op::Join(i) | Op::Mute(i, _) | Op::Leave(i) => {
@@ -652,7 +695,7 @@ mod ready_fold {
                             Op::Mute(_, m) => VoiceCommand::SetState { muted: m, deafened: false },
                             _ => VoiceCommand::Leave,
                         };
-                        lobby.voice(&people[i].id, c.id, Some("r1".parse().unwrap()), cmd, now);
+                        let _ = lobby.voice_rest(&people[i].id, c.session, c.id, cmd, now);
                     }
                     Op::MediaConnected(i) | Op::Speaking(i, _) => {
                         if let Some(vsid) = vsids.get(&i) {
@@ -675,25 +718,25 @@ mod ready_fold {
                         vsids.insert(i, vsid);
                     }
                 }
-                fold(&mut view, watch.frames());
+                fold(&mut view, watch.events());
             }
             let mut late = connect(&lobby, &fresh.id, 9999, 4096);
-            fold(&mut view, watch.frames());
+            fold(&mut view, watch.events());
             let mut truth = BTreeMap::new();
-            fold(&mut truth, late.frames());
+            fold(&mut truth, late.events());
             prop_assert_eq!(view, truth);
         }
     }
 }
 
 #[test]
-fn register_tops_up_overlapping_events_for_both_snapshot_and_delta() {
+fn register_tops_up_overlapping_events_for_delta_and_signals_reset() {
     let alice = profile("alice");
     let bob = profile("bob");
     let (lobby, _sfu) = test_lobby(&[alice.clone(), bob.clone()]);
 
     // `test_lobby` seeds cursor = 7. Event 8 happens before DB read; event 9 happens between DB
-    // read (cursor 8) and register().
+    // read (cursor 8) and register_sse().
     let ev1 = SequencedEvent {
         cursor: 8,
         event: ChatEvent::Deleted {
@@ -709,81 +752,73 @@ fn register_tops_up_overlapping_events_for_both_snapshot_and_delta() {
     lobby.broadcast_chat_event(ev1.clone());
     lobby.broadcast_chat_event(ev2.clone());
 
-    let register_with = |user: &UserId, id: u64, sync: SyncRead| -> Vec<ServerMsg> {
-        let (tx, mut rx) = mpsc::channel(16);
+    let register_with = |user: &UserId, id: u64, sync: SyncRead| -> SseRegistered {
+        let (tx, _rx) = mpsc::channel(16);
         let kick = Kick::child_of(&CancellationToken::new());
-        let ephemeral = InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
+        let ephemeral = SseEphemeralQueue::new(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE);
+        let heartbeat = Arc::new(SseHeartbeat::new(Instant::now(), UnixMs(i64::MAX)));
         lobby
-            .register(
+            .register_sse(
                 user,
-                Conn {
+                SseConn {
                     id: ConnId(id),
                     session: SessionId(id),
                     tx,
                     ephemeral,
+                    heartbeat,
                     kick,
                     auth_epoch: lobby.auth_epoch(),
                 },
                 Presence::Online,
                 sync,
+                10_000,
             )
-            .unwrap();
-        let mut out = Vec::new();
-        while let Ok(f) = rx.try_recv() {
-            out.push(ServerMsg::decode(f.as_str()).unwrap());
-        }
-        out
+            .unwrap()
     };
 
-    // Delta read at cursor 8: event 9 is folded into READY's Delta (no extra live frame).
-    let delta_frames = register_with(
+    // Delta read at cursor 8: event 9 is appended into direct replay and ready reports through 9.
+    let reg = register_with(
         &alice.id,
         1,
         SyncRead {
             cursor: 8,
-            sync: ReadySync::Delta { events: vec![ev1] },
+            sync: SyncMode::Delta { events: vec![ev1] },
         },
     );
-    assert_eq!(delta_frames.len(), 1);
-    let ServerMsg::Ready(r) = &delta_frames[0] else {
-        panic!("expected Ready");
+    let Some(SseEvent::Ready(r)) = SseEvent::decode(reg.ready.event, &reg.ready.data).unwrap()
+    else {
+        panic!("expected ready");
     };
-    assert_eq!(r.cursor, 9);
-    let ReadySync::Delta { events } = &r.sync else {
-        panic!("expected Delta");
-    };
-    assert_eq!(events.iter().map(|e| e.cursor).collect::<Vec<_>>(), [8, 9]);
+    assert_eq!(r.cursor.get(), 9);
+    assert_eq!(
+        r.sync,
+        WireReadySync::Delta {
+            through: ChatCursor::new(9),
+        }
+    );
+    let cursors: Vec<u64> = reg.replay.iter().map(|f| f.chat_cursor.unwrap()).collect();
+    assert_eq!(cursors, [8, 9]);
 
-    // Snapshot read at cursor 8: READY carries Snapshot at cursor 8, followed immediately by ev2.
-    let snap_frames = register_with(
+    // Reset read at cursor 8: ready reports `reset` with cursor 9 and no direct replay.
+    let reg = register_with(
         &bob.id,
         2,
         SyncRead {
             cursor: 8,
-            sync: ReadySync::Snapshot {
-                page: lobby_protocol::MessagePage {
-                    messages: Vec::new(),
-                    has_more: false,
-                    cursor: 8,
-                },
-            },
+            sync: SyncMode::Reset,
         },
     );
-    assert_eq!(snap_frames.len(), 2);
-    assert!(matches!(
-        &snap_frames[0],
-        ServerMsg::Ready(r) if r.cursor == 8 && matches!(r.sync, ReadySync::Snapshot { .. })
-    ));
-    assert!(matches!(
-        &snap_frames[1],
-        ServerMsg::ChatEvent(e) if e.cursor == 9
-    ));
+    let Some(SseEvent::Ready(r)) = SseEvent::decode(reg.ready.event, &reg.ready.data).unwrap()
+    else {
+        panic!("expected ready");
+    };
+    assert_eq!(r.cursor.get(), 9);
+    assert_eq!(r.sync, WireReadySync::Reset);
+    assert!(reg.replay.is_empty());
 }
 
 #[test]
 fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_text() {
-    use lobby_protocol::{AuthorRef, ChatEvent, Message, MessageId, ReadySync, SequencedEvent};
-
     let alice = profile("alice");
     let bob = profile("bob");
     let (lobby, _inbox) = test_lobby(&[alice.clone(), bob.clone()]);
@@ -819,32 +854,35 @@ fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_t
             message_id: MessageId::new(1).unwrap(),
         },
     });
-    let (tx, mut rx) = mpsc::channel(64);
+    let (tx, _rx) = mpsc::channel(64);
     let root = CancellationToken::new();
-    let kick = Kick::child_of(&root);
-    lobby
-        .register(
+    let reg = lobby
+        .register_sse(
             &alice.id,
-            Conn {
+            SseConn {
                 id: ConnId(1),
                 session: SessionId(1),
                 tx,
-                ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
-                kick,
+                ephemeral: SseEphemeralQueue::new(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
+                heartbeat: Arc::new(SseHeartbeat::new(Instant::now(), UnixMs(i64::MAX))),
+                kick: Kick::child_of(&root),
                 auth_epoch: lobby.auth_epoch(),
             },
             Presence::Online,
             SyncRead {
                 cursor: 7,
-                sync: ReadySync::Delta { events: Vec::new() },
+                sync: SyncMode::Delta { events: Vec::new() },
             },
+            10_000,
         )
         .unwrap();
-    let frame = rx.try_recv().unwrap();
-    assert!(
-        !frame.as_str().contains("secret deleted text"),
-        "deleted text leaked through recent_events top-up: {frame}"
-    );
+    for frame in std::iter::once(&reg.ready).chain(reg.replay.iter()) {
+        assert!(
+            !frame.data.contains("secret deleted text"),
+            "deleted text leaked through recent_events top-up: {}",
+            frame.data
+        );
+    }
 
     // Overflow recent_events (> RECENT_EVENTS_MAX = 512) so cursor 9 is evicted; registering with
     // a stale sync at cursor 9 must return RegisterError::SyncStale instead of silently gapping.
@@ -852,22 +890,23 @@ fn register_rejects_stale_sync_after_recent_events_overflow_and_scrubs_deleted_t
         lobby.broadcast_chat_event(mk_created(i, i as i64, "flood"));
     }
     let (tx, _rx) = mpsc::channel(64);
-    let kick = Kick::child_of(&root);
-    let res = lobby.register(
+    let res = lobby.register_sse(
         &bob.id,
-        Conn {
+        SseConn {
             id: ConnId(2),
             session: SessionId(2),
             tx,
-            ephemeral: InkQueue::with_max_age(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
-            kick,
+            ephemeral: SseEphemeralQueue::new(EPHEMERAL_QUEUE_FRAMES, EPHEMERAL_MAX_AGE),
+            heartbeat: Arc::new(SseHeartbeat::new(Instant::now(), UnixMs(i64::MAX))),
+            kick: Kick::child_of(&root),
             auth_epoch: lobby.auth_epoch(),
         },
         Presence::Online,
         SyncRead {
             cursor: 9,
-            sync: ReadySync::Delta { events: Vec::new() },
+            sync: SyncMode::Delta { events: Vec::new() },
         },
+        10_000,
     );
-    assert_eq!(res, Err(RegisterError::SyncStale));
+    assert!(matches!(res, Err(RegisterError::SyncStale)));
 }

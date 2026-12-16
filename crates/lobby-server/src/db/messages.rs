@@ -2,7 +2,7 @@
 //! Message keeps its tombstone row so a resend of its nonce still sees it.
 
 use lobby_protocol::{
-    AuthorRef, BlobId, ChatEvent, Message, MessageId, MessagePage, Reaction, ReadySync, ReplyRef,
+    AuthorRef, BlobId, ChatEvent, Message, MessageId, MessagePage, Reaction, ReplyRef,
     SequencedEvent, SyncCursor, UnixMs, UserId, limits,
 };
 use redb::{ReadableTable as _, WriteTransaction};
@@ -437,16 +437,24 @@ pub fn prune_events(tx: &WriteTransaction) -> Result<u64, DbError> {
     Ok(to_remove.len() as u64)
 }
 
-/// One MVCC read for `READY`: either a delta of missed events or a fresh latest page, paired with
+/// How an SSE `ready` snapshot catches up chat history from the database read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncMode {
+    /// Client had no usable `Last-Event-ID` or fell behind; client will fetch `GET /messages`.
+    Reset,
+    /// Every chat event strictly after the client's cursor, oldest first.
+    Delta { events: Vec<SequencedEvent> },
+}
+
+/// One MVCC read for SSE `ready`: either a delta of missed events or a reset signal, paired with
 /// the exact cursor of the snapshot.
 pub struct SyncRead {
     pub cursor: u64,
-    pub sync: ReadySync,
+    pub sync: SyncMode,
 }
 
-/// Maximum raw CBOR byte size of events packed into one `ReadySync::Delta` frame; larger deltas
-/// fall back to `ReadySync::Snapshot` so a burst of max-size Messages cannot exceed the client's
-/// 16 MiB WebSocket message limit (`RESPONSE_MAX_BYTES`) and loop reconnects.
+/// Maximum raw CBOR byte size of events replayed in one `SyncMode::Delta`; larger bursts fall
+/// back to `SyncMode::Reset`.
 const READY_DELTA_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 pub fn ready_sync(db: &Db, client_sync: Option<&SyncCursor>) -> Result<SyncRead, DbError> {
@@ -481,7 +489,7 @@ pub fn ready_sync(db: &Db, client_sync: Option<&SyncCursor>) -> Result<SyncRead,
                         event,
                     }),
                     Err(e) => {
-                        warn!(cursor = k.value(), error = %e, "chat_events decode failed; falling back to snapshot");
+                        warn!(cursor = k.value(), error = %e, "chat_events decode failed; falling back to reset");
                         delta_ok = false;
                         break;
                     }
@@ -491,21 +499,14 @@ pub fn ready_sync(db: &Db, client_sync: Option<&SyncCursor>) -> Result<SyncRead,
         if delta_ok {
             return Ok(SyncRead {
                 cursor: current,
-                sync: ReadySync::Delta { events },
+                sync: SyncMode::Delta { events },
             });
         }
     }
 
-    let (messages, has_more) = read_page(&tx, Page::Latest, limits::HISTORY_DEFAULT)?;
     Ok(SyncRead {
         cursor: current,
-        sync: ReadySync::Snapshot {
-            page: MessagePage {
-                messages,
-                has_more,
-                cursor: current,
-            },
-        },
+        sync: SyncMode::Reset,
     })
 }
 

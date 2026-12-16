@@ -81,7 +81,7 @@ async fn each_close_reason_gets_its_reconnect() {
     let mut s = Member::start(&client, &fake.origin());
     // Wait for two rapid `Connected` observations (initial + 1 immediate redial), then backoff.
     let mut connects = 0;
-    let saw_two = tokio::time::timeout(Duration::from_secs(2), async {
+    let saw_two = tokio::time::timeout(WAIT, async {
         while connects < 2 {
             if fake.next_observed().await == Observed::Connected {
                 connects += 1;

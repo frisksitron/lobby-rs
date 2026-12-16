@@ -15,7 +15,6 @@ test-support = ["lobby-protocol/rand"]
 lobby-protocol.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-tokio-tungstenite.workspace = true
 tokio-rustls.workspace = true
 rustls-graviola.workspace = true
 reqwest.workspace = true

@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Rid;
-
-/// Stable wire codes shared by REST and WS. The spelling is part of the protocol.
+/// Stable wire codes for REST error envelopes. The spelling is part of the protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -67,21 +65,17 @@ pub struct ErrorBody {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<ErrorDetail>,
-    /// The refused command's rid (WS only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rid: Option<Rid>,
     /// How long until a retry is accepted, relative to the server clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
 }
 
 impl ErrorBody {
-    pub fn new(code: ErrorCode, message: impl Into<String>, rid: Option<Rid>) -> Self {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
             detail: None,
-            rid,
             retry_after_ms: None,
         }
     }

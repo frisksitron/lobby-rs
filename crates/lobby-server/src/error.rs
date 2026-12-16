@@ -222,7 +222,6 @@ impl IntoResponse for ApiError {
                 code: self.code,
                 message: self.message.into_owned(),
                 detail: self.detail,
-                rid: None,
                 retry_after_ms: retry.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
             },
         };

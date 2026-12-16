@@ -1,17 +1,14 @@
 //! Messages. The author must still be a Member and every attachment theirs, unclaimed and live.
 //! Only its author edits or deletes a Message.
 
-use lobby_protocol::{Ack, BlobId, Message, MessageId, Rid, ServerMsg, UnixMs, UserId};
-use tracing::{debug, info};
+use lobby_protocol::{BlobId, Message, MessageId, Rid, UnixMs, UserId};
+use tracing::debug;
 
 use super::{Domain, WriteError, Writer};
-use crate::{
-    db::{
-        DbError,
-        messages::{self, Inserted, NotChanged, ReactionRefused, StoredMessage},
-        push,
-    },
-    tiers::ConnId,
+use crate::db::{
+    DbError,
+    messages::{self, Inserted, NotChanged, ReactionRefused, StoredMessage},
+    push,
 };
 
 impl From<NotChanged> for WriteError {
@@ -61,55 +58,8 @@ fn publish_new_message(
 }
 
 impl Domain {
-    /// Stores the Message and broadcasts `CHAT_EVENT(Created)` to everyone, or replays the one
-    /// stored under the same `nonce` to `conn` alone.
-    pub async fn send_message(
-        &self,
-        author: UserId,
-        conn: ConnId,
-        nonce: Rid,
-        content: String,
-        attachments: Vec<BlobId>,
-        reply_to: Option<MessageId>,
-    ) -> Result<(), WriteError> {
-        self.run(move |w| {
-            let tx = w.db.write()?;
-            let stored = messages::insert(
-                &tx,
-                &author,
-                &content,
-                nonce.as_str(),
-                &attachments,
-                reply_to,
-                UnixMs::now(),
-            )?;
-            match stored {
-                Inserted::New(stored) => {
-                    let message = publish_new_message(w, tx, stored)?;
-                    debug!(id = message.id.get(), "message stored");
-                }
-                Inserted::Duplicate(stored) => {
-                    let id = stored.message.id.get();
-                    info!(id, "duplicate nonce: replayed to the sender");
-                    w.lobby
-                        .reply_to(&author, conn, &ServerMsg::ChatEvent(stored.into_event()));
-                }
-                Inserted::Deleted => {
-                    info!("duplicate nonce of a deleted Message: acknowledged");
-                    w.lobby
-                        .reply_to(&author, conn, &ServerMsg::Ack(Ack::new(nonce)));
-                }
-                Inserted::AttachmentsUnavailable => return Err(WriteError::AttachmentInvalid),
-                Inserted::AuthorRemoved => return Err(WriteError::Removed),
-                Inserted::ReplyMissing => return Err(WriteError::MessageMissing),
-            }
-            Ok(())
-        })
-        .await
-    }
-
-    /// REST variant of [`Domain::send_message`], returning `(message, created)` where `created` is
-    /// `false` on an idempotent duplicate `nonce`.
+    /// Stores the Message and broadcasts `event: chat` (`created`) to everyone, returning
+    /// `(message, created)` where `created` is `false` on an idempotent duplicate `nonce`.
     pub async fn send_message_rest(
         &self,
         author: UserId,
