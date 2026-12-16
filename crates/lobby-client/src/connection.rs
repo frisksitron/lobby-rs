@@ -811,14 +811,39 @@ impl Actor {
                 }
             }
             ReadySync::Delta { through } => {
-                self.signals.reset_pending.store(false, Ordering::SeqCst);
-                self.socket.store(socket, Ordering::SeqCst);
-                self.emit(ConnEvent::Event(LiveEvent::ReadyDelta {
-                    ready: Box::new(snapshot),
-                    through: through.get(),
-                }))
-                .await?;
-                self.emit(ConnEvent::Phase(Phase::Connected)).await?;
+                let sent_cursor = sync
+                    .as_ref()
+                    .filter(|c| c.instance_id == snapshot.lobby.instance_id)
+                    .map_or(0, |c| c.cursor);
+                match self
+                    .finish_delta(
+                        &mut reader,
+                        &conn_id,
+                        snapshot,
+                        (sent_cursor, through.get()),
+                        socket,
+                        (heartbeat, stale_after),
+                    )
+                    .await?
+                {
+                    ResetOutcome::Done => {}
+                    ResetOutcome::Closed(outcome) => {
+                        return Ok(End::Closed {
+                            outcome,
+                            token,
+                            up_for: None,
+                        });
+                    }
+                    ResetOutcome::NeedsAuth => return Ok(End::Other(Ended::NeedsAuth)),
+                    ResetOutcome::Dead => {
+                        return Ok(End::Other(Ended::Dead {
+                            up_for: Duration::ZERO,
+                        }));
+                    }
+                    ResetOutcome::Failed => {
+                        return Ok(End::Other(Ended::Failed { no_network: false }));
+                    }
+                }
             }
         }
 

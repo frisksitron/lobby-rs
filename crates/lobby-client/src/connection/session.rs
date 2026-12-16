@@ -140,6 +140,99 @@ impl Actor {
         Ok(ResetOutcome::Done)
     }
 
+    /// Drains any replayed `chat` events promised by `ReadySync::Delta { through }` before
+    /// emitting `Phase::Connected`, so callers observing `Connected` already see everything the
+    /// Lobby replayed up to `through`.
+    pub(super) async fn finish_delta(
+        &mut self,
+        reader: &mut SseReader,
+        conn_id: &ConnId,
+        ready: ReadySnapshot,
+        range: (u64, u64),
+        socket: u64,
+        timing: (Duration, Duration),
+    ) -> Result<ResetOutcome, Gone> {
+        let (sent_cursor, through) = range;
+        let (heartbeat_interval, stale_after) = timing;
+        let mut buffered: Vec<LiveEvent> = Vec::new();
+        let mut highest_cursor = sent_cursor;
+        if through > sent_cursor {
+            let max_total_buffered = limits::SYNC_DELTA_MAX * 4;
+            let deadline = Instant::now() + stale_after.max(Duration::from_secs(30));
+            let mut hb = HeartbeatDriver::new(
+                self.api.clone(),
+                conn_id.clone(),
+                heartbeat_interval,
+                Instant::now() + heartbeat_interval,
+            );
+            while highest_cursor < through {
+                tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => return Err(Gone),
+                    () = sleep_until(hb.next_at()), if !hb.is_in_flight() => {
+                        hb.start();
+                    }
+                    hb_res = hb.await_flight(), if hb.is_in_flight() => {
+                        match hb.handle_result(hb_res, false).await {
+                            HeartbeatOutcome::Continue(_) => {}
+                            HeartbeatOutcome::SessionExpired => return Ok(ResetOutcome::NeedsAuth),
+                            HeartbeatOutcome::ConnectionClosed => {
+                                return Ok(ResetOutcome::Closed(CloseOutcome::UnexpectedEof));
+                            }
+                        }
+                    }
+                    next = reader.next() => match next {
+                        Ok(Some(SseItem::Event(ev))) => match sse::classify(ev) {
+                            ClassifiedSse::Live(live) => {
+                                if let LiveEvent::Chat(ref chat) = live {
+                                    highest_cursor = highest_cursor.max(chat.cursor.get());
+                                }
+                                if buffered.len() >= max_total_buffered {
+                                    warn!("delta replay buffer exceeded cap; reconnecting");
+                                    return Ok(ResetOutcome::Dead);
+                                }
+                                buffered.push(live);
+                            }
+                            ClassifiedSse::Closed(reason) => {
+                                return Ok(ResetOutcome::Closed(CloseOutcome::Reason(reason)));
+                            }
+                            ClassifiedSse::Pong | ClassifiedSse::Ready(_) => {}
+                        },
+                        Ok(Some(SseItem::Ignored)) => {}
+                        Ok(None) => return Ok(ResetOutcome::Closed(CloseOutcome::UnexpectedEof)),
+                        Err(e) => {
+                            warn!(error = %e, "SSE stream error during delta replay");
+                            return Ok(ResetOutcome::Closed(CloseOutcome::UnexpectedEof));
+                        }
+                    },
+                    () = sleep_until(deadline) => {
+                        warn!(through, highest_cursor, "delta replay timed out");
+                        return Ok(ResetOutcome::Dead);
+                    }
+                }
+            }
+        }
+
+        if highest_cursor > sent_cursor {
+            *self.signals.sync.lock().expect("sync cursor") = Some(SyncCursor {
+                instance_id: ready.lobby.instance_id.clone(),
+                cursor: highest_cursor,
+            });
+        }
+        self.signals.reset_pending.store(false, Ordering::SeqCst);
+        self.socket.store(socket, Ordering::SeqCst);
+        self.emit(ConnEvent::Event(LiveEvent::ReadyDelta {
+            ready: Box::new(ready),
+            through,
+        }))
+        .await?;
+        for live in buffered {
+            self.emit(ConnEvent::Event(live)).await?;
+        }
+        self.emit(ConnEvent::Phase(Phase::Connected)).await?;
+        Ok(ResetOutcome::Done)
+    }
+
     /// Flushes a queued `DELETE /voice` once on shutdown (checking both any in-session pending
     /// queue and the command channel) within a single [`CLOSE_BUDGET`].
     async fn flush_voice_leave(&mut self, conn_id: &ConnId, socket: u64, already_queued: bool) {

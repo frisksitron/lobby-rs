@@ -237,16 +237,19 @@ async fn a_failed_send_restores_its_attachments_and_the_resend_carries_them() {
     a.wait_uploaded().await;
     let blob = a.state().drafts.items()[0].attachment().unwrap().id.clone();
 
-    // The frame is written into a frozen path, so no answer ever comes; the cut ends the
-    // connection and fails the send at once.
-    proxy.freeze_websockets();
+    // Blackhole both REST and SSE so the send cannot reach the server before the cut; keep the
+    // blackhole up until both the send failure and the SSE disconnect have settled so the
+    // reconnect check below waits for the new connection rather than the dying one.
+    proxy.set_blackhole(true);
     a.send_raw("with a cat").await.expect("accepted");
     assert!(a.state().drafts.is_empty(), "taken by the send");
     proxy.cut_all();
-    a.wait_until("the send failed and the attachment is back", |s| {
-        s.pending.is_empty() && s.drafts.items().len() == 1
-    })
+    a.wait_until(
+        "the send failed, the attachment is back, and the connection dropped",
+        |s| s.pending.is_empty() && s.drafts.items().len() == 1 && s.phase != Phase::Connected,
+    )
     .await;
+    proxy.set_blackhole(false);
     let fx = a.take_effects();
     assert!(
         fx.iter().any(|e| matches!(
