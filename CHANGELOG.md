@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 (2026-12-18)
+
+### Fixed
+
+- Update links and migrate app storage to lobby
+
 ## 0.6.0 (2026-12-16)
 
 ### Breaking
