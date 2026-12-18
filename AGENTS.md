@@ -1,4 +1,4 @@
-# Working in lobby-rs
+# Working in Lobby
 
 Rules for anyone changing this repository, human or agent. Lobby Protocol v1 is spec-first:
 TypeSpec sources in `spec/src/` compile to `spec/generated/openapi.json` (the wire contract) and

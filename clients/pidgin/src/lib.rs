@@ -155,7 +155,7 @@ static mut PLUGIN_INFO: PurplePluginInfo = PurplePluginInfo {
     summary: c"Lobby Protocol v1 plugin for Pidgin".as_ptr(),
     description: c"Connects Pidgin to any Lobby Protocol v1 server over REST and SSE.".as_ptr(),
     author: c"Lobby contributors".as_ptr(),
-    homepage: c"https://github.com/lobby-rs/lobby-rs".as_ptr(),
+    homepage: c"https://github.com/frisksitron/lobby".as_ptr(),
     load: Some(cb_plugin_load),
     unload: Some(cb_plugin_unload),
     destroy: None,

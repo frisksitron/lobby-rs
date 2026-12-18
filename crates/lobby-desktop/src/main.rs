@@ -12,8 +12,8 @@ use std::{
 
 use gpui::{AnyWindowHandle, App, Entity, QuitMode};
 use lobby_client::{
-    Client, ClientStore, HttpPolicy, KeyringTokenStore, LobbyOrigin, MemoryTokenStore, OpenedStore,
-    Paths, Persisted, TokenStore, update::ReleaseFeed,
+    Client, ClientStore, DataDirMigration, HttpPolicy, KeyringTokenStore, LobbyOrigin,
+    MemoryTokenStore, OpenedStore, Paths, Persisted, TokenStore, update::ReleaseFeed,
 };
 use lobby_desktop::{
     HostEnv, Shell, ShellDeps, TokioRuntime,
@@ -56,10 +56,6 @@ fn main() -> anyhow::Result<()> {
     lobby_desktop::tune_allocator();
     let mut clock = StartupClock::new();
     let env = HostEnv::from_env()?;
-    let paths = Paths::resolve(env.instance_id.as_deref(), env.user_data_dir.as_deref())?;
-    logging::init(&paths.logs_dir())?;
-    logging::install_panic_hook();
-    info!(version = env!("CARGO_PKG_VERSION"), data_dir = %paths.data_dir.display(), "starting");
 
     // Built first: anything that registers with a reactor needs it. Handed to GPUI as a global.
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -76,13 +72,12 @@ fn main() -> anyhow::Result<()> {
         && !env.automation
         && host::install::on_start(rt.handle(), updates::current_version()) == host::Startup::Exit
     {
-        logging::flush_and_drop();
         return Ok(());
     }
     let profile =
         KeyringTokenStore::profile(env.instance_id.as_deref(), env.user_data_dir.as_deref());
-    // Before the keychain, the state file and any window: a second launch only asks the first to
-    // show itself, and to open its link.
+    // Before data-dir migration, logging, the keychain, the state file and any window: a second
+    // launch only asks the first to show itself, and to open its link.
     let link = host::link_in(std::env::args_os().skip(1));
     let (host_events, host_incoming) = tokio::sync::mpsc::unbounded_channel();
     let instance = match single_instance::acquire(
@@ -93,16 +88,34 @@ fn main() -> anyhow::Result<()> {
         host_events.clone(),
     ) {
         Instance::Signalled => {
-            info!(
-                link = link.is_some(),
-                "another instance is running: asked it to show itself"
-            );
-            logging::flush_and_drop();
             return Ok(());
         }
         Instance::First(guard) => Some(guard),
         Instance::Unguarded => None,
     };
+    let (paths, migration) =
+        Paths::resolve_and_migrate(env.instance_id.as_deref(), env.user_data_dir.as_deref())?;
+    logging::init(&paths.logs_dir())?;
+    logging::install_panic_hook();
+    match &migration {
+        DataDirMigration::None => {}
+        DataDirMigration::Migrated { from, to } => {
+            info!(
+                from = %from.display(),
+                to = %to.display(),
+                "migrated legacy data directory"
+            );
+        }
+        DataDirMigration::Fallback { from, to, error } => {
+            warn!(
+                from = %from.display(),
+                to = %to.display(),
+                %error,
+                "could not migrate legacy data directory; keeping legacy path"
+            );
+        }
+    }
+    info!(version = env!("CARGO_PKG_VERSION"), data_dir = %paths.data_dir.display(), "starting");
     // Every start that opens no window is behind us (uninstall, handing over to the installed
     // copy, a second launch): those work from a TTY, over SSH or under X11. From here on, a
     // window is what is wanted, and nothing has touched the keychain or the network yet.

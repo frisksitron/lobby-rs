@@ -70,7 +70,7 @@ pub use media_cache::{
     DECODED_BUDGET_BYTES, DecodedImage, Lru, MediaCache, MediaCacheError, Variant, picture,
 };
 pub use origin::{DEEP_LINK_SCHEME, HttpPolicy, LobbyOrigin, OriginError};
-pub use paths::{Paths, PathsError};
+pub use paths::{DataDirMigration, Paths, PathsError};
 pub use persist::{Lobby, PersistError, Persisted, SavedWindow, Upserted};
 pub use session::{
     Clock, Intent, PictureError, SessionHandle, SessionUpdate, Snapshot, UiEffect, UiEffects,
@@ -95,7 +95,7 @@ pub use time::{
     day_label, full_time, local_date, local_date_time, local_day, local_stamp, local_time,
     time_ago, today, until_tomorrow,
 };
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use tokens::KeyringTokenStore;
 pub use tokens::{MemoryTokenStore, TokenStore, TokenStoreError};
 pub use volume::Volume;

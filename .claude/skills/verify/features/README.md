@@ -1,4 +1,4 @@
-# lobby-rs verification map
+# Lobby verification map
 
 The maintained source for verifying what a Member sees and does in the desktop app. Read this index before driving the app, then use the matching feature file as the recipe. Commands, layers and rules are in `../SKILL.md`.
 

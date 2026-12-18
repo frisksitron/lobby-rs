@@ -1,4 +1,4 @@
-# Read-only health check for driving lobby-rs (see ../SKILL.md, Doctor). Changes nothing.
+# Read-only health check for driving Lobby (see ../SKILL.md, Doctor). Changes nothing.
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../../..')).Path
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
@@ -39,5 +39,5 @@ if ($procs) {
 }
 
 Write-Output "`n== Credential Manager entries of driven clients (removed by the next drive)"
-$creds = cmdkey /list | Select-String 'lobby-rs/tV-drive-'
+$creds = cmdkey /list | Select-String 'lobby/tV-drive-'
 if ($creds) { $creds | ForEach-Object { $_.Line.Trim() } } else { Write-Output 'none' }

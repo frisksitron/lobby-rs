@@ -1,6 +1,6 @@
 //! DTLS implementation using dimpl with RustCrypto backend.
 //!
-//! lobby-rs patch: the certificate is generated here with RustCrypto instead of dimpl's rcgen
+//! Lobby patch: the certificate is generated here with RustCrypto instead of dimpl's rcgen
 //! helper (which needs aws-lc), and the dimpl config names the RustCrypto provider.
 
 use std::sync::Arc;

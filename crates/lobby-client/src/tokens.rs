@@ -1,7 +1,7 @@
 //! Per-Lobby tokens. The OS keychain in production; memory in tests and with
 //! `LOBBY_INSECURE_TOKENS=1`.
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::path::Path;
 use std::{
     collections::HashMap,
@@ -17,7 +17,7 @@ use std::{
 
 use lobby_protocol::{AccessToken, RefreshToken, SessionTokens, UnixMs};
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use sha2::{Digest as _, Sha256};
 use tokio::sync::oneshot;
 
@@ -73,49 +73,27 @@ pub trait TokenStore: Send + Sync + 'static {
 }
 
 /// Windows Credential Manager (and the platform equivalents): one entry per Lobby origin under
-/// the service `lobby-rs/{profile}`, so two dev instances never share or overwrite tokens.
-#[cfg(not(target_os = "android"))]
-pub struct KeyringTokenStore {
+/// the service `lobby/{profile}`, so two dev instances never share or overwrite tokens. Reads fall
+/// back to the legacy `lobby-rs/{profile}` service and migrate entries on first use.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const SERVICE_PREFIX: &str = "lobby";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const LEGACY_SERVICE_PREFIX: &str = "lobby-rs";
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct KeyringSlot {
     service: String,
 }
 
-#[cfg(not(target_os = "android"))]
-impl KeyringTokenStore {
-    pub fn new(profile: &str) -> Self {
-        Self {
-            service: format!("lobby-rs/{profile}"),
-        }
-    }
-
-    /// `LOBBY_INSTANCE_ID` if set, else the first 12 hex of `sha256(data_dir)` when
-    /// `LOBBY_USER_DATA_DIR` is set, else `default`.
-    pub fn profile(instance_id: Option<&str>, user_data_dir: Option<&Path>) -> String {
-        if let Some(id) = instance_id {
-            return id.to_owned();
-        }
-        if let Some(dir) = user_data_dir {
-            let digest = Sha256::digest(dir.to_string_lossy().as_bytes());
-            return digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
-        }
-        "default".to_owned()
-    }
-
-    pub fn service(&self) -> &str {
-        &self.service
-    }
-
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl KeyringSlot {
     fn entry(&self, origin: &LobbyOrigin) -> Result<keyring::Entry, TokenStoreError> {
         keyring::Entry::new(&self.service, origin.as_str()).map_err(unavailable)
     }
 }
 
-#[cfg(not(target_os = "android"))]
-fn unavailable(e: keyring::Error) -> TokenStoreError {
-    TokenStoreError::Unavailable(e.to_string())
-}
-
-#[cfg(not(target_os = "android"))]
-impl TokenStore for KeyringTokenStore {
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl TokenStore for KeyringSlot {
     fn load(&self, origin: &LobbyOrigin) -> Result<Option<SessionTokens>, TokenStoreError> {
         match self.entry(origin)?.get_password() {
             Ok(json) => serde_json::from_str::<StoredTokens>(&json)
@@ -138,6 +116,118 @@ impl TokenStore for KeyringTokenStore {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(unavailable(e)),
         }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub struct KeyringTokenStore {
+    primary: KeyringSlot,
+    legacy: KeyringSlot,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl KeyringTokenStore {
+    pub fn new(profile: &str) -> Self {
+        Self {
+            primary: KeyringSlot {
+                service: format!("{SERVICE_PREFIX}/{profile}"),
+            },
+            legacy: KeyringSlot {
+                service: format!("{LEGACY_SERVICE_PREFIX}/{profile}"),
+            },
+        }
+    }
+
+    /// `LOBBY_INSTANCE_ID` if set, else the first 12 hex of `sha256(data_dir)` when
+    /// `LOBBY_USER_DATA_DIR` is set, else `default`.
+    pub fn profile(instance_id: Option<&str>, user_data_dir: Option<&Path>) -> String {
+        if let Some(id) = instance_id {
+            return id.to_owned();
+        }
+        if let Some(dir) = user_data_dir {
+            let digest = Sha256::digest(dir.to_string_lossy().as_bytes());
+            return digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+        }
+        "default".to_owned()
+    }
+
+    pub fn service(&self) -> &str {
+        &self.primary.service
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn unavailable(e: keyring::Error) -> TokenStoreError {
+    TokenStoreError::Unavailable(e.to_string())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn migrating_load(
+    primary: &dyn TokenStore,
+    legacy: &dyn TokenStore,
+    origin: &LobbyOrigin,
+) -> Result<Option<SessionTokens>, TokenStoreError> {
+    if let Some(tokens) = primary.load(origin)? {
+        return Ok(Some(tokens));
+    }
+    let Some(tokens) = legacy.load(origin)? else {
+        return Ok(None);
+    };
+    // Write the new entry before deleting the legacy one so a crash never drops a single-use
+    // refresh token.
+    match primary.save(origin, &tokens) {
+        Ok(()) => {
+            if let Err(e) = legacy.clear(origin) {
+                tracing::warn!(error = %e, "could not delete legacy keychain entry after migrating");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "could not migrate legacy keychain entry; keeping legacy entry"
+            );
+        }
+    }
+    Ok(Some(tokens))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn migrating_save(
+    primary: &dyn TokenStore,
+    legacy: &dyn TokenStore,
+    origin: &LobbyOrigin,
+    tokens: &SessionTokens,
+) -> Result<(), TokenStoreError> {
+    primary.save(origin, tokens)?;
+    if let Err(e) = legacy.clear(origin) {
+        tracing::warn!(error = %e, "could not clear legacy keychain entry after save");
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn migrating_clear(
+    primary: &dyn TokenStore,
+    legacy: &dyn TokenStore,
+    origin: &LobbyOrigin,
+) -> Result<(), TokenStoreError> {
+    let primary_res = primary.clear(origin);
+    let legacy_res = legacy.clear(origin);
+    primary_res.and(legacy_res)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl TokenStore for KeyringTokenStore {
+    fn load(&self, origin: &LobbyOrigin) -> Result<Option<SessionTokens>, TokenStoreError> {
+        migrating_load(&self.primary, &self.legacy, origin)
+    }
+
+    fn save(&self, origin: &LobbyOrigin, tokens: &SessionTokens) -> Result<(), TokenStoreError> {
+        migrating_save(&self.primary, &self.legacy, origin, tokens)
+    }
+
+    fn clear(&self, origin: &LobbyOrigin) -> Result<(), TokenStoreError> {
+        migrating_clear(&self.primary, &self.legacy, origin)
     }
 }
 
@@ -390,5 +480,50 @@ mod tests {
         assert_eq!(tokens.refresh_expires_at, UnixMs(1_794_592_000_000));
         let roundtrip = serde_json::to_string(&StoredTokens::from(&tokens)).unwrap();
         assert_eq!(roundtrip, FIXTURE);
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn legacy_keychain_entries_migrate_and_clear_cleanly() {
+        let primary = MemoryTokenStore::new();
+        let legacy = MemoryTokenStore::new();
+        let origin = LobbyOrigin::parse("http://127.0.0.1:1", HttpPolicy::LoopbackOnly).unwrap();
+        let old = tokens_for_tests("legacy");
+
+        // Legacy load promotes into primary and deletes the legacy entry.
+        legacy.save(&origin, &old).unwrap();
+        assert_eq!(
+            migrating_load(&primary, &legacy, &origin).unwrap(),
+            Some(old.clone())
+        );
+        assert_eq!(primary.peek(&origin), Some(old.clone()));
+        assert_eq!(legacy.peek(&origin), None);
+
+        // Save overwrites primary and removes any stale legacy entry.
+        let fresh = tokens_for_tests("fresh");
+        legacy.save(&origin, &old).unwrap();
+        migrating_save(&primary, &legacy, &origin, &fresh).unwrap();
+        assert_eq!(primary.peek(&origin), Some(fresh.clone()));
+        assert_eq!(legacy.peek(&origin), None);
+
+        // Clear removes both primary and legacy so sign-out cannot resurrect old tokens.
+        legacy.save(&origin, &old).unwrap();
+        migrating_clear(&primary, &legacy, &origin).unwrap();
+        assert_eq!(primary.peek(&origin), None);
+        assert_eq!(legacy.peek(&origin), None);
+
+        // Primary wins over legacy when both exist.
+        legacy.save(&origin, &old).unwrap();
+        primary.save(&origin, &fresh).unwrap();
+        assert_eq!(
+            migrating_load(&primary, &legacy, &origin).unwrap(),
+            Some(fresh)
+        );
+
+        // Clear still deletes legacy even when primary reports an error.
+        let failing_primary = MemoryTokenStore::new();
+        failing_primary.set_failing(true);
+        assert!(migrating_clear(&failing_primary, &legacy, &origin).is_err());
+        assert_eq!(legacy.peek(&origin), None);
     }
 }

@@ -1,7 +1,7 @@
 # Lobby
 
-[![CI](https://github.com/frisksitron/lobby-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/frisksitron/lobby-rs/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/frisksitron/lobby-rs)](https://github.com/frisksitron/lobby-rs/releases/latest)
+[![CI](https://github.com/frisksitron/lobby/actions/workflows/ci.yml/badge.svg)](https://github.com/frisksitron/lobby/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/frisksitron/lobby)](https://github.com/frisksitron/lobby/releases/latest)
 
 Self-hosted chat, voice and screen share for a group of friends.
 
@@ -13,19 +13,19 @@ sends you a one-time sign-in code.
 ## Install
 
 **Windows 10 or 11.** Download and run
-[LobbySetup.exe](https://github.com/frisksitron/lobby-rs/releases/latest/download/LobbySetup.exe).
+[LobbySetup.exe](https://github.com/frisksitron/lobby/releases/latest/download/LobbySetup.exe).
 
 **Linux.**
 
 ```sh
-curl -fsSL https://github.com/frisksitron/lobby-rs/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/frisksitron/lobby/releases/latest/download/install.sh | sh
 ```
 
 Needs x86_64, Wayland and glibc 2.39 or newer (Ubuntu 24.04 and later). Screen share does not work
 on Linux yet.
 
 **Android (early preview).** An experimental arm64 APK is attached to each release
-([Lobby-android.apk](https://github.com/frisksitron/lobby-rs/releases/latest/download/Lobby-android.apk))
+([Lobby-android.apk](https://github.com/frisksitron/lobby/releases/latest/download/Lobby-android.apk))
 for early testing.
 
 Desktop apps install signed updates automatically. To uninstall, use **Installed apps** on Windows,

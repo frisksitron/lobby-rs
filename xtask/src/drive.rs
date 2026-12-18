@@ -44,7 +44,7 @@ const QUIT_WITHIN: Duration = Duration::from_secs(6);
 /// a `wait` gets its own timeout plus this. Past it the app is stuck: it is ended, not waited
 /// on forever.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
-const TOKEN_SERVICE: &str = "lobby-rs/tV-drive-";
+const TOKEN_SERVICE: &str = "lobby/tV-drive-";
 /// How long a `{code:…}` waits for its mail to arrive.
 const MAIL_WITHIN: Duration = Duration::from_secs(5);
 

@@ -16,7 +16,7 @@
 name = "str0m-rust-crypto"
 version = "0.7.0"
 authors = ["Martin Algesten <martin@algesten.se>"]
-description = "Pure Rust crypto backend for str0m WebRTC (lobby-rs patch: no aws-lc)"
+description = "Pure Rust crypto backend for str0m WebRTC (Lobby patch: no aws-lc)"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/algesten/str0m"
 readme = "README.md"

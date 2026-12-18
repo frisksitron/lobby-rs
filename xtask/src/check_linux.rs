@@ -12,7 +12,7 @@ const WSL_DISTRO_ENV: &str = "LOBBY_WSL_DISTRO";
 
 /// Runs the Linux `clippy` checks (`--all-targets` and shipped) with `-D warnings`. On Windows
 /// this shells into WSL (`LOBBY_WSL_DISTRO`, default `Ubuntu`) using an isolated Linux target
-/// directory under `$HOME/.cache/lobby-rs-linux-target` so Windows `./target` stays untouched.
+/// directory under `$HOME/.cache/lobby-linux-target` so Windows `./target` stays untouched.
 pub fn check_clippy(workspace: &Path) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -50,7 +50,7 @@ pub fn check_clippy(workspace: &Path) -> Result<(), String> {
         let script = format!(
             "set -euo pipefail; \
              export PATH=\"$HOME/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"; \
-             export CARGO_TARGET_DIR=\"$HOME/.cache/lobby-rs-linux-target\"; \
+             export CARGO_TARGET_DIR=\"$HOME/.cache/lobby-linux-target\"; \
              cd {quoted}; \
              cargo clippy --locked --workspace --all-targets -- -D warnings; \
              cargo clippy --locked --workspace -- -D warnings",
@@ -142,12 +142,12 @@ mod tests {
     #[test]
     fn windows_paths_map_to_wsl_mount_paths() {
         assert_eq!(
-            windows_to_wsl_path(Path::new(r"C:\Users\borris\projects\lobby-rs")).unwrap(),
-            "/mnt/c/Users/borris/projects/lobby-rs"
+            windows_to_wsl_path(Path::new(r"C:\Users\borris\projects\lobby")).unwrap(),
+            "/mnt/c/Users/borris/projects/lobby"
         );
         assert_eq!(
-            windows_to_wsl_path(Path::new(r"\\?\D:\work\lobby-rs")).unwrap(),
-            "/mnt/d/work/lobby-rs"
+            windows_to_wsl_path(Path::new(r"\\?\D:\work\lobby")).unwrap(),
+            "/mnt/d/work/lobby"
         );
         assert_eq!(shell_quote("/mnt/c/a'b"), "'/mnt/c/a'\\''b'");
     }

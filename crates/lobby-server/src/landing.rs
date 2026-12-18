@@ -16,7 +16,7 @@ use crate::server::App;
 pub(crate) const PATH: &str = "/";
 
 const DOWNLOAD_URL: &str =
-    "https://github.com/frisksitron/lobby-rs/releases/latest/download/LobbySetup.exe";
+    "https://github.com/frisksitron/lobby/releases/latest/download/LobbySetup.exe";
 
 // Embed the website assets once so a self-hosted Lobby needs no other web server.
 static PAGE: LazyLock<String> = LazyLock::new(|| {

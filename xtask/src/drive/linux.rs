@@ -5,7 +5,7 @@
 //! windows open on the real desktop, where `shot` is refused (GNOME lets no shell capture it).
 //!
 //! The saved sessions of a driven client live in the Secret Service, under the service
-//! `lobby-rs/tV-drive-<driver pid>-<client>`. The driver deletes them through the same `keyring`
+//! `lobby/tV-drive-<driver pid>-<client>`. The driver deletes them through the same `keyring`
 //! crate the app stores them with, and lists them in `target/drive/.tokens/<driver pid>` so the
 //! next run can remove what a driver that died left (the Secret Service cannot be searched here).
 //! The same next run ends the sway of a driver that died, and removes its runtime directory. It
@@ -773,7 +773,7 @@ pub fn sweep_stale_tokens() {
     }
 }
 
-/// Deletes the saved session `<origin>.lobby-rs/<profile>` from the Secret Service. An item that
+/// Deletes the saved session `<origin>.lobby/<profile>` from the Secret Service. An item that
 /// is not there is as good as deleted.
 fn forget(target: &str) -> Result<(), String> {
     let Some((origin, profile)) = target.split_once(&format!(".{TOKEN_SERVICE}")) else {

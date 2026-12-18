@@ -771,8 +771,17 @@ actual fun observePendingNavigation(onPending: () -> Unit): () -> Unit =
 
 actual fun getOrCreateSharedLobbyCore(): LobbyCore = LobbyAndroid.sharedCore()
 
-actual fun platformDataDir(): String =
-    LobbyAndroid.requireContext().filesDir.resolve("lobby-rs").apply { mkdirs() }.absolutePath
+actual fun platformDataDir(): String {
+    val filesDir = LobbyAndroid.requireContext().filesDir
+    val target = filesDir.resolve("lobby")
+    val legacy = filesDir.resolve("lobby-rs")
+    if (!target.exists() && legacy.exists()) {
+        if (!legacy.renameTo(target)) {
+            return legacy.apply { mkdirs() }.absolutePath
+        }
+    }
+    return target.apply { mkdirs() }.absolutePath
+}
 
 actual fun platformAllowHttp(): Boolean = LobbyAndroid.allowHttp()
 
